@@ -4,6 +4,19 @@ Ngày 03/12/2026. Nhánh `claude/iphone-update-f3f86f` (cắt từ `mstrans/auto
 **Chưa viết dòng mã nào.** Phiên trước mới đọc tài liệu, đọc mã và hỏi Minh câu đầu tiên; Minh chuyển sang tài khoản khác
 trước khi trả lời.
 
+> **Phiên 03/12/2026 làm yêu cầu mới của Minh, chưa đụng tới việc dịch màn hình dưới đây.** iPhone 1.18.0, Android 1.8.0:
+> - tiếng Lào và Khmer;
+> - Luna dịch tin gửi đi sát nghĩa hơn (viết ghi chú nháp trước bản dịch);
+> - chủ app cấp quyền thay mã kích hoạt. Mã ở `server/MSTransAccess.gs` (Apps Script trong Google Sheet của Minh),
+>   `Shared/Access.swift`, `App/AccessView.swift`, `core/Access.kt`, `ui/AccessScreen.kt`; hướng dẫn ở
+>   `docs/HUONG-DAN-CAP-QUYEN.md`. App chỉ khoá khi secret GitHub `MSTRANS_ACCESS_URL` có đường link máy chủ (Minh tự thêm).
+>
+> Kiểm tra trên Linux:
+> - `swiftc Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/Access.swift Tests/Access/main.swift` (78 kiểm tra);
+> - `node server/test/access-test.js` (81 kiểm tra);
+> - `bash ci/android-local-check.sh`. Bước biên dịch app có sẵn 132 lỗi ở `screen/*` vì máy cloud không tải được ML Kit; lỗi
+>   ở file khác mới là lỗi thật.
+
 ## Yêu cầu của Minh (02/12/2026)
 "Tôi muốn bạn sử dụng phiên bản hiện tại và cập nhật luôn sang bản cho iphone nhé". Ưu tiên dịch **ngoại tuyến, miễn phí**;
 dịch bằng OpenAI tốn phí, chỉ là tùy chọn.
@@ -54,7 +67,7 @@ của repo công khai, artifact tải được công khai, nên nhét từ đi�
 có từ điển lớn; nếu muốn có thì phải hỏi Minh (ví dụ cho nhập file vào app từ máy tính).
 
 ### Mã kích hoạt
-Dùng lại đúng muối và băm của Android (`android/app/.../AppLock.kt`, `core/Activation.kt`) để cùng một mã chạy trên cả hai.
+(03/12/2026: chủ app cấp quyền đã thay mã kích hoạt trên cả hai máy khi có `MSTRANS_ACCESS_URL`, xem trên.) Dùng lại đúng muối và băm của Android (`android/app/.../AppLock.kt`, `core/Activation.kt`) để cùng một mã chạy trên cả hai.
 Mã thật không bao giờ vào repo. Giới hạn cần nói thật với Minh: muối và băm nằm công khai trong repo, mã 6 số (1 triệu khả năng)
 dò được bằng máy tính trong vài giờ; chỉ chặn được người dùng thường.
 

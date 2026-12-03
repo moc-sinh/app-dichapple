@@ -12,11 +12,14 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.17.0"
+    MARKETING_VERSION: "1.18.0"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1"
     CODE_SIGN_STYLE: Automatic
     DEAD_CODE_STRIPPING: YES
+    # The owner's access server (docs/HUONG-DAN-CAP-QUYEN.md, Shared/Access.swift): CI passes the
+    # MSTRANS_ACCESS_URL secret, kept out of this public repository. Empty: no approval asked.
+    MSTRANS_ACCESS_URL: ""
   configs:
     Release:
       # Speed over size: every key runs Telex and the key handling on the main thread, and code
@@ -45,6 +48,7 @@ targets:
         CFBundleDisplayName: MSTrans
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        MSTransAccessURL: $(MSTRANS_ACCESS_URL)
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
@@ -77,6 +81,8 @@ targets:
         CFBundleDisplayName: MSTrans
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # The keyboard asks the owner's server too (see the base settings).
+        MSTransAccessURL: $(MSTRANS_ACCESS_URL)
         # 120 Hz iPhones may show a key's pop-up on the next 120 Hz frame instead of a 60 Hz one.
         CADisableMinimumFrameDurationOnPhone: true
         NSExtension:

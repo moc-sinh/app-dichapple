@@ -46,6 +46,8 @@ struct ConversationView: View {
                 // Ended by stopping: the next tap starts a new turn.
                 if !talking, !model.starting { latched = false }
             }
+            // The owner took the iPhone back (see `RootView`): the microphone stops before the tab goes.
+            .onReceive(NotificationCenter.default.publisher(for: .accessLost)) { _ in model.stop() }
         }
     }
 

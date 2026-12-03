@@ -16,6 +16,10 @@ enum SharedStore {
         static let apiKey = "apiKey"
         static let sonioxKey = "sonioxKey"
         static let googleKey = "googleKey"
+        /// The keys the owner hands to the phones he approves (see `Access`), apart from the user's own.
+        static let ownerApiKey = "ownerApiKey"
+        static let ownerSonioxKey = "ownerSonioxKey"
+        static let ownerGoogleKey = "ownerGoogleKey"
         static let model = "model"
         static let targetCode = "targetCode"
         static let lastPartnerCode = "lastPartnerCode"
@@ -44,31 +48,31 @@ enum SharedStore {
 
     // MARK: Settings
 
-    /// The OpenAI key, kept in the App Group container on this iPhone only.
+    /// The OpenAI key, kept in the App Group container on this iPhone only: the user's own, or else
+    /// the one the owner handed out with his approval (`Access`). Setting it sets the user's own.
     static var apiKey: String? {
-        get {
-            let key = defaults.string(forKey: Key.apiKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return key.isEmpty ? nil : key
-        }
+        get { key(Key.apiKey) ?? key(Key.ownerApiKey) }
         set { defaults.set(newValue, forKey: Key.apiKey) }
     }
 
     /// The Soniox key (the Hội thoại tab's cheapest live translation), on this iPhone only.
     static var sonioxKey: String? {
-        get {
-            let key = defaults.string(forKey: Key.sonioxKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return key.isEmpty ? nil : key
-        }
+        get { key(Key.sonioxKey) ?? key(Key.ownerSonioxKey) }
         set { defaults.set(newValue, forKey: Key.sonioxKey) }
     }
 
     /// The Google Cloud key (Google's voices in the Hội thoại tab), on this iPhone only.
     static var googleKey: String? {
-        get {
-            let key = defaults.string(forKey: Key.googleKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return key.isEmpty ? nil : key
-        }
+        get { key(Key.googleKey) ?? key(Key.ownerGoogleKey) }
         set { defaults.set(newValue, forKey: Key.googleKey) }
+    }
+
+    /// The owner handed out this key (Cài đặt says so: the user need not paste one).
+    static func ownerGave(_ name: String) -> Bool { key(name) != nil }
+
+    private static func key(_ name: String) -> String? {
+        let key = defaults.string(forKey: name)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return key.isEmpty ? nil : key
     }
 
     static var model: TranslationModel {

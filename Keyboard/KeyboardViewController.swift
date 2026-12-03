@@ -253,6 +253,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         refreshPillTarget()
         mode = .normal
         info = .idle
+        refreshAccess()
         checkPasteboard(waitForTyping: false)
         // Setting up the network session takes a moment: not on the main thread as the keys appear.
         if fullAccess, SharedStore.apiKey != nil {
@@ -1124,11 +1125,76 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             mode = .failed(TranslateError.noFullAccess.errorDescription ?? "")
             return nil
         }
+        guard Access.shared.active else {
+            offerAccess()
+            return nil
+        }
         guard let key = SharedStore.apiKey else {
             offerKeyPaste()
             return nil
         }
         return key
+    }
+
+    // MARK: The owner's approval
+
+    private static let accessTitle = "Chưa có quyền dùng"
+
+    /// Asks the owner's server now and then (see `Access`): an iPhone taken back stops translating
+    /// even if the app is not opened. The network needs Full Access.
+    private func refreshAccess() {
+        let access = Access.shared
+        guard fullAccess, access.configured, access.asked, access.due(30 * 60) else { return }
+        Task { _ = await access.refresh() }
+    }
+
+    /// MSTrans may not be used on this iPhone (yet): what to do. Where the keyboard does not share the
+    /// app's data (an installer left the App Group out), it takes the app's approval pasted instead.
+    private func offerAccess(_ problem: String? = nil) {
+        let access = Access.shared
+        var parts = [(problem ?? "MSTrans chưa được chủ app cấp quyền trên iPhone này.", true), (access.lockedMessage, false)]
+        guard !access.asked else {
+            return showPanel(Self.accessTitle, parts, button: "Kiểm tra lại") { [weak self] in self?.recheckAccess() }
+        }
+        parts.append(("Đã được duyệt trong app mà vẫn thấy dòng này: app và bàn phím chưa dùng chung dữ liệu (do cách cài). "
+                      + "Trong app MSTrans vào Cài đặt › Quyền dùng › Chép mã cho bàn phím, rồi bấm nút bên dưới.", true))
+        showPanel(Self.accessTitle, parts, button: "Dán mã quyền") { [weak self] in self?.pasteAccess() }
+    }
+
+    private func recheckAccess() {
+        panelButton.configuration?.title = "Đang kiểm tra…"
+        Task { [weak self] in
+            let answer = await Access.shared.refresh()
+            guard let self, self.mode == .panel(Self.accessTitle) else { return }
+            if Access.shared.active {
+                self.showPanel(Self.accessTitle, [("Chủ app đã cấp quyền dùng MSTrans trên iPhone này.", true),
+                                                  ("Bấm Dịch để dịch câu bạn đang viết.", false)],
+                               button: "Xong") { [weak self] in self?.closePanel() }
+            } else if case .failed(let problem) = answer {
+                self.offerAccess(problem)
+            } else {
+                self.offerAccess()
+            }
+        }
+    }
+
+    /// The line the app copied (`Access.handover`), read off the main thread like the API key.
+    private func pasteAccess() {
+        panelButton.configuration?.title = "Đang đọc…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let copied = UIPasteboard.general.string ?? ""
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard Access.shared.receive(copied) else {
+                    self.panelButton.configuration?.title = copied.isEmpty ? "Chưa đọc được, thử lại" : "Không phải mã quyền, thử lại"
+                    return
+                }
+                // It is this iPhone's own secret: not left on the clipboard.
+                UIPasteboard.general.items = []
+                SharedStore.handledPasteboard = UIPasteboard.general.changeCount
+                self.recheckAccess()
+            }
+        }
     }
 
     /// The keyboard reads the key the app saved only when both share an App Group, which some
@@ -1538,7 +1604,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     private func checkPasteboard(waitForTyping: Bool) {
         // Typing comes first: nothing is asked while keys are being pressed.
         if waitForTyping && CACurrentMediaTime() - lastKeyAt < 1.5 { return }
-        guard fullAccess, !checkingPasteboard, SharedStore.apiKey != nil else { return }
+        guard fullAccess, !checkingPasteboard, SharedStore.apiKey != nil, Access.shared.active else { return }
         checkingPasteboard = true
         let handled = SharedStore.handledPasteboard
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -1609,6 +1675,12 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             info = .message("Chưa đọc được tin đã sao chép. Khi iOS hỏi, chọn “Cho phép dán”.")
             return
         }
+        // The app's approval for the keyboard (Cài đặt › Quyền dùng): never sent to be translated.
+        if Access.isHandover(copied) {
+            SharedStore.handledPasteboard = changeCount
+            info = .idle
+            return
+        }
         if automatically, Self.looksLikeSecret(copied) {
             info = .copied
             return
@@ -1638,7 +1710,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     /// The copy counts as handled once translated: one that failed (no network) is offered again.
     /// The translation comes up on the info line as it is written.
     private func translateIncoming(_ text: String, context: [ChatLine], changeCount: Int) {
-        guard let apiKey = SharedStore.apiKey else { return }
+        guard let apiKey = SharedStore.apiKey, Access.shared.active else { return }
         info = .incomingBusy
         incomingTask?.cancel()
         incomingStream = (text, "")

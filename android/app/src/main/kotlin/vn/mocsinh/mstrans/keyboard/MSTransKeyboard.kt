@@ -245,6 +245,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         val sameField = key == fieldKey
         fieldKey = key
         targetCode = settings.targetCode
+        checkAccess()
         // The connection to OpenAI opened now (DNS, TLS), not when Dịch is tapped.
         canTranslate = settings.apiKey != null
         if (canTranslate) Translator.warmUp()
@@ -1032,15 +1033,26 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         panelText.text = text
     }
 
+    /**
+     * Whether the owner still allows this phone (see `AppLock`), asked at most every half hour as the
+     * keyboard comes up: taken back, translating stops even if the app is never opened.
+     */
+    private fun checkAccess() {
+        val access = AppLock.access(this)
+        if (!access.configured || !access.due(30 * 60_000L)) return
+        scope.launch { access.refresh(AppLock.appVersion(this@MSTransKeyboard)) }
+    }
+
     // Translating the user's message
 
     private fun readyKey(): String? {
         if (!AppLock.active(this)) {
             showPanel(
-                "Chưa kích hoạt",
+                if (AppLock.access(this).configured) "Chưa có quyền dùng" else "Chưa kích hoạt",
                 listOf(
-                    "MSTrans chưa được kích hoạt trên điện thoại này." to true,
-                    "Mở app MSTrans và nhập mã kích hoạt do Mộc Sinh cung cấp, rồi quay lại đây." to false,
+                    (if (AppLock.access(this).configured) "MSTrans chưa được chủ app cấp quyền trên điện thoại này."
+                    else "MSTrans chưa được kích hoạt trên điện thoại này.") to true,
+                    AppLock.lockedMessage(this) to false,
                 ),
                 "Mở MSTrans",
             ) {

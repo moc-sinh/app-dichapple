@@ -15,10 +15,19 @@ android {
         targetSdk = 34
         // CI numbers each build (the run number), so a new APK installs over the one before.
         versionCode = (System.getenv("MSTRANS_BUILD") ?: "1").toInt()
-        versionName = "1.7.0"
+        versionName = "1.8.0"
         // ML Kit ships native code (about 45 MB) for every CPU. Phones are ARM; a build for the x86_64
         // emulator sets MSTRANS_ABIS=arm64-v8a,armeabi-v7a,x86_64.
         ndk { abiFilters += (System.getenv("MSTRANS_ABIS") ?: "arm64-v8a,armeabi-v7a").split(",").map { it.trim() } }
+        // The owner's access server (docs/HUONG-DAN-CAP-QUYEN.md), from the MSTRANS_ACCESS_URL secret in CI,
+        // kept out of this public repository. Without it, the app asks for the activation code as before.
+        val accessUrl = System.getenv("MSTRANS_ACCESS_URL").orEmpty().trim()
+            .takeIf { Regex("https://script\\.google\\.com/[A-Za-z0-9/_.-]+").matches(it) }.orEmpty()
+        buildConfigField("String", "ACCESS_URL", "\"$accessUrl\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     // One key for every build: Android installs an update only when it is signed like the app on the

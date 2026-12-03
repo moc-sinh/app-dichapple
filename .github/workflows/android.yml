@@ -60,6 +60,8 @@ jobs:
         env:
           # Each build gets a higher version code, so it installs over the one before.
           MSTRANS_BUILD: ${{ github.run_number }}
+          # The owner's access server (docs/HUONG-DAN-CAP-QUYEN.md); empty: the activation code, as before.
+          MSTRANS_ACCESS_URL: ${{ secrets.MSTRANS_ACCESS_URL }}
         run: |
           set -o pipefail
           ./gradlew :app:assembleRelease --console=plain 2>&1 | tee build.log

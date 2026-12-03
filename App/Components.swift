@@ -133,10 +133,10 @@ enum Clipboard {
     }
 
     /// For the diagnostics (the end of recent typing): this iPhone only, not the user's other
-    /// Apple devices, and gone from the clipboard after a quarter of an hour.
-    static func copyPrivately(_ text: String) {
+    /// Apple devices, and gone from the clipboard after a quarter of an hour (or `seconds`).
+    static func copyPrivately(_ text: String, for seconds: TimeInterval = 15 * 60) {
         UIPasteboard.general.setItems([["public.utf8-plain-text": text]],
-                                      options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(15 * 60)])
+                                      options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(seconds)])
         SharedStore.handledPasteboard = UIPasteboard.general.changeCount
     }
 }

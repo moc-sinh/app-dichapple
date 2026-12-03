@@ -35,6 +35,10 @@ class Settings(val store: KeyValueStore, private val clock: () -> Long = System:
         const val API_KEY = "apiKey"
         const val SONIOX_KEY = "sonioxKey"
         const val GOOGLE_KEY = "googleKey"
+        /** Keys the owner hands approved phones (see `Access`): used when the user has none, never shown. */
+        const val OWNER_API_KEY = "ownerApiKey"
+        const val OWNER_SONIOX_KEY = "ownerSonioxKey"
+        const val OWNER_GOOGLE_KEY = "ownerGoogleKey"
         const val MODEL = "model"
         const val TARGET_CODE = "targetCode"
         const val LAST_PARTNER_CODE = "lastPartnerCode"
@@ -66,20 +70,30 @@ class Settings(val store: KeyValueStore, private val clock: () -> Long = System:
 
     // Settings
 
-    /** The OpenAI key, on this phone only. */
+    /** The OpenAI key, on this phone only: the user's own, else the one the owner handed out. */
     var apiKey: String?
-        get() = trimmedKey(Key.API_KEY)
+        get() = trimmedKey(Key.API_KEY) ?: trimmedKey(Key.OWNER_API_KEY)
         set(value) = store.set(Key.API_KEY, value)
 
     /** The Soniox key (the Hội thoại tab's cheapest live translation). */
     var sonioxKey: String?
-        get() = trimmedKey(Key.SONIOX_KEY)
+        get() = trimmedKey(Key.SONIOX_KEY) ?: trimmedKey(Key.OWNER_SONIOX_KEY)
         set(value) = store.set(Key.SONIOX_KEY, value)
 
     /** The Google Cloud key (Google's voices in the Hội thoại tab). */
     var googleKey: String?
-        get() = trimmedKey(Key.GOOGLE_KEY)
+        get() = trimmedKey(Key.GOOGLE_KEY) ?: trimmedKey(Key.OWNER_GOOGLE_KEY)
         set(value) = store.set(Key.GOOGLE_KEY, value)
+
+    /** The keys the user typed, for Cài đặt (the owner's are never shown). */
+    val ownApiKey: String? get() = trimmedKey(Key.API_KEY)
+    val ownSonioxKey: String? get() = trimmedKey(Key.SONIOX_KEY)
+    val ownGoogleKey: String? get() = trimmedKey(Key.GOOGLE_KEY)
+
+    /** The owner handed out a key for this service (shown as such, never as the key). */
+    val hasOwnerApiKey: Boolean get() = trimmedKey(Key.OWNER_API_KEY) != null
+    val hasOwnerSonioxKey: Boolean get() = trimmedKey(Key.OWNER_SONIOX_KEY) != null
+    val hasOwnerGoogleKey: Boolean get() = trimmedKey(Key.OWNER_GOOGLE_KEY) != null
 
     var model: TranslationModel
         get() = TranslationModel.of(string(Key.MODEL)) ?: TranslationModel.SOL

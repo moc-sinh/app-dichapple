@@ -23,11 +23,13 @@ struct SettingsView: View {
     @State private var testResult: (ok: Bool, text: String)?
     @State private var testing = false
     @State private var contextCleared = false
+    @State private var handedOver = false
 
     var body: some View {
         NavigationStack {
             Form {
                 setupSection
+                accessSection
                 openAISection
                 sonioxSection
                 googleSection
@@ -75,11 +77,42 @@ struct SettingsView: View {
         }
     }
 
+    /// Who this iPhone was approved for (see `Access`), and its approval for a keyboard that does not
+    /// share the app's data.
+    @ViewBuilder private var accessSection: some View {
+        let access = Access.shared
+        if access.configured {
+            Section {
+                LabeledContent("Người dùng", value: access.name)
+                LabeledContent("Email", value: access.email)
+                Button(handedOver ? "Đã chép. Mở bàn phím, bấm Dán mã quyền" : "Chép mã cho bàn phím") {
+                    guard let line = access.handover else { return }
+                    Clipboard.copyPrivately(line, for: 2 * 60)
+                    handedOver = true
+                }
+            } header: {
+                Text("Quyền dùng")
+            } footer: {
+                Text("Chủ app (Mộc Sinh) đã cấp quyền dùng MSTrans trên iPhone này, đến khi chủ app thu hồi. Bàn phím vẫn báo “Chưa có quyền dùng”: bấm Chép mã cho bàn phím, mở bàn phím MSTrans rồi bấm Dán mã quyền. Mã chỉ nằm trong bảng tạm 2 phút.")
+            }
+        }
+    }
+
+    /// The owner handed out this key with his approval: nothing to paste.
+    @ViewBuilder private func ownerKeyNote(_ own: String, _ name: String) -> some View {
+        if own.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, SharedStore.ownerGave(name) {
+            Label("Đang dùng key do chủ app cấp. Không cần dán key; dán key riêng thì app dùng key của bạn.", systemImage: "checkmark.seal.fill")
+                .font(.footnote)
+                .foregroundStyle(Color.brandGreen)
+        }
+    }
+
     private var openAISection: some View {
         Section {
             SecureField("sk-...", text: $apiKey)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+            ownerKeyNote(apiKey, SharedStore.Key.ownerApiKey)
             Picker("Chế độ dịch", selection: $model) {
                 ForEach(TranslationModel.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
             }
@@ -89,7 +122,7 @@ struct SettingsView: View {
                     if testing { Spacer(); ProgressView() }
                 }
             }
-            .disabled(apiKey.isEmpty || testing)
+            .disabled(SharedStore.apiKey == nil || testing)
             if let testResult {
                 Label(testResult.text, systemImage: testResult.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
                     .font(.footnote)
@@ -246,6 +279,7 @@ struct SettingsView: View {
             SecureField("Key Soniox", text: $sonioxKey)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+            ownerKeyNote(sonioxKey, SharedStore.Key.ownerSonioxKey)
             if let console = URL(string: "https://console.soniox.com") {
                 Link("Lấy key ở console.soniox.com", destination: console)
             }
@@ -261,6 +295,7 @@ struct SettingsView: View {
             SecureField("Key Google Cloud", text: $googleKey)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+            ownerKeyNote(googleKey, SharedStore.Key.ownerGoogleKey)
             if let console = URL(string: "https://console.cloud.google.com/apis/library/texttospeech.googleapis.com") {
                 Link("Bật Cloud Text-to-Speech API và tạo key", destination: console)
             }
@@ -274,14 +309,15 @@ struct SettingsView: View {
     private func refresh() {
         setup = .current
         contextCleared = false
+        handedOver = false
     }
 
     private func test() {
         testing = true
         testResult = nil
         let tested = apiKey
-        let translator = Translator(apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    model: TranslationModel(rawValue: model) ?? .sol)
+        // The user's own key, or else the one the owner handed out.
+        let translator = Translator(apiKey: SharedStore.apiKey ?? "", model: TranslationModel(rawValue: model) ?? .sol)
         Task {
             let outcome: (ok: Bool, text: String)
             do {

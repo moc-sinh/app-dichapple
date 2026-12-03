@@ -15,6 +15,10 @@ struct TranslateCopiedIntent: AppIntent {
     var text: String?
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        // The owner's approval (see `Access`), asked again now and then: the shortcut runs without the app.
+        let access = Access.shared
+        if access.configured, access.asked, access.due(30 * 60) { _ = await access.refresh() }
+        guard access.active else { throw IntentFailure.message(access.lockedMessage) }
         guard let apiKey = SharedStore.apiKey else { throw IntentFailure.message(TranslateError.noKey.errorDescription ?? "") }
         var source = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let fromClipboard = source.isEmpty

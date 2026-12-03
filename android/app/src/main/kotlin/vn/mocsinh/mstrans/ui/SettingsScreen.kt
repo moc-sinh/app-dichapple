@@ -83,8 +83,15 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
         KeyCheck.Service.entries.map { service -> activity.row(service.title, keyState(service)) { openKey(service) } })
 
     private fun keyState(service: KeyCheck.Service): String {
-        val key = keyOf(service) ?: return "Chưa có key"
+        val key = keyOf(service) ?: return if (ownerGave(service)) "Do chủ app cấp" else "Chưa có key"
         return if (KeyCheck.confirmed(store, service, key)) "✓ Đã xác nhận" else "Chưa xác nhận"
+    }
+
+    /** The owner handed this phone a key for the service (see `Access`): used, never shown. */
+    private fun ownerGave(service: KeyCheck.Service): Boolean = when (service) {
+        KeyCheck.Service.OPENAI -> settings.hasOwnerApiKey
+        KeyCheck.Service.SONIOX -> settings.hasOwnerSonioxKey
+        KeyCheck.Service.GOOGLE -> settings.hasOwnerGoogleKey
     }
 
     private fun messagesSection(): View {
@@ -152,10 +159,11 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
         fill()
     }
 
+    /** The key the user typed (the owner's is never shown here). */
     private fun keyOf(service: KeyCheck.Service): String? = when (service) {
-        KeyCheck.Service.OPENAI -> settings.apiKey
-        KeyCheck.Service.SONIOX -> settings.sonioxKey
-        KeyCheck.Service.GOOGLE -> settings.googleKey
+        KeyCheck.Service.OPENAI -> settings.ownApiKey
+        KeyCheck.Service.SONIOX -> settings.ownSonioxKey
+        KeyCheck.Service.GOOGLE -> settings.ownGoogleKey
     }
 
     private fun setKey(service: KeyCheck.Service, key: String?) {
@@ -199,6 +207,9 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
                     }
                 })
             } else {
+                if (key == null && ownerGave(service)) rows.add(activity.noteBox(
+                    "Chủ app đã cấp key ${service.title} cho điện thoại này, không cần dán. Dán key của riêng bạn thì MSTrans dùng key của bạn.",
+                ))
                 val field = activity.field(hint(service), key ?: "", secret = true)
                 rows.add(field)
                 val confirm = activity.pill(if (checking) "Đang xác nhận…" else "Xác nhận kết nối", style = PillStyle.PRIMARY) {
