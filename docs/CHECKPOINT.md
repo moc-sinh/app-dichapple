@@ -8,6 +8,18 @@ Không có thay đổi nào chưa commit. Lịch sử trò chuyện không sang 
 > dịch tin gửi đi sát nghĩa hơn, chủ app cấp quyền dùng app (`docs/HUONG-DAN-CAP-QUYEN.md`), và nút ↻ trên thanh
 > Dịch của bàn phím (đọc lại ô khi gõ không ra tiếng Việt, hay gặp trên trình duyệt). Xem `docs/BAN-GIAO-IPHONE.md`.
 >
+> **Điểm dừng 03/12/2026, 18:00 UTC:** PR nháp https://github.com/moc-sinh/app-dichapple/pull/4 (nhánh trên vào
+> `mstrans/auto-screen-translate`), đầu nhánh `2cda9c2`. CI xanh hết (iOS build + keyboard-smoke, Android, máy chủ cấp
+> quyền), không xung đột, chưa merge.
+> - IPA iPhone 1.18.0: artifact `MSTrans-ipa` của lượt iOS 47158687536 (artifact 15754600371).
+> - APK Android 1.8.0 (versionCode 20): Release nháp `test-android-1.8.0-20`, phải đăng nhập GitHub mới tải được.
+>   Đã kiểm tra: apksigner v2 hợp lệ, cùng chứng chỉ với 1.6.0 (`ff13e1b4…`), resources.arsc không nén và căn 4 byte,
+>   SHA-256 `b156db02…0a8b52`.
+> - **Còn dở:** Minh cài APK trên Xiaomi Android 14 báo "gói không hợp lệ". File trên GitHub đúng, nghi máy tải về trang
+>   lỗi của GitHub (chưa đăng nhập, mở link trong Zalo) thay vì APK. Chờ Minh báo dung lượng file tải về, hoặc đồng ý
+>   mở công khai Release (prerelease, không phải latest).
+> - Chưa làm: thử trên máy thật; Minh chưa tạo máy chủ cấp quyền và secret `MSTRANS_ACCESS_URL` (chưa có thì app chạy như cũ).
+>
 > **Việc đang làm từ 25/11/2026:** Android 1.7.0 tự động dịch màn hình (Taobao, 1688…) trên nhánh riêng
 > `mstrans/auto-screen-translate`. Bàn giao riêng ở `docs/CHECKPOINT-DICH-MAN-HINH.md` (đọc file đó trước).
 > 26/11/2026, 00:45: đã có mã và test của tính năng (bản 1.7.0, build và lint được trên máy Windows có SDK), cài đè
