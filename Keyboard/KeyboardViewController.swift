@@ -112,6 +112,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     /// Each walk belongs to one showing of the keyboard: hidden meanwhile, it stops (it would go on
     /// in whatever field has the keyboard next).
     private var walkGeneration = 0
+    /// When the walk under way began: ↻ stops only one that has gone on for seconds (`resetTyping`).
+    private var walkBegan: CFTimeInterval = 0
     /// How tall the keys are (Cài đặt › Bàn phím › Cỡ bàn phím), read as the keyboard appears.
     private var keySize = KeyboardSize.medium
     /// The language "Tự động" stands for on the pill. Working it out runs language detection over
@@ -343,7 +345,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         super.textDidChange(textInput)
         // Another text field took the keyboard without it going away: what it is for is read again.
         // While a field is being reset it has no identifier: a later change tells which it is.
-        if let field = currentField, field != fieldID { readFieldTraits(appearing: false) }
+        if let field = currentField {
+            if field != fieldID { readFieldTraits(appearing: false) } else { readFieldKind() }
+        }
         matchAppearance()
         fieldReported()
         configureReturn()
@@ -359,13 +363,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         fieldID = field ?? fieldID
         let type = proxy.keyboardType ?? .default
         let content: UITextContentType? = proxy.textContentType ?? nil
-        // Not the name-or-phone pad: a Vietnamese name needs its marks.
-        let plainTypes: [UIKeyboardType] = [.emailAddress, .URL, .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad]
-        let plainContent: [UITextContentType] = [.emailAddress, .URL, .username, .password, .newPassword, .oneTimeCode,
-                                                 .creditCardNumber, .telephoneNumber]
         let digitTypes: [UIKeyboardType] = [.numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad, .numbersAndPunctuation]
         let digitContent: [UITextContentType] = [.oneTimeCode, .creditCardNumber, .telephoneNumber]
-        plainTyping = plainTypes.contains(type) || content.map { plainContent.contains($0) } == true
+        plainTyping = fieldTakesTextAsTyped()
         TypingLog.hidesText = plainTyping
         let digits = digitTypes.contains(type) || content.map { digitContent.contains($0) } == true
         // As the keyboard appears, or as a field of the other kind takes it; never while typing.
@@ -385,8 +385,58 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         }
     }
 
+    /// An e-mail address, a link, a user name, a code or a number: letters go in without Telex.
+    private func fieldTakesTextAsTyped() -> Bool {
+        let proxy = textDocumentProxy
+        let type = proxy.keyboardType ?? .default
+        let content: UITextContentType? = proxy.textContentType ?? nil
+        // Not the name-or-phone pad: a Vietnamese name needs its marks.
+        let plainTypes: [UIKeyboardType] = [.emailAddress, .URL, .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad]
+        let plainContent: [UITextContentType] = [.emailAddress, .URL, .username, .password, .newPassword, .oneTimeCode,
+                                                 .creditCardNumber, .telephoneNumber]
+        return plainTypes.contains(type) || content.map { plainContent.contains($0) } == true
+    }
+
+    /// Whether letters go in as typed, read again each time the field reports. A web page's fields
+    /// can all be one field to the keyboard (the same `documentIdentifier`): after an address or
+    /// e-mail field, a message field on the same page was still typed without Telex, no Vietnamese.
+    private func readFieldKind() {
+        let plain = fieldTakesTextAsTyped()
+        guard plain != plainTyping else { return }
+        plainTyping = plain
+        TypingLog.hidesText = plain
+        TypingLog.add(plain ? "▶ ô gõ nguyên chữ" : "▶ ô gõ tiếng Việt")
+    }
+
+    /// ↻ on the bar, for when Vietnamese stops coming out (in a browser, mostly). Everything the
+    /// keyboard holds about the field is let go and read again: what the field is for, the text
+    /// before the cursor, the word Telex was building, and a walk of the field that never came back
+    /// (keys held for it would never go in).
+    private func resetTyping() {
+        // A walk just begun (Hoàn tác putting the message back) is let finish: stopped halfway, it
+        // would leave the message half replaced.
+        if walking > 0, CACurrentMediaTime() - walkBegan < 2 {
+            TypingLog.add("↻ làm mới bàn phím: chờ đọc/thay ô xong")
+            return readFieldKind()
+        }
+        TypingLog.add("↻ làm mới bàn phím")
+        walkGeneration += 1
+        walking = 0
+        heldKeys = []
+        lastTyped = nil
+        fieldID = nil
+        readFieldTraits(appearing: true)
+        readField()
+        typedSinceAppear = false
+        updateAutoCapitalization()
+        configureReturn()
+        TypingLog.save(now: true)
+    }
+
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
+        // A tap into another field of a web page may come only as a move of the cursor.
+        if currentField != nil { readFieldKind() }
         fieldReported()
     }
 
@@ -689,6 +739,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             bar.addArrangedSubview(logoButton())
             bar.addArrangedSubview(languagePill())
             bar.addArrangedSubview(spacer())
+            bar.addArrangedSubview(resetButton())
             bar.addArrangedSubview(pill("Dịch", image: "translate", style: .primary) { [weak self] in self?.translateDraft() })
         case .picking:
             bar.addArrangedSubview(languageChips())
@@ -973,6 +1024,30 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         button.accessibilityLabel = Brand.name
         button.accessibilityHint = "Xem tin đối tác, câu vừa dịch và ngữ cảnh"
         button.setContentHuggingPriority(.required, for: .horizontal)
+        return button
+    }
+
+    /// ↻: the keyboard reads the field afresh (`resetTyping`); a tick for a moment says it did.
+    private func resetButton() -> UIButton {
+        var c = UIButton.Configuration.gray()
+        c.baseForegroundColor = .label
+        c.cornerStyle = .capsule
+        c.image = UIImage(systemName: "arrow.clockwise")
+        c.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+        // As tall as the pills beside it (15-point text, 7 above and below).
+        c.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)
+        let button = UIButton(configuration: c)
+        button.addAction(UIAction { [weak self, weak button] _ in
+            self?.resetTyping()
+            button?.configuration?.image = UIImage(systemName: "checkmark")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                button?.configuration?.image = UIImage(systemName: "arrow.clockwise")
+            }
+        }, for: .primaryActionTriggered)
+        button.accessibilityLabel = "Làm mới bàn phím"
+        button.accessibilityHint = "Dùng khi không gõ được tiếng Việt, nhất là trên trình duyệt"
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
         return button
     }
 
@@ -1580,6 +1655,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     }
 
     private func beginWalk() {
+        if walking == 0 { walkBegan = CACurrentMediaTime() }
         walking += 1
         composer.forget()
         // Holding a key now must not take back text where the walk has gone.

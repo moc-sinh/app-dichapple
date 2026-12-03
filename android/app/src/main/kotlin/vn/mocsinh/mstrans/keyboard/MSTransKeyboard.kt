@@ -624,6 +624,31 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         composer.start(before, after, now())
     }
 
+    /**
+     * ↻ on the bar, for when Vietnamese stops coming out (in a browser, mostly). Everything the
+     * keyboard holds about the field is let go and read again, as when the field is tapped: what
+     * the field is for, the text and the cursor, the word Telex was building, edits still awaited.
+     */
+    private fun resetTyping() {
+        val ic = currentInputConnection
+        ic?.finishComposingText()
+        currentInputEditorInfo?.let { readFieldTraits(it) }
+        main.removeCallbacks(check)
+        checkPending = false
+        checkedSinceKey = true
+        expected.clear()
+        lastTyped = null
+        ic?.getExtractedText(ExtractedTextRequest(), 0)?.takeIf { it.selectionStart >= 0 }?.let {
+            selStart = it.startOffset + it.selectionStart
+            selEnd = it.startOffset + it.selectionEnd
+        }
+        keys.reset()
+        readField()
+        typedSinceAppear = false
+        updateAutoCapitalization()
+        configureReturn()
+    }
+
     private fun fieldText(): Pair<String, String> {
         val ic = currentInputConnection ?: return "" to ""
         val before = ic.getTextBeforeCursor(KEEP, 0)?.toString() ?: ""
@@ -761,6 +786,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL,
                     ))
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                bar.addView(resetButton())
                 bar.addView(pill("Dịch", R.drawable.ic_tab_translate, PillStyle.PRIMARY) { translateDraft() })
             }
             Mode.Picking -> {
@@ -876,6 +902,22 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         contentDescription = "MSTrans: xem tin đối tác, câu vừa dịch và ngữ cảnh"
         layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
         setOnClickListener { openOverview() }
+    }
+
+    /** ↻: the keyboard reads the field afresh ([resetTyping]); a tick for a moment says it did. */
+    private fun resetButton(): View = ImageView(this).apply {
+        fun show(iconId: Int, tint: Int) = setImageDrawable(getDrawable(iconId)!!.mutate().apply { setTint(tint) })
+        show(R.drawable.ic_retry, c.text)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        setPadding(dp(9), dp(9), dp(9), dp(9))
+        background = pressable(rounded(c.fill, dpf(100)), dpf(100))
+        contentDescription = "Làm mới bàn phím: dùng khi không gõ được tiếng Việt, nhất là trên trình duyệt"
+        layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+        setOnClickListener {
+            resetTyping()
+            show(R.drawable.ic_check, c.green)
+            postDelayed({ show(R.drawable.ic_retry, c.text) }, 1200)
+        }
     }
 
     // Info line

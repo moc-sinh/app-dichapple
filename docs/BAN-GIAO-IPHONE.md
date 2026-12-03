@@ -9,7 +9,11 @@ trước khi trả lời.
 > - Luna dịch tin gửi đi sát nghĩa hơn (viết ghi chú nháp trước bản dịch);
 > - chủ app cấp quyền thay mã kích hoạt. Mã ở `server/MSTransAccess.gs` (Apps Script trong Google Sheet của Minh),
 >   `Shared/Access.swift`, `App/AccessView.swift`, `core/Access.kt`, `ui/AccessScreen.kt`; hướng dẫn ở
->   `docs/HUONG-DAN-CAP-QUYEN.md`. App chỉ khoá khi secret GitHub `MSTRANS_ACCESS_URL` có đường link máy chủ (Minh tự thêm).
+>   `docs/HUONG-DAN-CAP-QUYEN.md`. App chỉ khoá khi secret GitHub `MSTRANS_ACCESS_URL` có đường link máy chủ (Minh tự thêm);
+> - nút ↻ trên thanh Dịch của bàn phím (`resetTyping` ở `Keyboard/KeyboardViewController.swift` và `MSTransKeyboard.kt`):
+>   Minh hay gõ không ra tiếng Việt trên trình duyệt. Trang web có thể báo mọi ô là một ô (cùng `documentIdentifier`), nên
+>   sau ô địa chỉ/email, ô tin nhắn vẫn bị gõ nguyên chữ; nay iPhone đọc lại kiểu ô mỗi khi ô báo thay đổi, và ↻ đọc lại
+>   mọi thứ (kiểu ô, chữ quanh con trỏ, chữ Telex đang ghép, phím đang chờ một lần đi ô bị kẹt).
 >
 > Kiểm tra trên Linux:
 > - `swiftc Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/Access.swift Tests/Access/main.swift` (78 kiểm tra);

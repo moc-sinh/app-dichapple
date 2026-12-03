@@ -5,8 +5,8 @@
 Không có thay đổi nào chưa commit. Lịch sử trò chuyện không sang được tài khoản khác: file này là bàn giao.
 
 > **03/12/2026, nhánh `claude/iphone-update-f3f86f`:** iPhone 1.18.0 và Android 1.8.0. Gồm tiếng Lào và Khmer, Luna
-> dịch tin gửi đi sát nghĩa hơn, và chủ app cấp quyền dùng app (`docs/HUONG-DAN-CAP-QUYEN.md`). Xem
-> `docs/BAN-GIAO-IPHONE.md`.
+> dịch tin gửi đi sát nghĩa hơn, chủ app cấp quyền dùng app (`docs/HUONG-DAN-CAP-QUYEN.md`), và nút ↻ trên thanh
+> Dịch của bàn phím (đọc lại ô khi gõ không ra tiếng Việt, hay gặp trên trình duyệt). Xem `docs/BAN-GIAO-IPHONE.md`.
 >
 > **Việc đang làm từ 25/11/2026:** Android 1.7.0 tự động dịch màn hình (Taobao, 1688…) trên nhánh riêng
 > `mstrans/auto-screen-translate`. Bàn giao riêng ở `docs/CHECKPOINT-DICH-MAN-HINH.md` (đọc file đó trước).

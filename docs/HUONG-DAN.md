@@ -135,6 +135,8 @@ Nếu thông báo “chưa đọc được tin đã sao chép”: mở phím t�
 
 ## Khi gõ bị sai hay mất chữ
 
+**Gõ không ra tiếng Việt** (hay gặp trên trình duyệt: Safari, Chrome): bấm nút **↻** trên thanh Dịch, cạnh nút Dịch. Bàn phím đọc lại ô đang gõ từ đầu, như lúc vừa chạm vào ô; nút hiện dấu ✓ một lát là xong, gõ tiếp. Nếu bấm ↻ rồi mà vẫn không được, làm như dưới đây để gửi nhật ký.
+
 Gõ tiếp cho đến khi lỗi hiện ra. Sau đó mở app MSTrans › Cài đặt › **Chẩn đoán bàn phím**, bấm **Sao chép nhật ký gõ** và gửi cho người hỗ trợ. Nhật ký ghi từng phím, chữ bàn phím đã sửa và chữ app báo lại, nên có đoạn cuối những gì vừa gõ. Chữ số luôn được thay bằng `#` (số điện thoại, số tài khoản, mã), và ô email, mật khẩu, mã, số thẻ chỉ ghi dấu `•`. Nó chỉ nằm trên iPhone này, và **Xóa nhật ký gõ** xóa nó đi.
 
 Nhật ký cũng ghi chỗ chậm: phím đến bàn phím trễ (⌛ … đến trễ), chạm bị iOS giữ lại tới lúc nhấc tay (⌛ … iOS giữ lại), bàn phím bị nghẽn quá một khung hình (⏱ bàn phím bận … ms · việc bàn phím đang làm lúc đó, ví dụ phím, kiểm tra ô, thanh dịch; “không rõ” là lúc đó không có việc nào của MSTrans được ghi tên: iOS tự làm, hoặc vẽ lại), rung lâu (⏱ rung mất … ms), và lúc app chat báo lại chữ (⌛ app báo lại chữ chậm nhất sau … ms; nhiều app chỉ thỉnh thoảng mới báo, nên đây không hẳn là lúc chữ hiện). Nhờ vậy biết chậm do bàn phím hay do app đang chat. Mỗi lần Dịch có một dòng ⇄ ghi số ký tự và thời gian từng phần: đọc ô, OpenAI (tới lúc bản dịch viết xong; “gửi ngay lúc bấm” là đã gửi đi trong lúc bàn phím còn đọc ô), thay ô, tổng; rồi dòng “⇄ Nghĩa đến sau bản dịch … ms”. Tin đối tác: thời gian OpenAI và “chữ đầu sau … ms” (lúc chữ đầu tiên hiện), hoặc “đã dịch trước đó”. Nhờ vậy biết Dịch chậm ở đâu.
@@ -194,3 +196,4 @@ App hết hạn sau 1 năm thay vì 7 ngày, cài được qua TestFlight, và A
 4. Khi lời đối phương chỉ hiện chữ, micro nghe theo kiểu nhận giọng nói (nghe xa hơn); khi bật Đọc to lời đối phương và với Dịch liền, điện thoại chuyển sang kiểu cuộc gọi có khử tiếng vọng, tiếng đọc ra loa ngoài.
 5. Câu của bạn (Tôi nói) không còn phải xếp hàng sau các bản dịch của phòng: trước đây Android chỉ cho 5 yêu cầu tới OpenAI chạy cùng lúc, họp đông thì câu của bạn phải chờ.
 6. Bàn phím, tab Dịch và cửa sổ **Dịch bằng MSTrans** (bôi đen chữ › MSTrans) giống iPhone: bản dịch câu của bạn vào ô (hay được chép sẵn) ngay khi AI viết xong, nghĩa dịch ngược hiện sau một lát; bản dịch tin đối tác chạy dần từng chữ; kết nối tới OpenAI được mở sẵn khi bàn phím hiện và trong lúc gõ.
+7. Bàn phím Android cũng có nút **↻** cạnh nút Dịch: bấm khi gõ không ra tiếng Việt (xem "Khi gõ bị sai hay mất chữ" ở trên).
