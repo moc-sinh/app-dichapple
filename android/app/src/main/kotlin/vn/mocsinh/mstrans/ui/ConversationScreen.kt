@@ -418,6 +418,9 @@ class ConversationScreen(private val activity: MainActivity) : Screen {
                         TextSize.SUBHEADLINE, c.secondary,
                     ))
                     if (settings.sonioxKey == null) addView(activity.noteBox("Chưa có key Soniox. Dán key trong Cài đặt › Soniox."))
+                    if (!model.sonioxHearsPartner) addView(activity.noteBox(
+                        "Soniox chưa nghe được ${model.partnerLanguage.name}. Đổi Cách dịch sang Chính xác (menu ⋯).",
+                    ))
                 }
                 Engine.LIVE -> {
                     addView(activity.label("Cách dịch: Dịch liền, chữ và giọng chạy ngay khi người khác đang nói; hết câu GPT dịch lại chữ cho chuẩn. Đổi trong menu ⋯.",

@@ -566,8 +566,15 @@ final class ConversationModel {
         return detectedPartner ?? Language.named(SharedStore.lastPartnerCode) ?? Language.all[0]
     }
 
-    /// OpenAI's live translation speaks 13 languages; Thai, Malay and Arabic are not among them.
+    /// OpenAI's live translation speaks 13 languages; Thai, Lao, Khmer, Malay and Arabic are not among them.
     var liveSpeaksPartner: Bool { LiveSession.outputCode(for: partnerLanguage) != nil }
+
+    /// Soniox hears and translates neither Lao nor Khmer: a meeting in them goes through Chính xác.
+    var sonioxHearsPartner: Bool { SonioxEvent.hears(partnerLanguage) }
+
+    private var sonioxCannotHear: String {
+        "Soniox chưa nghe được \(partnerLanguage.name). Đổi Cách dịch sang Chính xác, hoặc chọn ngôn ngữ khác (menu ⋯)."
+    }
 
     // MARK: Start and stop
 
@@ -580,6 +587,10 @@ final class ConversationModel {
         if engine == .soniox {
             guard SharedStore.sonioxKey != nil else {
                 problem = "Chưa có key Soniox. Dán key trong Cài đặt › Soniox, hoặc đổi Cách dịch (menu ⋯)."
+                return
+            }
+            guard sonioxHearsPartner else {
+                problem = sonioxCannotHear
                 return
             }
             key = SharedStore.apiKey ?? ""
@@ -728,6 +739,12 @@ final class ConversationModel {
                 }
             }
             if engine == .soniox {
+                // The partners' language was changed to one Soniox does not hear while it listened.
+                guard sonioxHearsPartner else {
+                    problem = sonioxCannotHear
+                    wantsToTalk = false
+                    return
+                }
                 openSonioxPartner()
                 myVoice.began(at: trails[true]?.end ?? 0)
                 // Whoever spoke in the room has stopped: their sentence ends now, as at Soniox's end of a

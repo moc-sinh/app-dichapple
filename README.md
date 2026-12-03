@@ -2,7 +2,7 @@
 
 Bàn phím iPhone của **Mộc Sinh** để nhắn tin với đối tác nước ngoài:
 
-- **Gõ tiếng Việt như bàn phím Apple** (Telex), có thanh **Dịch** ở trên. Bấm Dịch là cả đoạn đổi sang ngôn ngữ đối tác; **Tự động** trả lời đúng ngôn ngữ đối tác đang dùng (14 ngôn ngữ).
+- **Gõ tiếng Việt như bàn phím Apple** (Telex), có thanh **Dịch** ở trên. Bấm Dịch là cả đoạn đổi sang ngôn ngữ đối tác; **Tự động** trả lời đúng ngôn ngữ đối tác đang dùng (16 ngôn ngữ, có cả tiếng Lào và tiếng Khmer của Campuchia).
 - **Kiểm tra trước khi gửi**: sau khi bấm Dịch, một dòng hiện nghĩa dịch ngược; có Hoàn tác.
 - **Chạm lưng iPhone**: sao chép rồi gõ hai lần vào lưng máy là dịch được cả hai chiều, ở mọi app, không cần mở bàn phím.
 - **Đọc tin đối tác**: sao chép tin rồi chạm vào ô trả lời, bản dịch hiện ngay trên bàn phím (hoặc gõ hai lần vào lưng iPhone để dịch không cần mở bàn phím).

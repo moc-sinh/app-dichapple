@@ -2,7 +2,7 @@ package vn.mocsinh.mstrans.core
 
 /**
  * On-device language detection, so "Tự động" can answer in the partner's language. Writing
- * systems tell most languages apart (Chinese, Japanese, Korean, Thai, Russian, Arabic, Hindi);
+ * systems tell most languages apart (Chinese, Japanese, Korean, Thai, Lao, Khmer, Russian, Arabic, Hindi);
  * Latin-script ones are told by their common words. `latinGuess` may refine that (the app hands in
  * Android's own detector where the phone has one).
  */
@@ -31,7 +31,8 @@ object LanguageDetector {
 
     /**
      * About a quarter of the letters in Vietnamese carry a mark (ă â đ ê ô ơ ư or a tone); an English
-     * message with a Vietnamese name in it has only a few.
+     * message with a Vietnamese name in it has only a few. Only Latin letters count: Thai, Lao, Khmer
+     * or Russian letters are not Vietnamese ones with marks.
      */
     fun hasVietnameseMarks(text: String): Boolean {
         var letters = 0
@@ -43,7 +44,7 @@ object LanguageDetector {
             if (!Character.isAlphabetic(cp)) continue
             if (cp < 0x80) {
                 letters++
-            } else if (cp in 0xC0..0x1EFF) {
+            } else if (cp in 0xC0..0x24F || cp in 0x1E00..0x1EFF) {
                 letters++
                 marked++
             }
@@ -59,6 +60,8 @@ object LanguageDetector {
         var kana = 0
         var hangul = 0
         var thai = 0
+        var lao = 0
+        var khmer = 0
         var cyrillic = 0
         var arabic = 0
         var devanagari = 0
@@ -71,6 +74,8 @@ object LanguageDetector {
                 cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0xF900..0xFAFF -> han++
                 cp in 0xAC00..0xD7AF || cp in 0x1100..0x11FF || cp in 0x3130..0x318F -> hangul++
                 cp in 0x0E00..0x0E7F -> thai++
+                cp in 0x0E80..0x0EFF -> lao++
+                cp in 0x1780..0x17FF || cp in 0x19E0..0x19FF -> khmer++
                 cp in 0x0400..0x04FF -> cyrillic++
                 cp in 0x0600..0x06FF || cp in 0x0750..0x077F -> arabic++
                 cp in 0x0900..0x097F -> devanagari++
@@ -82,6 +87,8 @@ object LanguageDetector {
             "cjk" to (han + kana) * 3,
             "ko" to hangul * 2,
             "th" to thai,
+            "lo" to lao,
+            "km" to khmer,
             "ru" to cyrillic,
             "ar" to arabic,
             "hi" to devanagari,

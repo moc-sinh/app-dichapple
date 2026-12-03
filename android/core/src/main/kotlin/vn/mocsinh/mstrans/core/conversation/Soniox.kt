@@ -143,6 +143,9 @@ sealed class SonioxEvent {
         /** Soniox's code for a language (it writes Chinese one way). */
         fun code(language: Language): String = if (language.code == "zh-Hant") "zh" else language.code
 
+        /** Lao and Khmer are not among the languages Soniox hears and translates. */
+        fun hears(language: Language): Boolean = language.code !in listOf("lo", "km")
+
         /**
          * How much of Soniox's context the glossary takes at most (characters, with the JSON around each): Soniox
          * refuses a context over about 10,000 (8,000 tokens), and the setting, the topic and who the user is go in it too.

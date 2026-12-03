@@ -500,6 +500,8 @@ do {
     let context = object["context"] as? [String: Any] ?? [:]
     check((context["translation_terms"] as? [[String: String]]) == [["source": "报价", "target": "báo giá"]], "the glossary goes along")
     check(SonioxEvent.code(for: Language.named("zh-Hant")!) == "zh" && SonioxEvent.code(for: .vietnamese) == "vi", "language codes")
+    check(!SonioxEvent.hears(Language.named("lo")!) && !SonioxEvent.hears(Language.named("km")!) &&
+          SonioxEvent.hears(Language.named("th")!) && SonioxEvent.hears(Language.named("zh")!), "Soniox hears neither Lao nor Khmer")
 
     let glossary = "báo giá = 报价\nMộc Sinh = Mộc Sinh\nFOB = giá FOB\n\n"
     let into = SonioxEvent.glossary(glossary, intoVietnamese: true)

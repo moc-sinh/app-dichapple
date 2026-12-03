@@ -79,6 +79,47 @@ expect(Prompt.partialTranslation("Xin chào") == nil, "not JSON (a model without
 expect(Prompt.partialTranslation("{\"translation_back_vi\":\"Chào\"") == nil, "meaning first is not the translation")
 expect(Prompt.partialTranslation("{\"translation\":\"Hi\",\"translation_back_vi\":\"Chào\"}") ?? ("x", false) == ("Hi", true), "both")
 
+// MARK: Luna's working notes, written before the translation
+
+// Sorted keys put the notes first: while they are written nothing is shown, then the translation as before.
+let notes = "User = em (I), partner = anh (you). \"2tr5\" = 2,500,000 VND; thứ 6 = Friday; chưa = not yet \\ {braces}"
+let withNotes = json([Prompt.notesKey: notes, "translation": "Hi, we have not received the 2,500,000 VND yet.",
+                      Prompt.meaningKey: "Chào anh, bên em chưa nhận được 2.500.000 đồng."])
+expect(withNotes.hasPrefix("{\"\(Prompt.notesKey)\""), "the notes come first: \(withNotes)")
+var shownBeforeTranslation = false
+var wholeTranslation: String?
+for end in withNotes.indices {
+    let soFar = String(withNotes[...end])
+    guard let partial = Prompt.partialTranslation(soFar) else { continue }
+    if soFar.range(of: "\"translation\"") == nil { shownBeforeTranslation = true }
+    if partial.complete, wholeTranslation == nil { wholeTranslation = partial.text }
+}
+expect(!shownBeforeTranslation, "nothing of the notes is taken for the translation")
+expect(wholeTranslation == "Hi, we have not received the 2,500,000 VND yet.", "the translation after the notes: \(wholeTranslation ?? "nil")")
+
+let notesSchema = Prompt.schema(meaning: true, notes: true)
+expect(notesSchema["required"] as? [String] == [Prompt.notesKey, "translation", Prompt.meaningKey], "notes, translation, meaning")
+let notesSchemaText = json(notesSchema)
+expect(notesSchemaText.range(of: "\"\(Prompt.notesKey)\"")!.lowerBound < notesSchemaText.range(of: "\"translation\"")!.lowerBound,
+       "the notes before the translation in the schema sent")
+expect(Prompt.notesKey < "translation", "the notes key sorts first")
+expect(!(Prompt.schema(meaning: true)["properties"] as! [String: Any]).keys.contains(Prompt.notesKey), "no notes unless asked")
+expect(Prompt.schema(meaning: false, notes: true)["required"] as? [String] == [Prompt.notesKey, "translation"], "notes without meaning")
+
+// MARK: What the model is told about Vietnamese chat, and Lao and Khmer
+
+let english = Prompt.outgoing(target: Language.named("en")!)
+for rule in ["thứ Sáu (thứ 6, T6) = Friday", "\"2tr5\" = 2,500,000", "chưa is \"not yet\"", "Anh gửi em báo giá nhé",
+             "15/12 = 15 December", "lít or xị = 100,000", "fill it first"] {
+    expect(english.contains(rule), "outgoing prompt has: \(rule)")
+}
+let lao = Prompt.outgoing(target: Language.named("lo")!)
+expect(lao.contains("into Lao.") && lao.contains("ອ້າຍ/ເອື້ອຍ/ນ້ອງ") && lao.contains("ordinary digits"), "Lao guidance")
+let khmer = Prompt.outgoing(target: Language.named("km")!)
+expect(khmer.contains("into Khmer (Cambodian).") && khmer.contains("បង") && khmer.contains("ចាស"), "Khmer guidance")
+expect(Prompt.incoming().contains("kíp") && Prompt.incoming().contains("Phnôm Pênh"), "Lao and Khmer money and places into Vietnamese")
+expect(Language.named("lo")?.name == "tiếng Lào" && Language.named("km")?.label == "ខ្មែរ", "Lao and Khmer in the list")
+
 // MARK: The events
 
 let created = json(["type": "response.created", "sequence_number": 0, "response": ["status": "in_progress"]])

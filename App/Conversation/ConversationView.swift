@@ -187,6 +187,9 @@ struct ConversationView: View {
                 if SharedStore.sonioxKey == nil {
                     NoteBox(text: "Chưa có key Soniox. Dán key trong Cài đặt › Soniox.")
                 }
+                if !model.sonioxHearsPartner {
+                    NoteBox(text: "Soniox chưa nghe được \(model.partnerLanguage.name). Đổi Cách dịch sang Chính xác (menu ⋯).")
+                }
             } else if model.engine == .live {
                 Text("Cách dịch: Dịch liền, chữ và giọng chạy ngay khi người khác đang nói; hết câu GPT dịch lại chữ cho chuẩn. Đổi trong menu ⋯.")
                     .font(.subheadline)

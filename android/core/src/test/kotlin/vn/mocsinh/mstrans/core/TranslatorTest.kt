@@ -49,6 +49,51 @@ class TranslatorTest {
     }
 
     @Test
+    fun lunaGetsWorkingNotesOnlyForTheUsersOwnMessages() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody(answer("""{"notes":"em = I; T6 = Friday","translation":"See you Friday","translation_back_vi":"Hẹn anh thứ Sáu"}""")))
+        server.enqueue(MockResponse().setBody(answer("""{"translation":"Hẹn gặp anh thứ Sáu"}""")))
+        server.enqueue(MockResponse().setBody(answer("""{"translation":"See you Friday","translation_back_vi":"Hẹn anh thứ Sáu"}""")))
+        server.start()
+        val url = server.url("/v1/responses").toString()
+        val luna = Translator("k", TranslationModel.LUNA, settings(), url)
+        val english = Language.named("en")!!
+
+        val mine = luna.translate("Hẹn anh T6 nhé", english, checkMeaning = true)
+        assertEquals("See you Friday", mine.text, "the notes are never the translation")
+        assertEquals("Hẹn anh thứ Sáu", mine.meaning)
+        val body = server.takeRequest().body.readUtf8()
+        val schema = Json.parseToJsonElement(body).jsonObject["text"]!!.jsonObject["format"]!!.jsonObject["schema"]!!.jsonObject
+        assertEquals("""["notes","translation","translation_back_vi"]""", schema["required"].toString())
+        assertTrue(body.indexOf("\"notes\":") < body.indexOf("\"translation\":"), body)
+        assertTrue(body.contains("at most 40 words"), "what the notes hold")
+
+        // The partner's message into Vietnamese, and Sol: no notes.
+        luna.translate("See you Friday", Language.vietnamese)
+        assertTrue(!server.takeRequest().body.readUtf8().contains("\"notes\""), "no notes into Vietnamese")
+        Translator("k", TranslationModel.SOL, settings(), url).translate("Hẹn anh T6 nhé", english, checkMeaning = true)
+        assertTrue(!server.takeRequest().body.readUtf8().contains("\"notes\""), "no notes for Sol")
+        server.shutdown()
+    }
+
+    @Test
+    fun promptsForVietnameseChatLaoAndKhmer() {
+        val english = Prompt.outgoing(Language.named("en")!!, settings())
+        for (rule in listOf("thứ Sáu (thứ 6, T6) = Friday", "\"2tr5\" = 2,500,000", "chưa is \"not yet\"", "Anh gửi em báo giá nhé",
+                "15/12 = 15 December", "lít or xị = 100,000", "fill it first")) {
+            assertTrue(english.contains(rule), "outgoing prompt has: $rule")
+        }
+        val lao = Prompt.outgoing(Language.named("lo")!!, settings())
+        assertTrue(lao.contains("into Lao.") && lao.contains("ອ້າຍ/ເອື້ອຍ/ນ້ອງ") && lao.contains("ordinary digits"), "Lao guidance")
+        val khmer = Prompt.outgoing(Language.named("km")!!, settings())
+        assertTrue(khmer.contains("into Khmer (Cambodian).") && khmer.contains("បង") && khmer.contains("ចាស"), "Khmer guidance")
+        assertTrue(Prompt.outgoing(Language.named("th")!!, settings()).contains("not Thai, Lao or Khmer digits"), "Thai digits")
+        val incoming = Prompt.incoming(settings())
+        assertTrue(incoming.contains("kíp") && incoming.contains("Phnôm Pênh"), "Lao and Khmer money and places into Vietnamese")
+        assertTrue(Prompt.meeting(settings()).contains("riel"), "and in meetings")
+    }
+
+    @Test
     fun errorsInVietnamese() = runBlocking {
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":{"code":"insufficient_quota","message":"You exceeded"}}"""))
@@ -151,6 +196,11 @@ class TranslatorTest {
         assertEquals("ja", code("この価格でお願いします"))
         assertEquals("ko", code("가격이 얼마예요?"))
         assertEquals("th", code("ราคาเท่าไหร่ครับ"))
+        assertEquals("lo", code("ສະບາຍດີ, ລາຄາທຸລຽນເທົ່າໃດຕໍ່ກິໂລ?"))
+        assertEquals("lo", code("ຂອບໃຈ"))
+        assertEquals("km", code("សួស្តី តម្លៃធុរេនប៉ុន្មានក្នុងមួយគីឡូ?"))
+        assertEquals("km", code("អរគុណ"))
+        assertEquals("tiếng Lào", LanguageDetector.language("ສະບາຍດີ")?.name)
         assertEquals("ru", code("Сколько это стоит?"))
         assertEquals("en", code("Can you send me the price list?"))
         assertEquals("id", code("Apakah barang ini bisa dikirim sekarang?"))
@@ -164,6 +214,11 @@ class TranslatorTest {
         assertEquals("en", code("@Đào Ngọc Minh we cannot use this address for the delivery"))
         assertTrue(LanguageDetector.isVietnamese("Cảm ơn anh, mai bên em gửi hàng"))
         assertTrue(!LanguageDetector.isVietnamese("Thank you Minh"))
+        // Thai, Lao and Khmer letters are not Vietnamese ones with marks: "sầu riêng = ທຸລຽນ" has one Vietnamese side.
+        for (word in listOf("ທຸລຽນ", "ทุเรียน", "ធុរេន", "Привет")) {
+            assertTrue(!LanguageDetector.hasVietnameseMarks(word), word)
+        }
+        assertTrue(LanguageDetector.hasVietnameseMarks("sầu riêng"))
         val settings = Settings(MemoryStore())
         val target = settings.target(Language.AUTO, listOf(ChatLine(ChatLine.Side.PARTNER, "가격이 얼마예요?", 0)))
         assertEquals("ko", target.code)
