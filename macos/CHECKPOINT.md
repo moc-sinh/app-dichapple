@@ -45,3 +45,29 @@ Phiên bản: `MARKETING_VERSION` trong `project.yml`; số bản = số lượt
 - Chạy trên máy Mac thật: quyền Trợ năng, phím tắt, đọc và thay chữ trong Zalo, WhatsApp, WeChat, trình duyệt.
 - Dịch thật bằng key OpenAI; luồng duyệt thật với máy chủ của chủ app.
 - Không có Developer ID nên macOS hỏi một lần khi mở (Quyền riêng tư & Bảo mật → Vẫn mở), và sau mỗi bản mới phải bật lại quyền Trợ năng.
+
+## Đang làm: Hội thoại trên Mac (điểm dừng 04/12/2026)
+
+Minh hỏi "Chức năng dịch hội thoại đâu": bản Mac và Windows chưa có tab Hội thoại (nghe micro, dịch lời nói,
+nút Tôi nói, đọc to, Chính xác / Dịch liền / Soniox, lưu và tóm tắt cuộc họp). Đang làm bản Mac trước,
+dùng lại mã iPhone ở `App/Conversation/` (trừ `ConversationView.swift`).
+
+Đã xong (chưa dựng thử trên Mac):
+- `MeetingStore.swift`: trên Mac lưu cuộc họp ở Application Support/MSTrans/Meetings.
+- `ConversationModel.swift`: `@available(macOS 14.0, *)` (vì `@Observable`); máy Mac không ngủ khi đang nghe.
+- `AppleVoice.swift`: `@available(macOS 14.0, *)`.
+- `AudioIO.swift`: phần AVAudioSession chỉ cho iPhone; quyền micro trên Mac qua AVCaptureDevice.
+
+Còn lại:
+1. `macos/Sources/ConversationWindow.swift`: cửa sổ giống tab Hội thoại iPhone (chọn tiếng đối tác, nút nghe,
+   nút Tôi nói giữ/chạm, menu ⋯, tóm tắt, cuộc họp đã lưu, hiện to). Tự định nghĩa màu thương hiệu, Card, NoteBox,
+   chép bằng NSPasteboard. Micro bị chặn: nút mở Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Micro.
+2. `AppDelegate.swift`: mục menu "Hội thoại…" (chỉ macOS 14 trở lên, máy cũ hiện lời nhắn), dừng nghe khi đóng
+   cửa sổ hoặc mất quyền dùng.
+3. `project.yml`: thêm `../App/Conversation` (bỏ `ConversationView.swift`), thêm `NSMicrophoneUsageDescription`.
+4. `SettingsView.swift`: mục "Hội thoại" với key Soniox, key Google (giống iPhone, có dòng "key do chủ app cấp").
+5. `MacInfo.onMac`: đổi chữ iPhone sang Mac ("Cài đặt › MSTrans › Micro", "Cài đặt › Soniox",
+   "Cài đặt › Giọng Google", "Giọng iPhone", "nói gần điện thoại hơn").
+6. `SelfCheck.swift`: thêm kiểm tra Hội thoại; `--screens` chụp cuộc họp mẫu (khoá `conversationDemo`).
+7. `macos.yml`: chạy `Tests/Conversation` như `ios.yml`. Cập nhật hướng dẫn cài (Hội thoại cần macOS 14).
+8. Sau đó: Hội thoại cho Windows (chuyển từ mã Android/iPhone sang C#).

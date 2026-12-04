@@ -1,6 +1,8 @@
 import Foundation
 import Observation
+#if canImport(UIKit)
 import UIKit
+#endif
 
 /// Runs on the audio queue: cuts what the others say into sentences, keeps what the user says
 /// while the Tôi nói button is down, and in live mode passes the sound on as it comes. Everything it
@@ -127,6 +129,7 @@ final class Listener: @unchecked Sendable {
 }
 
 /// The calls to OpenAI (and the iPhone's and Google's voices), replaceable in a test.
+@available(macOS 14.0, *)
 struct ConversationServices {
     var transcribe: (_ apiKey: String, _ wav: Data, _ prompt: String) async throws -> SpeechServices.Transcript
     /// `spare`: asked again while the first request hangs, on a connection of its own.
@@ -177,6 +180,7 @@ struct ConversationServices {
 /// A room that talks on is not let to run ahead of the voice: it reads faster while behind, and an
 /// old sentence with newer ones waiting is left on the screen unread. The speed log (menu ⋯) says
 /// how long each step of each sentence took, for a real meeting that felt slow.
+@available(macOS 14.0, *)
 @MainActor @Observable
 final class ConversationModel {
     enum Engine: String, CaseIterable, Identifiable {
@@ -630,7 +634,7 @@ final class ConversationModel {
         interrupted = false
         startedAt = Date()
         if meeting.lines.isEmpty { meeting.started = Date() }
-        UIApplication.shared.isIdleTimerDisabled = true
+        Self.keepAwake(true)
         if engine == .live { openLive() }
         if engine == .soniox { openSoniox() }
         if wantsToTalk { talk(true) }
@@ -677,10 +681,30 @@ final class ConversationModel {
             captions = [:]
         }
         billLive()
-        UIApplication.shared.isIdleTimerDisabled = false
+        Self.keepAwake(false)
         MeetingStore.save(meeting)
         log(nil, "Dừng")
     }
+
+    /// The screen stays on while listening (the phone lies on the table); the Mac neither sleeps nor
+    /// dims its screen in a meeting either.
+    private static func keepAwake(_ on: Bool) {
+        #if os(iOS)
+        UIApplication.shared.isIdleTimerDisabled = on
+        #else
+        if on, awake == nil {
+            awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled, .idleDisplaySleepDisabled],
+                                                          reason: "Hội thoại đang nghe")
+        } else if !on, let activity = awake {
+            ProcessInfo.processInfo.endActivity(activity)
+            awake = nil
+        }
+        #endif
+    }
+
+    #if !os(iOS)
+    private static var awake: NSObjectProtocol?
+    #endif
 
     /// Sentences still being recognised or translated.
     private var settling: Bool { entries.contains { $0.state == .recognizing || $0.state == .translating } }

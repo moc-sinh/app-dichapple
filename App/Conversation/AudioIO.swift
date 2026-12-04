@@ -5,7 +5,8 @@ import AVFoundation
 /// translations are played back in the same format, one after another.
 ///
 /// Always the iPhone's own microphone and speaker, even with headphones on: the phone on the table
-/// hears the room, and what it says is for the partners to hear.
+/// hears the room, and what it says is for the partners to hear. On the Mac: the microphone and the
+/// speakers chosen in System Settings (no audio session to set).
 final class AudioIO: NSObject {
     enum Failure: LocalizedError {
         case noMicrophone
@@ -43,11 +44,21 @@ final class AudioIO: NSObject {
         engine.connect(pitch, to: engine.mainMixerNode, format: format)
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(configurationChanged), name: .AVAudioEngineConfigurationChange, object: engine)
+        #if os(iOS)
         center.addObserver(self, selector: #selector(interrupted(_:)), name: AVAudioSession.interruptionNotification, object: nil)
+        #endif
     }
 
     static func requestPermission() async -> Bool {
+        #if os(iOS)
         await AVAudioApplication.requestRecordPermission()
+        #else
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return true
+        case .notDetermined: return await AVCaptureDevice.requestAccess(for: .audio)
+        default: return false
+        }
+        #endif
     }
 
     /// `echoCancelling`: Apple's voice processing, which takes the phone's own playback out of
@@ -55,10 +66,12 @@ final class AudioIO: NSObject {
     /// close to the phone, so a meeting is listened to without it.
     func start(echoCancelling: Bool) throws {
         stopAlone()
+        #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
         try session.setActive(true)
         try? session.overrideOutputAudioPort(.speaker)
+        #endif
         if engine.inputNode.isVoiceProcessingEnabled != echoCancelling {
             try engine.inputNode.setVoiceProcessingEnabled(echoCancelling)
         }
@@ -82,7 +95,9 @@ final class AudioIO: NSObject {
         stopPlayback()
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
     }
 
     private func startEngine() throws {
@@ -161,9 +176,11 @@ final class AudioIO: NSObject {
     func playAlone(_ pcm: Data, done: @escaping () -> Void) {
         stopAlone()
         do {
+            #if os(iOS)
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .spokenAudio)
             try session.setActive(true)
+            #endif
             let player = try AVAudioPlayer(data: PCM.wav(pcm: pcm), fileTypeHint: AVFileType.wav.rawValue)
             player.delegate = self
             alone = player
@@ -185,7 +202,9 @@ final class AudioIO: NSObject {
         self.alone = nil
         let done = aloneDone
         aloneDone = nil
+        #if os(iOS)
         if !running { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        #endif
         if let done { DispatchQueue.main.async(execute: done) }
     }
 
@@ -194,11 +213,14 @@ final class AudioIO: NSObject {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.running else { return }
             self.stopPlayback()
+            #if os(iOS)
             try? AVAudioSession.sharedInstance().overrideOutputAudioPort(.speaker)
+            #endif
             try? self.startEngine()
         }
     }
 
+    #if os(iOS)
     @objc private func interrupted(_ note: Notification) {
         guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
@@ -218,6 +240,7 @@ final class AudioIO: NSObject {
             }
         }
     }
+    #endif
 }
 
 extension AudioIO: AVAudioPlayerDelegate {
