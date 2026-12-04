@@ -1049,6 +1049,7 @@ public sealed class ConversationModel : IDisposable
 		public SampleBuffer Pending { get; } = new();
 		public List<byte[]> Voice { get; } = new();
 		public int VoiceBytes;
+		public bool VoiceTooLong;
 		public int Frames;
 		public bool Ended;
 		public bool Closed;
@@ -1056,8 +1057,6 @@ public sealed class ConversationModel : IDisposable
 		public readonly StringBuilder Heard = new();
 		public readonly StringBuilder Translated = new();
 		public readonly List<SonioxCaption> Captions = new();
-		public readonly List<SonioxToken> UnmatchedTranslations = new();
-		public SonioxCaption? LastSource;
 		public bool SpeakerEnded;
 		public long PreviewAt;
 	}
@@ -1070,6 +1069,7 @@ public sealed class ConversationModel : IDisposable
 		public int? EndMs;
 		public StringBuilder Heard { get; } = new();
 		public StringBuilder Translated { get; } = new();
+		public bool TranslationAmbiguous;
 	}
 
 	private void CaptureStreamRoom(short[] samples)
@@ -1190,6 +1190,7 @@ public sealed class ConversationModel : IDisposable
 					turn.Translated.Clear();
 					turn.Voice.Clear();
 					turn.VoiceBytes = 0;
+					turn.VoiceTooLong = false;
 					_problem = "Mất kết nối. Đang thử kết nối lại…";
 				}
 				Notify();
@@ -1281,7 +1282,14 @@ public sealed class ConversationModel : IDisposable
 					publish = Preview(turn, entry, turn.Heard.ToString(), turn.Translated.ToString());
 					break;
 				case StreamingSpeechEvent.Audio audio:
-					if ((entry.Mine || _options.ReadAloud) && audio.Pcm.Length > 0 && turn.VoiceBytes + (long)audio.Pcm.Length <= MaxStreamPcm)
+					if ((!entry.Mine && !_options.ReadAloud) || turn.VoiceTooLong || audio.Pcm.Length == 0) break;
+					if (audio.Pcm.Length > MaxStreamPcm - turn.VoiceBytes)
+					{
+						turn.VoiceTooLong = true;
+						turn.Voice.Clear();
+						turn.VoiceBytes = 0;
+					}
+					else
 					{
 						turn.Voice.Add(audio.Pcm);
 						turn.VoiceBytes += audio.Pcm.Length;
@@ -1328,9 +1336,7 @@ public sealed class ConversationModel : IDisposable
 			}
 			if (item.IsTranslation)
 			{
-				SonioxCaption? target = MatchCaption(turn, item, turn.LastSource);
-				if (target != null) AppendCaption(target.Translated, item.Text);
-				else if (turn.UnmatchedTranslations.Count < 128 && item.Text.Length <= 200) turn.UnmatchedTranslations.Add(item);
+				AppendSonioxTranslation(turn, item);
 				continue;
 			}
 			SonioxCaption? caption = turn.Captions.LastOrDefault();
@@ -1344,15 +1350,7 @@ public sealed class ConversationModel : IDisposable
 			}
 			AppendCaption(caption.Heard, item.Text);
 			caption.EndMs = item.EndMs ?? caption.EndMs;
-			turn.LastSource = caption;
 		}
-		turn.UnmatchedTranslations.RemoveAll(item =>
-		{
-			SonioxCaption? target = MatchCaption(turn, item, null);
-			if (target == null) return false;
-			AppendCaption(target.Translated, item.Text);
-			return true;
-		});
 		string heard = string.Join(" ", turn.Captions.Select(caption => caption.Heard.ToString().Trim()));
 		string translated = string.Join(" ", turn.Captions.Select(caption => caption.Translated.ToString().Trim()));
 		SonioxCaption? last = turn.Captions.LastOrDefault();
@@ -1360,16 +1358,23 @@ public sealed class ConversationModel : IDisposable
 		return Preview(turn, entry, heard + provisional, translated + provisionalTranslation);
 	}
 
-	private static SonioxCaption? MatchCaption(StreamTurn turn, SonioxToken item, SonioxCaption? lastSource)
+	private static void AppendSonioxTranslation(StreamTurn turn, SonioxToken item)
 	{
-		// Soniox sends translated tokens after their originals, without timestamps. A source language or
-		// speaker supplied by the server disambiguates delayed translation across several captions.
+		// Soniox sends translated tokens after their originals without timestamps or a caption ID.
+		// Even a previous source endpoint does not guarantee its translation has finished.
 		var candidates = turn.Captions.Where(caption => (item.Speaker.Length == 0 || item.Speaker == caption.Speaker) &&
 			(caption.Language.Length == 0 || SonioxSession.Code(caption.Language) != SonioxSession.Code(turn.Request.Target)) &&
-			(item.SourceLanguage.Length == 0 || caption.Language.Length == 0 || SonioxSession.Code(item.SourceLanguage) == SonioxSession.Code(caption.Language)));
-		if (lastSource != null && candidates.Contains(lastSource)) return lastSource;
-		SonioxCaption[] possible = candidates.Take(2).ToArray();
-		return possible.Length == 1 ? possible[0] : null;
+			(item.SourceLanguage.Length == 0 || caption.Language.Length == 0 || SonioxSession.Code(item.SourceLanguage) == SonioxSession.Code(caption.Language))).ToArray();
+		if (candidates.Length == 1)
+		{
+			if (!candidates[0].TranslationAmbiguous) AppendCaption(candidates[0].Translated, item.Text);
+			return;
+		}
+		foreach (SonioxCaption caption in candidates)
+		{
+			caption.TranslationAmbiguous = true;
+			caption.Translated.Clear();
+		}
 	}
 
 	private bool Preview(StreamTurn turn, ConversationEntry entry, string text, string translation)
@@ -1432,15 +1437,20 @@ public sealed class ConversationModel : IDisposable
 		if (heard == entry.Target) translation = "";
 		else if (translation.Length == 0)
 		{
+			string explanation = caption?.TranslationAmbiguous == true
+				? "Soniox chưa xác định được bản dịch thuộc câu nào."
+				: "Dịch vụ giọng nói chưa trả về bản dịch.";
 			if (turn.Keys.OpenAi.Length > 0) RememberRetry(result with { Translation = "" },
 				new AccurateWork(result.Id, null, from, to, turn.Keys, turn.CaptureVersion),
-				"Dịch vụ giọng nói chưa trả về bản dịch. Bấm Thử lại để dịch câu này với OpenAI.");
+				explanation + " Bấm Thử lại để dịch câu này với OpenAI.");
 			else SetEntry(result with { Translation = "", State = ConversationEntryState.Failed,
-				Problem = "Dịch vụ giọng nói chưa trả về bản dịch. Hãy thử nói lại câu này." });
+				Problem = explanation + " Hãy thử nói lại câu này." });
 			return true;
 		}
 		Record(result, translation);
-		if (_running && turn.CaptureVersion == _captureVersion && (entry.Mine || _options.ReadAloud)) Voice(result, translation, turn.Keys, pcm: audio);
+		if (translation.Length > 0 && turn.VoiceTooLong)
+			_problem = "Âm thanh Dịch liền vượt quá giới hạn phát nên không được phát. Bấm Đọc lại để nghe toàn bộ bản dịch.";
+		else if (_running && turn.CaptureVersion == _captureVersion && (entry.Mine || _options.ReadAloud)) Voice(result, translation, turn.Keys, pcm: audio);
 		return true;
 	}
 }

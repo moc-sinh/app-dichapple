@@ -14,8 +14,10 @@ await StreamingConversation(ConversationEngine.Soniox);
 await StreamingDoesNotPublishAfterAccessLoss();
 await RepairsMissingStreamTranslation();
 await AssociatesDelayedSonioxTranslations();
+await RejectsAmbiguousSonioxTranslations();
+await ReportsOverlongLiveAudio();
 await RequestPayloads();
-Console.WriteLine("PASS: 12 conversation model and HTTP scenarios");
+Console.WriteLine("PASS: 14 conversation model and HTTP scenarios");
 
 static async Task AccurateConversation()
 {
@@ -262,6 +264,70 @@ static async Task AssociatesDelayedSonioxTranslations()
     Require(lines[1].Speaker == "2 (lượt 1)" && lines[1].Translation == "Chúng tôi đồng ý", "second speaker retains its own translation");
 }
 
+static async Task RejectsAmbiguousSonioxTranslations()
+{
+    using var fixture = new Fixture();
+    int translations = 0;
+    using var model = fixture.Model(new()
+    {
+        OpenStream = request => new FakeStream(request, output: [
+            new StreamingSpeechEvent.Tokens([
+                new("We send two containers", true, false, "en", "1", 200, 700),
+                new("<end>", true, false, ""),
+                new("We accept the new price", true, false, "en", "1", 800, 1300),
+                new("<end>", true, false, ""),
+            ]),
+            new StreamingSpeechEvent.Tokens([
+                new("Chúng tôi gửi hai container", true, true, "vi", "1", SourceLanguage: "en"),
+                new("Chúng tôi đồng ý giá mới", true, true, "vi", "1", SourceLanguage: "en"),
+            ]),
+        ]),
+        Translate = (_, _, _) => { Interlocked.Increment(ref translations); return Task.FromResult(new ConversationAnswer("Bản dịch thử lại")); },
+    });
+    model.SetOptions(new(ConversationEngine.Soniox, "en", ReadAloud: true));
+    Require(await model.StartAsync(), "ambiguous Soniox test starts");
+    fixture.Audio.Utterance();
+    await Until(() => model.Snapshot is { Settling: false, Entries.Count: 2 });
+    var entries = model.Snapshot.Entries;
+    Require(entries.Select(entry => entry.Text).SequenceEqual(["We send two containers", "We accept the new price"]),
+        "ambiguous translation preserves both recognized sources separately");
+    Require(entries.All(entry => entry is { State: ConversationEntryState.Failed, Retryable: true, Translation: "" }),
+        "originals stay retryable and an unassociated translation never appears under either caption");
+    Require(model.Snapshot.Meeting.Lines.Count == 0 && fixture.Audio.Said.IsEmpty && translations == 0,
+        "no unassociated translation is saved, read aloud, or sent to GPT automatically");
+    model.Retry(entries[0].Id);
+    await Until(() => model.Snapshot.Meeting.Lines.Count == 1);
+    Require(translations == 1 && model.Snapshot.Meeting.Lines.Single().Text == entries[0].Text,
+        "user can explicitly retry one confirmed source");
+}
+
+static async Task ReportsOverlongLiveAudio()
+{
+    using var fixture = new Fixture();
+    using var model = fixture.Model(new()
+    {
+        OpenStream = request => new FakeStream(request, output: [
+            new StreamingSpeechEvent.Source("We send two containers"),
+            new StreamingSpeechEvent.Target("Chúng tôi gửi hai container"),
+            new StreamingSpeechEvent.Audio(new byte[10 * 24_000 * sizeof(short)]),
+            new StreamingSpeechEvent.Audio(new byte[3 * 24_000 * sizeof(short)]),
+            new StreamingSpeechEvent.Audio(new byte[24_000 * sizeof(short)]),
+        ]),
+    });
+    model.SetOptions(new(ConversationEngine.Live, "en", ReadAloud: true));
+    Require(await model.StartAsync(), "live PCM cap test starts");
+    fixture.Audio.Utterance();
+    await Until(() => model.Snapshot is { Settling: false, Meeting.Lines.Count: 1 });
+    ConversationViewState view = model.Snapshot;
+    Require(view.Problem?.Contains("Đọc lại", StringComparison.Ordinal) == true &&
+        view.Entries.Single().Translation == "Chúng tôi gửi hai container", "the cap notice offers replay of the complete written translation");
+    Require(fixture.Audio.Played.IsEmpty && fixture.Audio.Said.IsEmpty, "oversized provider audio is discarded without splicing later fragments or auto-speaking");
+    model.Repeat(view.Entries.Single().Id);
+    await Until(() => fixture.Audio.Said.Count == 1);
+    Require(fixture.Audio.Said.Single() == "Chúng tôi gửi hai container" && fixture.Audio.Played.IsEmpty,
+        "explicit replay reads all of the text instead of truncated provider audio");
+}
+
 static async Task RequestPayloads()
 {
     var handler = new StubHttp();
@@ -307,9 +373,10 @@ sealed class FakeAudio : IConversationAudio
     public event Action? CaptureFailed { add { } remove { } }
     public Action? AfterCaptureStart;
     public System.Collections.Concurrent.ConcurrentQueue<string> Said { get; } = new();
+    public System.Collections.Concurrent.ConcurrentQueue<int> Played { get; } = new();
     public void StartCapture() => AfterCaptureStart?.Invoke();
     public void StopCapture() { }
-    public Task PlayAsync(byte[] pcm, CancellationToken token) => Task.CompletedTask;
+    public Task PlayAsync(byte[] pcm, CancellationToken token) { token.ThrowIfCancellationRequested(); Played.Enqueue(pcm.Length); return Task.CompletedTask; }
     public Task SpeakAsync(string text, string language, CancellationToken token) { token.ThrowIfCancellationRequested(); Said.Enqueue(text); return Task.CompletedTask; }
     public void StopPlayback() { }
     public void Dispose() { }
@@ -323,7 +390,7 @@ sealed class FakeAudio : IConversationAudio
 }
 
 sealed class FakeStream(ConversationStreamRequest request, TaskCompletionSource? started = null, TaskCompletionSource? release = null,
-    bool omitTranslation = false, bool delayedTranslations = false) : IStreamingSpeech
+    bool omitTranslation = false, bool delayedTranslations = false, IReadOnlyList<StreamingSpeechEvent>? output = null) : IStreamingSpeech
 {
     private bool _sent;
     public event Action<StreamingSpeechEvent>? EventReceived;
@@ -353,7 +420,11 @@ sealed class FakeStream(ConversationStreamRequest request, TaskCompletionSource?
         }
         string text = request.Mine ? "Chúng tôi đồng ý giá này" : "We will send two containers";
         string translation = request.Mine ? "We agree to the price" : "Chúng tôi sẽ gửi hai container";
-        if (request.Engine == ConversationEngine.Soniox)
+        if (output != null)
+        {
+            foreach (StreamingSpeechEvent frame in output) send?.Invoke(frame);
+        }
+        else if (request.Engine == ConversationEngine.Soniox)
         {
             if (delayedTranslations)
             {
