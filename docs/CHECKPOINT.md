@@ -33,6 +33,15 @@ Không có thay đổi nào chưa commit. Lịch sử trò chuyện không sang 
 >    đổi `versionCode` trong `android/app/build.gradle.kts` thành `run_number + 100` (lưu ý nhánh giao hàng vẫn đánh số
 >    cũ cho tới khi merge).
 >
+> **Đã xong 04/12/2026, 10:30 (giờ VN):**
+> - Máy chủ cấp quyền chạy: Sheet "MSTrans – Quyền dùng" trong Gmail cá nhân của Minh, Ứng dụng web (Tôi / Bất kỳ ai),
+>   email duyệt là email công ty (chỉ trong Sheet). Secret `MSTRANS_ACCESS_URL` đã thêm.
+> - Xiaomi thật ra có 1.8.0 **số 31** (dựng trên máy tính, cài qua USB lúc 01:39), cùng khoá `ff13e1b4…`, không có từ điển
+>   lớn. `android.yml` nay đánh số `run_number + 100` (commit `6bc2cd5`): bản 1.8.0 **số 122** (Release nháp
+>   `test-android-1.8.0-122`) đã cài đè qua USB, giữ dữ liệu; xin quyền, mã 6 số, email duyệt, Duyệt: đều chạy trên máy thật.
+> - IPA iPhone 1.18.0 có khoá: artifact `MSTrans-ipa` của lượt iOS 47256077917 (artifact 15805541696), CI xanh.
+> - Chưa thử: thu hồi rồi cấp lại; iPhone thật. Minh gửi APK 122 cho một người dùng khác.
+>
 > **Việc đang làm từ 25/11/2026:** Android 1.7.0 tự động dịch màn hình (Taobao, 1688…) trên nhánh riêng
 > `mstrans/auto-screen-translate`. Bàn giao riêng ở `docs/CHECKPOINT-DICH-MAN-HINH.md` (đọc file đó trước).
 > 26/11/2026, 00:45: đã có mã và test của tính năng (bản 1.7.0, build và lint được trên máy Windows có SDK), cài đè
