@@ -68,6 +68,8 @@ public sealed class SpeechSegmenter
 	private readonly SampleBuffer _preroll = new SampleBuffer();
 	private readonly SampleBuffer _pending = new SampleBuffer();
 	private int _position;
+	private int _steadyFrames;
+	private double _steadyDb;
 
 	public SpeechSegmenter(double silence = 0.7, double maxLength = 15.0)
 	{
@@ -159,7 +161,24 @@ public sealed class SpeechSegmenter
 		_position += Frame;
 		if (Muted) return null;
 		double db = Pcm.Dbfs(frame, from, from + Frame);
+		if (_steadyFrames == 0 || Math.Abs(db - _steadyDb) > 1.5)
+		{
+			_steadyDb = db;
+			_steadyFrames = 1;
+		}
+		else _steadyFrames = Math.Min(_steadyFrames + 1, 75);
 		Remember(db);
+		// A fan present at startup can pass the initial onset threshold. A sustained,
+		// almost unchanging level is room noise, not an endless spoken sentence.
+		if (_steadyFrames >= 75 && db > MinimumSpeechDb - 6 && db > _floorDb + 5)
+		{
+			_floorDb = Math.Clamp(db, -90, -25);
+			Speaking = Audible = false;
+			_confirm = _quietFrames = _audibleFrames = _audibleHold = 0;
+			_current.Clear();
+			_preroll.Clear();
+			return null;
+		}
 		// Three frames in a row (a click is one), and a moment after.
 		_audibleFrames = db >= Math.Max(MinimumSpeechDb - 6, _floorDb + 6) ? _audibleFrames + 1 : 0;
 		_audibleHold = _audibleFrames >= 3 ? 15 : Math.Max(0, _audibleHold - 1);
@@ -218,11 +237,14 @@ public sealed class SpeechSegmenter
 			_historyNext = (_historyNext + 1) % HistoryFrames;
 		}
 		_framesSinceFloor++;
-		if (_framesSinceFloor < 10 && _historyCount >= 20) return;
+		// At startup someone may already be speaking. Let onset detection use the
+		// initial room estimate, and never learn a raised noise floor from that speech.
+		if (_historyCount < 20 || _framesSinceFloor < 10) return;
 		_framesSinceFloor = 0;
 		var sorted = _history.AsSpan(0, _historyCount).ToArray();
 		System.Array.Sort(sorted);
-		_floorDb = Math.Clamp(sorted[sorted.Length / 10], -90.0, -25.0);
+		double candidate = Math.Clamp(sorted[sorted.Length / 10], -90.0, -25.0);
+		if (!Speaking || candidate < _floorDb) _floorDb = candidate;
 	}
 
 	private Utterance? Finish()

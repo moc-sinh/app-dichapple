@@ -9,6 +9,20 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using TransLinguaWindows;
+using TransLinguaWindows.Conversation;
+
+// Rendering Hội thoại must never open the real microphone or speakers.
+sealed class PreviewAudio : IConversationAudio
+{
+    public event Action<short[]>? Samples { add { } remove { } }
+    public event Action? CaptureFailed { add { } remove { } }
+    public void StartCapture() => throw new InvalidOperationException("Preview does not capture audio.");
+    public void StopCapture() { }
+    public Task PlayAsync(byte[] pcm, CancellationToken token) => Task.CompletedTask;
+    public Task SpeakAsync(string text, string language, CancellationToken token) => Task.CompletedTask;
+    public void StopPlayback() { }
+    public void Dispose() { }
+}
 
 // Answers the access window's requests in place of the owner's server (nothing leaves the machine).
 sealed class FakeAccessServer : HttpMessageHandler
@@ -106,6 +120,8 @@ static class Preview
         var settings = new AppSettings();
         var sw = new SettingsWindow(settings, (a, b) => null);
         ShotWindow(sw, "settings-0-connection");
+        var connectionScroll = FindScroll(sw);
+        if (connectionScroll != null) { connectionScroll.ScrollToBottom(); sw.UpdateLayout(); ShotWindow(sw, "settings-0-conversation-keys"); connectionScroll.ScrollToTop(); }
         ClickButton(sw, "Dịch"); sw.UpdateLayout();
         ShotWindow(sw, "settings-1");
         var sv = FindScroll(sw);
@@ -141,6 +157,18 @@ static class Preview
         // Main window in safe mode: no hotkeys, no tray, no chat-app access.
         var main = new MainWindow(new AppSettings(), _ => { }, (s, r, t) => System.Threading.Tasks.Task.FromResult(new AssistantResult("", "und", Array.Empty<string>())), createTray: false, safeMode: true);
         ShotWindow(main, "main-window");
+        using var conversation = new ConversationModel(new AppSettings(), new PreviewAudio(),
+            new MeetingStore(Path.Combine(Path.GetTempPath(), "mstrans-preview-meetings-" + Guid.NewGuid().ToString("N"))),
+            new ConversationDependencies { HasAccess = () => true });
+        var conversationWindow = new ConversationWindow(conversation);
+        ShotWindow(conversationWindow, "conversation-0-empty");
+        var sampleMeeting = new Meeting { Topic = "Báo giá lô hàng tháng 12", Summary = "Đã xác nhận giá FOB 12,5 USD/kg. Bên mua cần kiểm tra lịch tàu trước khi chốt 2 container." };
+        sampleMeeting.Lines.Add(new Meeting.Line(sampleMeeting.Started, false, "zh", "这个价格是每公斤12.5美元，最少两柜。船期确认后我们再安排。", "Giá này là 12,5 USD/kg, tối thiểu 2 container. Xác nhận lịch tàu xong thì chúng tôi sắp xếp.", "vi", "1"));
+        sampleMeeting.Lines.Add(new Meeting.Line(sampleMeeting.Started + 25000, true, "vi", "Anh gửi giúp em bảng báo giá và lịch tàu trước 4 giờ chiều nay nhé.", "请您今天下午四点前把报价单和船期发给我。", "zh"));
+        conversation.OpenMeeting(sampleMeeting);
+        System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+        ShotWindow(conversationWindow, "conversation-1-meeting");
+        conversationWindow.ClosePermanently();
         app.Shutdown();
     }
 }

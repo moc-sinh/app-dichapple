@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Linq;
 using System.Net.Http;
 using System.Threading;
@@ -34,6 +35,16 @@ public partial class SettingsWindow : Window
 	private bool _loading = true;
 
 	private bool _connectionDirty;
+
+	private readonly PasswordBox _sonioxKey = new();
+	private readonly PasswordBox _googleKey = new();
+	private readonly TextBlock _sonioxStatus = new();
+	private readonly TextBlock _googleStatus = new();
+	private readonly Button _removeSoniox = new();
+	private readonly Button _removeGoogle = new();
+	private readonly Border _conversationKeys = new();
+	private bool _clearSoniox;
+	private bool _clearGoogle;
 
 	private CancellationTokenSource? _connectionTest;
 
@@ -93,6 +104,7 @@ public partial class SettingsWindow : Window
 		BackgroundCheck.IsChecked = settings.BackgroundContextEnabled;
 		TradeTermsCheck.IsChecked = settings.TradeTermsEnabled;
 		GlossaryBox.Text = settings.GlossaryText;
+		AddConversationCredentials();
 		_loading = false;
 		UpdateExperienceFields();
 		RefreshCredentialState();
@@ -101,6 +113,113 @@ public partial class SettingsWindow : Window
 	}
 
 	private sealed record Choice(string Code, string Name);
+
+	public void OpenConversationConnection()
+	{
+		SelectTab(shortcuts: false);
+		Loaded += (_, _) => _conversationKeys.BringIntoView();
+	}
+
+	private void AddConversationCredentials()
+	{
+		_conversationKeys.Style = (Style)FindResource("Card");
+		_conversationKeys.Padding = new Thickness(17);
+		_conversationKeys.Margin = new Thickness(0, 0, 0, 12);
+		var content = new StackPanel();
+		content.Children.Add(new TextBlock { Text = "Kết nối Hội thoại", FontSize = 15, FontWeight = FontWeights.SemiBold });
+		var help = CredentialNote("Windows mã hoá các key riêng trên tài khoản này. Bạn có thể dùng key do chủ ứng dụng cấp nếu đã có quyền.");
+		help.Margin = new Thickness(0, 5, 0, 0);
+		content.Children.Add(help);
+		AddProvider(content, "Soniox API key", _sonioxKey, _sonioxStatus, _removeSoniox, () => _clearSoniox = true);
+		AddProvider(content, "Google Cloud Text-to-Speech API key", _googleKey, _googleStatus, _removeGoogle, () => _clearGoogle = true);
+		var micPrivacy = new Button
+		{
+			Content = "Quyền micrô trong Windows…", HorizontalAlignment = HorizontalAlignment.Left,
+			Margin = new Thickness(0, 12, 0, 0), FontSize = 11
+		};
+		micPrivacy.Click += (_, _) =>
+		{
+			if (!OpenMicrophonePrivacy())
+				ErrorText.Text = "Trong Cài đặt Windows, mở Quyền riêng tư → Micrô và bật quyền cho ứng dụng máy tính.";
+		};
+		content.Children.Add(micPrivacy);
+		_conversationKeys.Child = content;
+		ConnectionPanel.Children.Insert(ConnectionPanel.Children.IndexOf((UIElement)ConnectionSaveButton.Parent), _conversationKeys);
+	}
+
+	private void AddProvider(StackPanel panel, string label, PasswordBox key, TextBlock status, Button remove, Action markRemoval)
+	{
+		panel.Children.Add(new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 13, 0, 6) });
+		key.ToolTip = "Nhập key mới khi cần thay đổi. Key đã lưu vẫn được giữ nếu để trống.";
+		System.Windows.Automation.AutomationProperties.SetName(key, label);
+		key.PasswordChanged += (_, _) =>
+		{
+			if (_loading)
+				return;
+			if (key == _sonioxKey)
+				_clearSoniox = false;
+			else
+				_clearGoogle = false;
+			Credential_Changed(key, new RoutedEventArgs());
+			RefreshConversationCredentials();
+		};
+		panel.Children.Add(key);
+		status.Foreground = (Brush)FindResource("MutedBrush");
+		status.FontSize = 11;
+		status.Margin = new Thickness(0, 6, 0, 0);
+		panel.Children.Add(status);
+		remove.Content = "Xóa key riêng";
+		remove.Style = (Style)FindResource("DangerButton");
+		remove.HorizontalAlignment = HorizontalAlignment.Left;
+		remove.FontSize = 11;
+		remove.Padding = new Thickness(8, 5, 8, 5);
+		remove.MinHeight = 28;
+		remove.Margin = new Thickness(0, 6, 0, 0);
+		remove.Click += (_, _) =>
+		{
+			_loading = true;
+			key.Clear();
+			_loading = false;
+			markRemoval();
+			Credential_Changed(remove, new RoutedEventArgs());
+			RefreshConversationCredentials();
+		};
+		panel.Children.Add(remove);
+	}
+
+	private TextBlock CredentialNote(string text) => new()
+	{
+		Text = text, Foreground = (Brush)FindResource("MutedBrush"), FontSize = 11
+	};
+
+	internal static bool OpenMicrophonePrivacy()
+	{
+		try
+		{
+			using Process? settings = Process.Start(new ProcessStartInfo("ms-settings:privacy-microphone") { UseShellExecute = true });
+			return true;
+		}
+		catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+		{
+			return false;
+		}
+	}
+
+	private void RefreshConversationCredentials()
+	{
+		ProviderState(_sonioxStatus, _removeSoniox, _current.ProtectedSonioxKey, _current.SonioxKey, AccessService.Shared.OwnerSonioxKey, _clearSoniox);
+		ProviderState(_googleStatus, _removeGoogle, _current.ProtectedGoogleKey, _current.GoogleKey, AccessService.Shared.OwnerGoogleKey, _clearGoogle);
+	}
+
+	private static void ProviderState(TextBlock state, Button remove, string encrypted, string ownKey, string? ownerKey, bool pendingRemoval)
+	{
+		remove.IsEnabled = encrypted.Length > 0 && !pendingRemoval;
+		state.Text = pendingRemoval ? "Sẽ xóa key riêng khi lưu kết nối."
+			: ownKey.Length > 0 ? "Đã lưu key riêng trên máy."
+			: encrypted.Length > 0 ? "Windows không mở được key đã lưu. Hãy nhập lại trên tài khoản này."
+			: !string.IsNullOrWhiteSpace(ownerKey) ? "Đang dùng key do chủ ứng dụng cấp."
+			: "Chưa có key.";
+	}
 
 	private string SelectedModel()
 	{
@@ -162,6 +281,7 @@ public partial class SettingsWindow : Window
 		bool owner = !flag && AssistantClient.HasKey(_current);
 		SavedKeyText.Text = (flag ? "API key đã lưu trên máy. MSTrans tự dùng lại mỗi lần mở." : (owner ? "Đang dùng key do chủ app cấp kèm quyền dùng (không hiển thị). Muốn dùng key riêng thì nhập vào ô trên rồi bấm Lưu kết nối AI." : ((!string.IsNullOrWhiteSpace(_current.ProtectedOpenAiKey)) ? "Windows không mở được key đã lưu. Hãy nhập lại trên tài khoản Windows này." : "Chưa có API key. Nhập một lần rồi bấm Lưu kết nối AI.")));
 		RemoveKeyButton.IsEnabled = !string.IsNullOrEmpty(_current.ProtectedOpenAiKey);
+		RefreshConversationCredentials();
 	}
 
 	private void Experience_Changed(object sender, RoutedEventArgs e)
@@ -410,18 +530,28 @@ public partial class SettingsWindow : Window
 			{
 				appSettings.ProtectedOpenAiKey = TransLinguaWindows.SecretProtector.Protect(text);
 			}
+			appSettings.ProtectedSonioxKey = SaveProviderKey(_sonioxKey, _clearSoniox, appSettings.ProtectedSonioxKey);
+			appSettings.ProtectedGoogleKey = SaveProviderKey(_googleKey, _clearGoogle, appSettings.ProtectedGoogleKey);
 			appSettings.Model = SelectedModel();
 			_persistSettings(appSettings);
 			AppSettings appSettings2 = _reloadSettings();
-			if (appSettings2.ProtectedOpenAiKey != appSettings.ProtectedOpenAiKey || appSettings2.OpenAiKey != appSettings.OpenAiKey)
+			if (appSettings2.ProtectedOpenAiKey != appSettings.ProtectedOpenAiKey || appSettings2.OpenAiKey != appSettings.OpenAiKey ||
+				appSettings2.ProtectedSonioxKey != appSettings.ProtectedSonioxKey || appSettings2.SonioxKey != appSettings.SonioxKey ||
+				appSettings2.ProtectedGoogleKey != appSettings.ProtectedGoogleKey || appSettings2.GoogleKey != appSettings.GoogleKey)
 			{
 				throw new InvalidOperationException("Không xác minh được key đã lưu.");
 			}
 			_current = appSettings;
 			SavedSettings = appSettings;
+			_loading = true;
+			_sonioxKey.Clear();
+			_googleKey.Clear();
+			_loading = false;
+			_clearSoniox = false;
+			_clearGoogle = false;
 			_connectionDirty = false;
 			RefreshCredentialState();
-			ConnectionStatusText.Text = "Đã lưu và khôi phục lại thành công. Lần sau mở app sẽ tự dùng key này.";
+			ConnectionStatusText.Text = "Đã lưu kết nối. Lần sau mở ứng dụng, các key đã lưu sẽ được dùng lại.";
 			return true;
 		}
 		catch
@@ -433,7 +563,15 @@ public partial class SettingsWindow : Window
 
 	private void SaveConnection_Click(object sender, RoutedEventArgs e)
 	{
-		SaveConnection();
+		SaveConnection(requireKey: false);
+	}
+
+	private static string SaveProviderKey(PasswordBox box, bool remove, string current)
+	{
+		if (remove)
+			return "";
+		string entered = box.Password.Trim();
+		return entered.Length > 0 ? SecretProtector.Protect(entered) : current;
 	}
 
 	private void RemoveKey_Click(object sender, RoutedEventArgs e)
@@ -448,7 +586,7 @@ public partial class SettingsWindow : Window
 			_loading = true;
 			OpenAiKeyBox.Clear();
 			_loading = false;
-			_connectionDirty = false;
+			_connectionDirty = _clearSoniox || _clearGoogle || _sonioxKey.Password.Length > 0 || _googleKey.Password.Length > 0;
 			RefreshCredentialState();
 			ConnectionStatusText.Text = "Đã xóa API key theo yêu cầu.";
 		}

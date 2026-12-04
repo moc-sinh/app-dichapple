@@ -17,6 +17,7 @@ using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Threading;
+using TransLinguaWindows.Conversation;
 
 namespace TransLinguaWindows;
 
@@ -95,6 +96,9 @@ public partial class MainWindow : Window
 	private const int ReadHotkey = 1;
 
 	private const int WriteHotkey = 2;
+	private const int ConversationHotkey = 3;
+	private const uint ConversationModifiers = 0x4003; // Control, Alt, no key repeat.
+	private const uint ConversationKey = 0x48; // H
 
 	private const uint InputKeyboard = 1u;
 
@@ -115,6 +119,10 @@ public partial class MainWindow : Window
 	private readonly bool _createCompanion;
 
 	private readonly bool _safeMode;
+
+	private ConversationWindow? _conversationWindow;
+
+	private ToolStripItem? _conversationMenuItem;
 
 	private SelectionTranslateService? _selectionService;
 
@@ -212,6 +220,8 @@ public partial class MainWindow : Window
 	private bool _readHotkeyRegistered;
 
 	private bool _writeHotkeyRegistered;
+
+	private bool _conversationHotkeyRegistered;
 
 	private nint _returnWindow;
 
@@ -365,9 +375,9 @@ public partial class MainWindow : Window
 			ToneCombo.SelectedIndex = 0;
 		}
 		InputCount.Text = "0/4.000";
+		_safeMode = safeMode;
 		_trayIcon = (createTray ? CreateTrayIcon() : null);
 		_createCompanion = createTray;
-		_safeMode = safeMode;
 		_quickMonitor.Tick += QuickMonitor_Tick;
 		SetMode(readMode: true);
 		RefreshShortcutHints();
@@ -381,6 +391,10 @@ public partial class MainWindow : Window
 		contextMenuStrip.Items.Add("Mở MSTrans", null, delegate
 		{
 			base.Dispatcher.Invoke(ShowWindowManually);
+		});
+		_conversationMenuItem = contextMenuStrip.Items.Add("Hội thoại…", null, delegate
+		{
+			base.Dispatcher.Invoke(OpenConversation);
 		});
 		contextMenuStrip.Items.Add("Cài đặt…", null, delegate
 		{
@@ -543,13 +557,18 @@ public partial class MainWindow : Window
 			}
 			return IntPtr.Zero;
 		}
-		if (message != 786)
+		if (message != WmHotkey)
 		{
 			return IntPtr.Zero;
 		}
 		handled = true;
 		if (_settingsOpen || _automationPaused)
 		{
+			return IntPtr.Zero;
+		}
+		if (wParam.ToInt32() == ConversationHotkey)
+		{
+			base.Dispatcher.BeginInvoke(new Action(OpenConversation));
 			return IntPtr.Zero;
 		}
 		if (_quickBusy || _quickApplying)
@@ -603,8 +622,13 @@ public partial class MainWindow : Window
 		{
 			UnregisterHotKey(handle, 2);
 		}
+		if (_conversationHotkeyRegistered)
+			UnregisterHotKey(handle, ConversationHotkey);
 		_readHotkeyRegistered = false;
 		_writeHotkeyRegistered = false;
+		_conversationHotkeyRegistered = false;
+		if (_conversationMenuItem != null)
+			_conversationMenuItem.Text = "Hội thoại…";
 	}
 
 	private string? RegisterBindings(ShortcutBinding read, ShortcutBinding write)
@@ -625,6 +649,9 @@ public partial class MainWindow : Window
 		nint handle = new WindowInteropHelper(this).Handle;
 		_readHotkeyRegistered = RegisterHotKey(handle, 1, modifiers, virtualKey);
 		_writeHotkeyRegistered = RegisterHotKey(handle, 2, modifiers2, virtualKey2);
+		_conversationHotkeyRegistered = RegisterHotKey(handle, ConversationHotkey, ConversationModifiers, ConversationKey);
+		if (_conversationMenuItem != null && _conversationHotkeyRegistered)
+			_conversationMenuItem.Text = "Hội thoại… (Ctrl+Alt+H)";
 		List<string> list = new List<string>();
 		if (!_readHotkeyRegistered)
 		{
@@ -1350,6 +1377,7 @@ public partial class MainWindow : Window
 			return;
 		}
 		RefreshShortcutHints();
+		_conversationWindow?.AccessChanged();
 		if (!AccessService.Shared.Active && (before || AccessService.Shared.Current != AccessService.State.Approved))
 		{
 			DismissQuick();
@@ -1390,6 +1418,7 @@ public partial class MainWindow : Window
 				return;
 			}
 			RefreshShortcutHints();
+			_conversationWindow?.AccessChanged();
 			if (AccessService.Shared.Active)
 			{
 				Status("MSTrans đã được cấp quyền.");
@@ -2033,29 +2062,62 @@ public partial class MainWindow : Window
 		return message.Contains("API key", StringComparison.OrdinalIgnoreCase) || message.Contains("Cài đặt", StringComparison.Ordinal) || message.Contains("hạn mức", StringComparison.Ordinal) || message.Contains("quyền", StringComparison.Ordinal);
 	}
 
-	private void OpenSettings()
+	private void OpenConversation()
+	{
+		if (_exiting || _settingsOpen || !EnsureAccess())
+			return;
+
+		if (_conversationWindow == null)
+		{
+			var model = new ConversationModel(_settings, new WindowsConversationAudio());
+			_conversationWindow = new ConversationWindow(model, () => OpenSettings(conversation: true), PersistConversationOptions);
+			_conversationWindow.Closed += (_, _) => _conversationWindow = null;
+		}
+		if (!_conversationWindow.IsVisible)
+			_conversationWindow.Show();
+		if (_conversationWindow.WindowState == WindowState.Minimized)
+			_conversationWindow.WindowState = WindowState.Normal;
+		_conversationWindow.Activate();
+	}
+
+	private void PersistConversationOptions(ConversationOptions options)
+	{
+		_settings.ConversationEngine = options.Engine.ToString();
+		_settings.ConversationPartner = options.PartnerCode;
+		_settings.ConversationReadAloud = options.ReadAloud;
+		_settings.ConversationVoice = options.Voice.ToString();
+		_settings.ConversationTrade = options.Trade;
+		_settings.ConversationSilence = options.Silence;
+		_saveSettings(_settings);
+	}
+
+	private void OpenSettings(bool conversation = false)
 	{
 		if (_settingsOpen || _busy || _capturing || _quickBusy || _quickApplying)
 		{
 			return;
 		}
 		DismissQuick();
+		_conversationWindow?.Stop();
 		SavePlacement();
 		_settingsOpen = true;
 		try
 		{
 			UnregisterBindings();
-			Func<ShortcutBinding, ShortcutBinding, string> activateShortcuts = (_safeMode ? ((Func<ShortcutBinding, ShortcutBinding, string>)((ShortcutBinding _, ShortcutBinding _) => (string)null)) : new Func<ShortcutBinding, ShortcutBinding, string>(RegisterBindings));
-			SettingsWindow obj = new SettingsWindow(_settings, activateShortcuts, _saveSettings, null, UnregisterBindings, _safeMode ? ((Func<AppSettings, string>)((AppSettings _) => (string)null)) : new Func<AppSettings, string>(RegisterAllBindings))
+			Func<ShortcutBinding, ShortcutBinding, string?> activateShortcuts = _safeMode ? (_, _) => null : RegisterBindings;
+			SettingsWindow obj = new SettingsWindow(_settings, activateShortcuts, _saveSettings, null, UnregisterBindings, _safeMode ? _ => null : RegisterAllBindings)
 			{
-				Owner = this
+				Owner = conversation && _conversationWindow?.IsVisible == true ? _conversationWindow : this
 			};
+			if (conversation)
+				obj.OpenConversationConnection();
 			bool valueOrDefault = obj.ShowDialog() == true;
 			AppSettings savedSettings = obj.SavedSettings;
 			if (savedSettings != null)
 			{
 				bool num = _settings.CompactMode != savedSettings.CompactMode;
 				_settings = savedSettings;
+				_conversationWindow?.UpdateSettings(_settings);
 				ApplySettingsSideEffects();
 				if (num)
 				{
@@ -2114,6 +2176,8 @@ public partial class MainWindow : Window
 		_requestCancellation?.Cancel();
 		_quickCancellation?.Cancel();
 		_quickMonitor.Stop();
+		_accessTimer.Stop();
+		_conversationWindow?.ClosePermanently();
 		_selectionService?.Dispose();
 		ConversationContextTracker.Shared.Dispose();
 		TranslationCache.Shared.Clear();

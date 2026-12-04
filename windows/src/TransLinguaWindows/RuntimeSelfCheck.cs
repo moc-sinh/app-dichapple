@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using TransLinguaWindows.Conversation;
 
 namespace TransLinguaWindows;
 
@@ -47,6 +48,24 @@ public static class RuntimeSelfCheck
 			checks["streaming_json"] = StreamingJson.TryReadStringProperty("{\"detected_language\":\"vi\",\"result\":\"好\",\"translation_back_vi\":\"Tố", "result", out bool whole) == "好" && whole && StreamingJson.TryReadStringProperty("{\"result\":\"好的", "result", out bool part) == "好的" && !part;
 			// The owner's approval: only an Apps Script address is ever built in.
 			checks["access_url"] = AccessService.Accepted(AccessService.BuiltInUrl) == AccessService.BuiltInUrl && AccessService.Accepted("https://example.com/exec") == "" && AccessService.Accepted("https://script.google.com/macros/s/x/exec") != "";
+			short[] sound = { short.MinValue, -1, 0, 1, short.MaxValue };
+			byte[] wav = Pcm.Wav(sound);
+			BitConverter.GetBytes(int.MaxValue).CopyTo(wav, 40);
+			checks["conversation_pcm"] = Pcm.Samples(Pcm.Data(sound)).SequenceEqual(sound) && Pcm.BodyOfWav(wav).SequenceEqual(Pcm.Data(sound));
+			var segmenter = new SpeechSegmenter(.4);
+			var utterances = new List<SpeechSegmenter.Utterance>();
+			for (int i = 0; i < 35; i++) utterances.AddRange(segmenter.Push(Enumerable.Repeat((short)4000, SpeechSegmenter.Frame).ToArray()));
+			for (int i = 0; i < 30; i++) utterances.AddRange(segmenter.Push(new short[SpeechSegmenter.Frame]));
+			checks["conversation_segmenter"] = utterances.Count == 1 && segmenter.Flush() == null;
+			var echo = new EchoGuard();
+			echo.Spoke("Giá mười hai đô một ký", 10); echo.Stopped(13);
+			checks["conversation_filter"] = TranscriptFilter.IsNoise("Cảm ơn các bạn đã theo dõi", 8) && !TranscriptFilter.IsNoise("Giá FOB là 12,5 đô một ký", 4) && echo.IsEcho("Giá mười hai đô một ký", 11, 14);
+			var meeting = new Meeting { Topic = "Thử nghiệm", Summary = "Gửi báo giá" };
+			meeting.Lines.Add(new Meeting.Line(meeting.Started, false, "zh", "价格十二美元", "Giá 12 đô", "vi", "2"));
+			Meeting? restored = Meeting.FromJson(meeting.ToJson());
+			checks["conversation_meeting"] = restored?.Lines.Count == 1 && restored.Topic == meeting.Topic && restored.Summary == meeting.Summary && restored.Transcript.Contains("Người 2");
+			checks["conversation_languages"] = ConversationLanguage.Named("lo") != null && ConversationLanguage.Named("km") != null && !SonioxSession.Hears("lo") && !SonioxSession.Hears("km") && LiveSession.OutputCode("zh-Hant") == "zh" && LiveSession.OutputCode("lo") == null;
+			checks["conversation_voice"] = GoogleVoice.Locale("vi") == "vi-VN" && GoogleVoice.Locale("lo") == null && System.Text.Json.Nodes.JsonNode.Parse(GoogleVoice.RequestBody("Xin chào", GoogleVoice.Female, "vi-VN"))?["audioConfig"]?["sampleRateHertz"]?.GetValue<int>() == Pcm.Rate;
 			// Zalo screen reader: message column found by colour, bubbles grouped and sided without the chat app.
 			checks["zalo_screen"] = ChatScreen.SelfTest();
 			// WhatsApp selection: end icons dropped, bounds are the union of line rects; an inline image, a range
@@ -91,7 +110,7 @@ public static class RuntimeSelfCheck
 		{
 			errorType = ex.GetType().Name + "/" + ex.GetBaseException().GetType().Name;
 		}
-		bool flag = errorType == null && checks.Count == 19 && checks.Values.All((bool x) => x);
+		bool flag = errorType == null && checks.Count == 25 && checks.Values.All((bool x) => x);
 		Directory.CreateDirectory(AppDataPaths.RootDirectory);
 		File.WriteAllText(Path.Combine(AppDataPaths.RootDirectory, "self-check.json"), JsonSerializer.Serialize(new
 		{

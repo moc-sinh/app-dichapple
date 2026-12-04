@@ -149,7 +149,7 @@ public sealed class Meeting
 		static long? Long(JsonNode? n) => n is JsonValue v && v.TryGetValue(out long l) ? l : (n is JsonValue w && w.TryGetValue(out double d) ? (long)d : null);
 		string? id = Str(o["id"]);
 		long? started = Long(o["started"]);
-		if (id == null || started == null) return null;
+		if (!ValidId(id) || started == null) return null;
 		var lines = new List<Line>();
 		if (o["lines"] is JsonArray array)
 		{
@@ -173,6 +173,12 @@ public sealed class Meeting
 			Topic = Str(o["topic"]),
 		};
 	}
+
+	// Saved files can be edited or copied in from another computer. An id is a file name,
+	// never a path supplied by the contents of that file.
+	internal static bool ValidId(string? id) => !string.IsNullOrWhiteSpace(id) &&
+		id != "." && id != ".." && id.Length <= 100 &&
+		id.All(c => char.IsAsciiLetterOrDigit(c) || c == '-' || c == '_');
 }
 
 /// <summary>
@@ -184,6 +190,8 @@ public sealed class MeetingStore
 	private readonly string _folder;
 	private readonly object _gate = new object();
 	private Task _tail = Task.CompletedTask;
+	public event Action? StorageFailed;
+	public string? LastError { get; private set; }
 
 	public MeetingStore(string folder)
 	{
@@ -198,14 +206,27 @@ public sealed class MeetingStore
 		{
 			_tail = _tail.ContinueWith(_ =>
 			{
-				try { work(); } catch { }
+				try { work(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+				{
+					ReportStorageFailure();
+				}
 			}, TaskScheduler.Default);
 		}
+	}
+
+	private void ReportStorageFailure()
+	{
+		LastError = "Không lưu hoặc cập nhật được biên bản trên máy. Hãy chép hoặc xuất tệp để giữ nội dung, rồi kiểm tra dung lượng và quyền ghi thư mục.";
+		// UI observers cannot prevent later queued disk operations from completing.
+		if (StorageFailed is { } observers)
+			foreach (Action observer in observers.GetInvocationList())
+				try { observer(); } catch { }
 	}
 
 	/// <summary>Written off the UI thread, in order.</summary>
 	public void Save(Meeting meeting)
 	{
+		if (!Meeting.ValidId(meeting.Id)) throw new ArgumentException("Mã biên bản không hợp lệ.", nameof(meeting));
 		if (meeting.Lines.Count == 0) return;
 		string snapshot = meeting.CopyDeep().ToJson().ToJsonString();
 		string id = meeting.Id;
@@ -233,7 +254,14 @@ public sealed class MeetingStore
 		Flush();
 		if (!Directory.Exists(_folder)) return new List<Meeting>();
 		var meetings = new List<Meeting>();
-		foreach (string file in Directory.GetFiles(_folder, "*.json"))
+		string[] files;
+		try { files = Directory.GetFiles(_folder, "*.json"); }
+		catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+		{
+			ReportStorageFailure();
+			return meetings;
+		}
+		foreach (string file in files)
 		{
 			try
 			{
@@ -248,6 +276,7 @@ public sealed class MeetingStore
 
 	public void Delete(Meeting meeting)
 	{
+		if (!Meeting.ValidId(meeting.Id)) throw new ArgumentException("Mã biên bản không hợp lệ.", nameof(meeting));
 		string id = meeting.Id;
 		Enqueue(() => File.Delete(Path.Combine(_folder, id + ".json")));
 	}

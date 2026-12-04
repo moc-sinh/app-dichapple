@@ -1,3 +1,13 @@
+# Tiếp tục bằng Codex — Hội thoại Windows 05/12/2026
+
+- Source mới trên ổ D: `D:/Claude/worktrees/mstrans-windows-conversation`, nhánh `codex/mstrans-windows-conversation`, nối từ15bf8c8. Worktree checkpoint gốc được giữ nguyên.
+- Đã ghép model Hội thoại, phiên OpenAI/Soniox, âm thanh WinMM/SAPI, cửa sổ Quiet Luxury, Ctrl+Alt+H/khay và key Soniox/Google. Các mục Chưa làm của checkpoint cũ bên dưới được thay bằng trạng thái mới này.
+- Có biên bản/tóm tắt/xuất tệp/đọc lại, ngừng khi mất quyền, hủy kết quả muộn và thông báo lỗi đĩa. Chi tiết dùng/giới hạn ở `DOC-TRUOC-1.12.0-HOI-THOAI.md`.
+- Kiểm tra offline: core109, streaming13, model12 kịch bản và WPF/âm thanh/DPAPI đều qua. Self-check hiện25 mục; workflow chạy cả4 bộ kiểm tra.
+- Gói EXE có cấu hình quyền, SHA-256 và trạng thái CI cuối được ghi ở `D:/Claude/MSTrans-Windows/2026-12-05/VERIFICATION.md`; luôn xem tệp này trước khi cài.
+- Chưa có nghiệm thu micro/loa thật, dịch trả phí, hay Apps Script mã mời thật. Không suy ra đã nghiệm thu từ CI.
+
+---
 # MSTrans 1.12 — Hội thoại (đang làm) — Checkpoint 05/12/2026
 
 - Nhánh `claude/peaceful-sammet-b115c1`, dựng trên đầu PR #4 (`561c57e`).

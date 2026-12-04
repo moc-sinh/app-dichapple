@@ -19,6 +19,22 @@ public sealed class AppSettings
 
 	public string ProtectedOpenAiKey { get; set; } = "";
 
+	public string ProtectedSonioxKey { get; set; } = "";
+
+	public string ProtectedGoogleKey { get; set; } = "";
+
+	public string ConversationEngine { get; set; } = "Accurate";
+
+	public string ConversationPartner { get; set; } = "auto";
+
+	public bool ConversationReadAloud { get; set; }
+
+	public string ConversationVoice { get; set; } = "Windows";
+
+	public bool ConversationTrade { get; set; } = true;
+
+	public double ConversationSilence { get; set; } = 0.8;
+
 	public string ReadTarget { get; set; } = "vi";
 
 	// A language code, or "auto" (LanguageCatalog.Partner) to write in the partner's language.
@@ -93,6 +109,12 @@ public sealed class AppSettings
 	public string OpenAiKey => TransLinguaWindows.SecretProtector.Unprotect(ProtectedOpenAiKey);
 
 	[JsonIgnore]
+	public string SonioxKey => TransLinguaWindows.SecretProtector.Unprotect(ProtectedSonioxKey);
+
+	[JsonIgnore]
+	public string GoogleKey => TransLinguaWindows.SecretProtector.Unprotect(ProtectedGoogleKey);
+
+	[JsonIgnore]
 	public bool IsConfigured => !string.IsNullOrWhiteSpace(OpenAiKey);
 
 	public AppSettings Clone()
@@ -101,6 +123,14 @@ public sealed class AppSettings
 		{
 			SchemaVersion = SchemaVersion,
 			ProtectedOpenAiKey = ProtectedOpenAiKey,
+			ProtectedSonioxKey = ProtectedSonioxKey,
+			ProtectedGoogleKey = ProtectedGoogleKey,
+			ConversationEngine = ConversationEngine,
+			ConversationPartner = ConversationPartner,
+			ConversationReadAloud = ConversationReadAloud,
+			ConversationVoice = ConversationVoice,
+			ConversationTrade = ConversationTrade,
+			ConversationSilence = ConversationSilence,
 			ReadTarget = ReadTarget,
 			WriteTarget = WriteTarget,
 			LastPartnerLanguage = LastPartnerLanguage,
@@ -143,6 +173,12 @@ public sealed class AppSettings
 			SchemaVersion = 4;
 		}
 		ProtectedOpenAiKey ??= "";
+		ProtectedSonioxKey ??= "";
+		ProtectedGoogleKey ??= "";
+		ConversationEngine = ConversationEngine is "Live" or "Soniox" ? ConversationEngine : "Accurate";
+		ConversationVoice = ConversationVoice is "OpenAi" or "GoogleFemale" or "GoogleMale" ? ConversationVoice : "Windows";
+		ConversationPartner = Conversation.ConversationLanguage.Named(ConversationPartner)?.Code ?? "auto";
+		ConversationSilence = double.IsFinite(ConversationSilence) ? Math.Clamp(ConversationSilence, 0.4, 1.4) : 0.8;
 		ReadShortcut ??= ShortcutBinding.ReadDefault();
 		WriteShortcut ??= ShortcutBinding.WriteDefault();
 		ReadTarget = (LanguageCatalog.All.Any((Language x) => x.Code == ReadTarget) ? ReadTarget : "vi");

@@ -72,10 +72,10 @@ public static class Pcm
 			if (Tag(offset, "data"))
 			{
 				// A file written as it was made may give no length, or one past its end.
-				int end = (size <= 0 || start + size > file.Length) ? file.Length : start + size;
+				int end = (size <= 0 || size > file.Length - start) ? file.Length : start + size;
 				return file.AsSpan(start, (end - start) / 2 * 2).ToArray();
 			}
-			if (size < 0) break;
+			if (size < 0 || size > file.Length - start) break;
 			offset = start + size + size % 2;
 		}
 		return Array.Empty<byte>();

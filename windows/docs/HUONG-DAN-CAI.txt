@@ -34,3 +34,28 @@ Dùng hằng ngày
 - Cài đặt -> Dịch -> "Về bạn": điền giới tính, cách xưng hô, công việc
   để bản dịch xưng hô đúng.
 - Cài đặt -> Kết nối AI -> "Chế độ dịch": Chuẩn nhất (mặc định) hoặc Nhanh.
+
+Hội thoại trực tiếp
+------------------
+- Mở Hội thoại bằng Ctrl+Alt+H hoặc chuột phải biểu tượng MSTrans cạnh đồng hồ -> Hội thoại.
+- Chọn tiếng đối tác và cách dịch trước khi nghe. Bấm Nghe mới bật micrô; đóng cửa sổ thì micrô dừng.
+- Chính xác: nghe từng câu, dịch khi người nói ngừng một nhịp; cần key OpenAI.
+- Dịch liền: chữ và bản dịch đến khi đang nói, dùng dịch vụ âm thanh trực tiếp OpenAI.
+- Soniox: nhận giọng trực tiếp, có nhận diện người nói; cần key Soniox. Lào và Khmer dùng Chính xác.
+- Tôi nói: giữ nút hoặc giữ Space, nói tiếng Việt rồi thả để dịch sang tiếng đối tác.
+  Chạm nhanh để bắt đầu lượt nói; chạm lần nữa để kết thúc. Space không chiếm phím khi đang nhập chữ.
+- Bật Đọc to để máy đọc bản dịch của đối tác. Bản dịch lời bạn nói được đọc cho đối tác nghe.
+  Giọng Windows chỉ dùng được các ngôn ngữ đã cài trên Windows; thiếu giọng sẽ có thông báo.
+- Tóm tắt, chép hoặc lưu biên bản ở cửa sổ Hội thoại. Biên bản được giữ trên máy trong thư mục
+  MSTrans/Meetings; nội dung đã nghe được gửi tới dịch vụ AI đã chọn để nhận giọng và dịch.
+- Trong Cài đặt -> Kết nối AI có key OpenAI, Soniox và Google. Key chủ app cấp được dùng nếu bạn
+  chưa nhập key riêng. Các key riêng được mã hóa theo tài khoản Windows.
+- Chi phí hiển thị là ước tính; đối chiếu trang thanh toán nhà cung cấp nếu cần số thực tế.
+
+Giới hạn của bản Hội thoại thử nghiệm
+------------------------------------
+- Chữ Dịch liền có thể hiện khi đang nói; để tránh loa vọng vào micrô, máy phát bản dịch sau từng
+  lượt nói. Bản này chưa có khử vọng âm thanh để vừa nghe vừa phát đồng thời như cuộc gọi chuyên dụng.
+- Soniox đánh số giọng trong từng lượt nghe. Cùng số ở hai lượt không chứng minh là cùng một người;
+  không dùng nhãn này để xác nhận danh tính hay trách nhiệm trong biên bản.
+- Ước tính chi phí chưa đối chiếu hóa đơn; phụ đề gốc của Dịch liền và giọng Google có thể có phí riêng.

@@ -36,8 +36,10 @@ jobs:
 
       - name: Core tests
         run: |
-          dotnet run --project tests/core/core.csproj -c Release 2>&1 | Tee-Object -FilePath core-test.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($suite in "core", "streaming", "conversation", "audio") {
+            dotnet run --project "tests/$suite/$suite.csproj" -c Release 2>&1 | Tee-Object -FilePath "$suite-test.log"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Build MSTrans.exe
         env:
@@ -60,7 +62,7 @@ jobs:
         run: |
           $env:MSTRANS_TEST_MODE = "1"
           $env:MSTRANS_TEST_DATA_DIR = Join-Path ([System.IO.Path]::GetTempPath()) "mstrans-self-check"
-          $p = Start-Process -FilePath dist/MSTrans/MSTrans.exe -ArgumentList "--self-check" -PassThru
+          $p = Start-Process -FilePath dist/MSTrans/MSTrans.exe -ArgumentList "--self-check" -WindowStyle Hidden -PassThru
           if (-not $p.WaitForExit(180000)) { $p.Kill(); echo "::error::self-check did not finish in 3 minutes"; exit 1 }
           $file = Join-Path $env:MSTRANS_TEST_DATA_DIR "self-check.json"
           if (-not (Test-Path $file)) { echo "::error::no self-check.json (exit $($p.ExitCode))"; exit 1 }
@@ -73,7 +75,7 @@ jobs:
           $count = @($report.checks.PSObject.Properties).Count
           if ($ocr.Count -gt 0) { echo "::warning title=Self-check OCR::$($ocr -join ', ') (fonts on the build machine)" }
           if ($real.Count -gt 0) { echo "::error title=Self-check::$($real -join ', ')"; exit 1 }
-          if ($count -ne 19) { echo "::error title=Self-check::$count checks, 19 expected"; exit 1 }
+          if ($count -ne 25) { echo "::error title=Self-check::$count checks, 25 expected"; exit 1 }
           if ($env:HAS_ACCESS_URL -eq "true" -and -not $report.accessConfigured) { echo "::error::the access address was not built in"; exit 1 }
           echo "::notice title=Self-check::$($count - $failed.Count)/$count passed; version $($report.version); access address built in: $($report.accessConfigured)"
 
@@ -94,7 +96,7 @@ jobs:
       - name: Report the failure
         if: failure()
         run: |
-          foreach ($f in "core-test.log", "build.log") {
+          foreach ($f in "core-test.log", "streaming-test.log", "conversation-test.log", "audio-test.log", "build.log") {
             if (-not (Test-Path $f)) { continue }
             $lines = Select-String -Path $f -Pattern "FAIL | error |Unhandled exception" | Select-Object -First 40 | ForEach-Object { $_.Line }
             if (-not $lines) { $lines = Get-Content $f -Tail 40 }
