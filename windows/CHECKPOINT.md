@@ -1,3 +1,18 @@
+# MSTrans 1.12 — Hội thoại (đang làm) — Checkpoint 05/12/2026
+
+- Nhánh `claude/peaceful-sammet-b115c1`, dựng trên đầu PR #4 (`561c57e`).
+- **Đã có lõi Hội thoại, phần 1** (`src/TransLinguaWindows/Conversation/`, không dùng WPF, chuyển từ lõi Android):
+  `Pcm.cs` (âm thanh 24 kHz, WAV), `SpeechSegmenter.cs` (cắt câu theo khoảng lặng), `TranscriptFilter.cs`
+  (lọc chữ ma, chống tiếng vọng, nhật ký tốc độ), `ConversationLanguage.cs`, `Meeting.cs` (biên bản, lưu từng cuộc họp
+  một file JSON, ước tính chi phí), `Trade.cs` (81 thuật ngữ ngành), `SpeechServices.cs` (OpenAI nhận giọng và đọc to,
+  bộ nhớ giọng), `GoogleVoice.cs` (giọng Google Chirp 3 HD).
+- `tests/core` biên dịch cả thư mục này; 78/78 bài cũ vẫn qua. App WPF biên dịch được.
+- **Chưa làm:** Dịch liền (`LiveSession`), Soniox, câu lệnh dịch lời nói và tóm tắt, `ConversationModel`, micro/loa
+  (winmm), giọng Windows (SAPI), cửa sổ Hội thoại, phím tắt Ctrl+Alt+H và mục khay, key Soniox/Google trong Cài đặt,
+  bài thử mới, ảnh preview, self-check (đổi số 19 ở cả `RuntimeSelfCheck.cs` và `windows.yml`).
+- Key Soniox/Google do chủ app cấp: `AccessService.cs` mới chỉ giữ key OpenAI; phiên mã mời đang sửa file này, đã hỏi
+  phiên gốc, chưa có trả lời.
+
 # MSTrans 1.12 — Checkpoint 05/12/2026
 
 ## Trạng thái

@@ -33,5 +33,6 @@
     <Compile Include="../../src/TransLinguaWindows/TranslationRules.cs" />
     <Compile Include="../../src/TransLinguaWindows/PartnerLanguage.cs" />
     <Compile Include="../../src/TransLinguaWindows/AccessService.cs" />
+    <Compile Include="../../src/TransLinguaWindows/Conversation/*.cs" />
   </ItemGroup>
 </Project>
