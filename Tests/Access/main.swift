@@ -39,6 +39,29 @@ final class Server {
     }
 }
 
+actor OverlappingInvites {
+    private var pending: CheckedContinuation<(Data, Int), Never>?
+    private var statusReleased = false
+    private let revoked = Data(#"{"ok":true,"status":"revoked"}"#.utf8)
+
+    func send(_ request: URLRequest) async -> (Data, Int) {
+        let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: String] ?? [:]
+        if body["action"] == "status" {
+            if statusReleased { return (revoked, 200) }
+            return await withCheckedContinuation { pending = $0 }
+        }
+        return (Data(#"{"ok":true,"status":"approved","name":"Lan","keys":{"openai":"fake-key"}}"#.utf8), 200)
+    }
+
+    var hasPendingStatus: Bool { pending != nil }
+
+    func finishStatus() {
+        statusReleased = true
+        pending?.resume(returning: (revoked, 200))
+        pending = nil
+    }
+}
+
 let address = "https://script.google.com/macros/s/TEST/exec"
 var suites: [String] = []
 func store() -> UserDefaults {
@@ -180,6 +203,82 @@ do {
         expect(answer == .failed(message), "\(reply): \(answer)")
     }
     expect(access.state == .none && access.name.isEmpty, "a failed request keeps nothing")
+}
+
+// MARK: Invitations from the owner
+
+do {
+    let code = "MS-7K3P-Q9XD"
+    for text in [code, "ms7k3pq9xd", "7k3p q9xd", "  ms - 7k3p q9xd.  ", "Chào Lan, đây là mã mở khoá: ms‑7k3p–q9xd.\nDán mã vào app."] {
+        expect(Access.inviteCode(text) == code, "invite: normalizes \(text)")
+    }
+    for text in ["", "mã mời", "MS-0K3P-Q9XD", "MS-7K3P-Q9XI", "MS-7K3P-Q9XD5", "KMS-7K3P-Q9XD"] {
+        expect(Access.inviteCode(text) == nil, "invite: rejects \(text)")
+    }
+
+    let server = Server(), clock = Clock(), defaults = store()
+    let access = make(defaults, server, clock)
+    expect(await access.redeem(code: "không có mã", platform: "macOS 15", app: "1") == .failed("Mã mời có dạng MS-7K3P-Q9XD. Kiểm tra lại."),
+           "invite: malformed code is rejected before using the server")
+    expect(server.bodies.isEmpty && !access.asked, "invite: invalid form does not transmit or allocate an identity")
+
+    server.answer(#"{"ok":true,"status":"approved","name":"Lan","leaseDays":2,"keys":{"openai":" fake-openai ","soniox":"fake-soniox","google":"fake-google"}}"#)
+    expect(await access.redeem(code: "Mã của bạn là ms7k3pq9xd", platform: "macOS 15", app: "1.14.0 (1)") == .ok(.approved),
+           "invite: valid code unlocks immediately")
+    let redeemed = server.bodies.last ?? [:]
+    expect(Set(redeemed.keys) == ["action", "device", "secret", "code", "platform", "app"] && redeemed["action"] == "redeem"
+            && redeemed["code"] == code && redeemed["platform"] == "macOS 15" && redeemed["app"] == "1.14.0 (1)" && access.asked,
+           "invite: correct wire fields, no request email or name")
+    expect(access.active && access.name == "Lan" && access.email.isEmpty, "invite: the owner's name is kept, no email required")
+    expect(defaults.string(forKey: SharedStore.Key.ownerApiKey) == "fake-openai"
+            && defaults.string(forKey: SharedStore.Key.ownerSonioxKey) == "fake-soniox"
+            && defaults.string(forKey: SharedStore.Key.ownerGoogleKey) == "fake-google", "invite: all provider keys follow the normal approval path")
+    clock.advance(days: 1)
+    let errors = [
+        ( #"{"ok":false,"error":"bad_code"}"#, "Mã mời có dạng MS-7K3P-Q9XD. Kiểm tra lại." ),
+        ( #"{"ok":false,"error":"unknown_code"}"#, "Mã mời không đúng, hoặc chủ app đã huỷ. Kiểm tra lại từng chữ." ),
+        ( #"{"ok":false,"error":"invite_expired"}"#, "Mã mời đã quá hạn. Nhờ chủ app tạo mã mới." ),
+        ( #"{"ok":false,"error":"invite_used_up","devices":1}"#, "Mã này đã dùng đủ 1 máy. Nhờ chủ app tạo mã mới." ),
+        ( #"{"ok":false,"error":"invite_used_up"}"#, "Mã này đã dùng đủ số máy. Nhờ chủ app tạo mã mới." ),
+        ( #"{"ok":false,"error":"too_many_codes"}"#, "Nhập sai mã quá nhiều lần. Thử lại sau một giờ." ),
+        ( #"{"ok":false,"error":"bad_request"}"#, "Máy chủ của chủ app chưa nhận mã mời. Nhờ chủ app cập nhật, hoặc bấm Xin quyền bằng email." ),
+    ]
+    for (reply, message) in errors {
+        server.answer(reply)
+        expect(await access.redeem(code: code, platform: "macOS 15", app: "1") == .failed(message), "invite: \(message)")
+        expect(access.active && access.name == "Lan" && defaults.string(forKey: SharedStore.Key.ownerApiKey) == "fake-openai",
+               "invite: an unsuccessful code keeps previous approval and keys")
+    }
+    clock.advance(days: 1)
+    expect(access.expired && !access.active, "invite: expiration follows the same lease as email approval")
+
+    server.answer(#"{"ok":true,"status":"revoked"}"#)
+    expect(await access.refresh() == .ok(.revoked) && defaults.string(forKey: SharedStore.Key.ownerSonioxKey) == nil,
+           "invite: revoked through ordinary status, with the keys wiped")
+    server.answer(#"{"ok":true,"status":"approved","name":"Lan Mới","leaseDays":3}"#)
+    expect(await access.redeem(code: "MS-99XX-ZYH8", platform: "macOS 15", app: "1") == .ok(.approved)
+            && access.active && access.name == "Lan Mới" && access.email.isEmpty,
+           "invite: a new code restores a revoked device")
+    expect(server.bodies.last?["device"] == redeemed["device"] && server.bodies.last?["secret"] == redeemed["secret"],
+           "invite: follow-up redemption uses the same device identity")
+}
+
+do {
+    let server = OverlappingInvites(), defaults = store()
+    defaults.set("01234567-89AB-CDEF-0123-456789ABCDEF", forKey: Access.Key.device)
+    defaults.set(String(repeating: "A", count: 43), forKey: Access.Key.secret)
+    let access = Access(defaults: defaults, url: address, transport: { await server.send($0) })
+    let refresh = Task { await access.refresh() }
+    for _ in 0..<100 {
+        if await server.hasPendingStatus { break }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+    }
+    expect(await server.hasPendingStatus, "invite: delayed status reached the fake server")
+    expect(await access.redeem(code: "MS-7K3P-Q9XD", platform: "macOS 15", app: "1") == .ok(.approved),
+           "invite: redeem can finish while a status request is in flight")
+    await server.finishStatus()
+    expect(await refresh.value == .ok(.approved) && access.active && defaults.string(forKey: SharedStore.Key.ownerApiKey) == "fake-key",
+           "invite: an older status reply does not overwrite successful redemption")
 }
 
 // MARK: Another phone's id

@@ -90,37 +90,59 @@ enum MeetingStore {
         guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
         let folder = documents.appendingPathComponent("Meetings", isDirectory: true)
         #endif
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }
 
     private static let queue = DispatchQueue(label: "MSTrans.meetings", qos: .utility)
+    static let failureNotification = Notification.Name("MSTransMeetingStorageFailed")
+
+    private static func failed() {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: failureNotification, object: nil, userInfo: ["message":
+                "Không lưu hoặc cập nhật được biên bản trên máy. Hãy chép hoặc xuất tệp để giữ nội dung, rồi kiểm tra dung lượng và quyền ghi thư mục."])
+        }
+    }
+
+    static func write(_ meeting: Meeting, to directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(meeting)
+        try data.write(to: directory.appendingPathComponent("\(meeting.id.uuidString).json"), options: .atomic)
+    }
+
+    static func read(from directory: URL) throws -> [Meeting] {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        return files.filter { $0.pathExtension == "json" }
+            .compactMap { try? JSONDecoder().decode(Meeting.self, from: Data(contentsOf: $0)) }
+            .sorted { $0.started > $1.started }
+    }
+
+    static func remove(_ meeting: Meeting, from directory: URL) throws {
+        let url = directory.appendingPathComponent("\(meeting.id.uuidString).json")
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
 
     /// Written off the main thread, in order.
     static func save(_ meeting: Meeting) {
         guard !meeting.lines.isEmpty else { return }
         queue.async {
-            guard let url = folder?.appendingPathComponent("\(meeting.id.uuidString).json"),
-                  let data = try? JSONEncoder().encode(meeting) else { return }
-            try? data.write(to: url, options: .atomic)
+            guard let folder else { return failed() }
+            do { try write(meeting, to: folder) } catch { failed() }
         }
     }
 
     /// Newest first.
     static func all() -> [Meeting] {
         queue.sync {
-            guard let folder, let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            else { return [] }
-            return files.filter { $0.pathExtension == "json" }
-                .compactMap { try? JSONDecoder().decode(Meeting.self, from: Data(contentsOf: $0)) }
-                .sorted { $0.started > $1.started }
+            guard let folder else { failed(); return [] }
+            do { return try read(from: folder) } catch { failed(); return [] }
         }
     }
 
     static func delete(_ meeting: Meeting) {
         queue.async {
-            guard let url = folder?.appendingPathComponent("\(meeting.id.uuidString).json") else { return }
-            try? FileManager.default.removeItem(at: url)
+            guard let folder else { return failed() }
+            do { try remove(meeting, from: folder) } catch { failed() }
         }
     }
 }

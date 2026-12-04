@@ -4,7 +4,7 @@ Khi bật tính năng này, MSTrans (iPhone, Android, Windows và Mac) chỉ ch�
 
 Có hai cách vào:
 
-- **Mã mời (nhanh, Phần E):** chủ app tạo mã trong Sheet, gửi qua Zalo; người dùng dán mã vào app là dùng được ngay. Hiện mới có ở bản Windows; iPhone, Android và Mac làm sau.
+- **Mã mời (nhanh, Phần E):** chủ app tạo mã trong Sheet, gửi qua Zalo. Bản Windows và Mac có ô **Mã mời** để dán mã hoặc cả tin nhắn. iPhone và Android vẫn dùng luồng xin quyền bằng email.
 - **Xin bằng email:**
 
 1. Người dùng mở app, nhập **tên** và **email** của họ.

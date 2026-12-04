@@ -54,9 +54,10 @@ enum SonioxEvent: Equatable {
            let total = (object["total_audio_proc_ms"] as? NSNumber)?.intValue {
             events.append(.processed(finalMs: final, totalMs: total))
         }
-        let list = object["tokens"] as? [[String: Any]]
-        let tokens = (list ?? []).compactMap { token -> SonioxToken? in
-            guard let text = token["text"] as? String, !text.isEmpty else { return nil }
+        let list = object["tokens"] as? [Any]
+        let tokens = (list ?? []).compactMap { element -> SonioxToken? in
+            guard let token = element as? [String: Any],
+                  let text = token["text"] as? String, !text.isEmpty else { return nil }
             let speaker = token["speaker"] as? String ?? (token["speaker"] as? Int).map(String.init) ?? ""
             return SonioxToken(text: text, isFinal: token["is_final"] as? Bool ?? false,
                                isTranslation: token["translation_status"] as? String == "translation",
@@ -76,12 +77,11 @@ enum SonioxEvent: Equatable {
     /// sentence, speaker by speaker (one sentence of two people translated together read as nonsense).
     /// `about`: what the talk is (its setting, topic, who the user is), for Soniox's `general` context,
     /// which guides both the words it hears and its translation.
-    static func configMessage(apiKey: String, model: String, target: String, hints: [String],
+    static func configMessage(target: String, hints: [String],
                               terms: [String], pairs: [(source: String, target: String)], speakers: Bool,
                               about: [(key: String, value: String)] = []) -> String {
         var config: [String: Any] = [
-            "api_key": apiKey,
-            "model": model,
+            "model": "stt-rt-v6",
             "audio_format": "pcm_s16le",
             "sample_rate": PCM.rate,
             "num_channels": 1,
@@ -104,6 +104,8 @@ enum SonioxEvent: Equatable {
     static let keepaliveMessage = #"{"type":"keepalive"}"#
     /// Settles what is still guessed now, without waiting for more sound.
     static let finalizeMessage = #"{"type":"finalize"}"#
+    /// Soniox ends the stream only for an empty text frame.
+    static let endMessage = ""
 
     /// Soniox's code for a language (it writes Chinese one way).
     static func code(for language: Language) -> String {
@@ -659,64 +661,57 @@ struct MyVoiceFilter {
 /// into one language, word by word while the speaker is still talking. Two-way talk needs one per
 /// direction. Used on the main queue only: what the socket says is handled there too.
 final class SonioxSession {
-    /// Newest first: the next is tried when Soniox no longer knows the one before.
-    static let models = ["stt-rt-v5", "stt-rt-v4"]
-
     /// The language it translates into (Soniox's code).
     let target: String
     /// Called on the main queue.
     var onEvent: ((SonioxEvent) -> Void)?
-    private(set) var isOpen = false
+    var isOpen: Bool { wire.isOpen }
     private let apiKey: String
     private let hints: [String]
     private let glossary: (terms: [String], pairs: [(source: String, target: String)])
     /// Tells who said each word (the room's session; the user's turn is one person).
     private let speakers: Bool
     private let about: [(key: String, value: String)]
-    private var model = 0
-    private var task: URLSessionWebSocketTask?
-    private var closing = false
-    private var answered = false
-    private var lastSent = Date.distantPast
+    private let wire: ConversationSocketSession
     private var keepalive: Timer?
-
-    private static let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 30
-        return URLSession(configuration: config)
-    }()
 
     /// `extra`: the trade's terms, after the glossary's (see `SonioxEvent.glossary`).
     init(apiKey: String, target: String, hints: [String], glossary: String, extra: [(vietnamese: String, other: String)] = [],
-         speakers: Bool, about: [(key: String, value: String)] = []) {
+         speakers: Bool, about: [(key: String, value: String)] = [],
+         makeSocket: @escaping (URLRequest) -> ConversationSocket = ConversationSocketSession.makeSocket) {
         self.apiKey = apiKey
         self.target = target
         self.hints = hints
         self.speakers = speakers
         self.about = about
         self.glossary = SonioxEvent.glossary(glossary, intoVietnamese: target == Language.vietnamese.code, extra: extra)
+        // ConversationModel can queue up to 15 seconds of already captured PCM on reconnect.
+        self.wire = ConversationSocketSession(maxPendingFrames: 192, maxPendingBytes: 1024 * 1024,
+                                              waitsForConfiguration: false, makeSocket: makeSocket)
+        wire.onText = { [weak self] text in self?.received(text) }
+        wire.onFailure = { [weak self] status, error in
+            if [401, 402, 403, 429].contains(status) {
+                self?.onEvent?(.failed(code: status == 403 ? 401 : status, message: ""))
+            } else {
+                self?.onEvent?(.failed(code: -1, message: error.localizedDescription))
+            }
+        }
+        wire.onClosed = { [weak self] in
+            self?.stopKeepalive()
+            self?.onEvent?(.closed)
+        }
     }
 
     func open() {
-        guard task == nil, let url = URL(string: "wss://stt-rt.soniox.com/transcribe-websocket") else { return }
-        var request = URLRequest(url: url)
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        let task = Self.session.webSocketTask(with: request)
-        self.task = task
-        closing = false
-        answered = false
-        isOpen = true
-        task.resume()
-        send(.string(SonioxEvent.configMessage(apiKey: apiKey, model: Self.models[model], target: target, hints: hints,
-                                               terms: glossary.terms, pairs: glossary.pairs, speakers: speakers,
-                                               about: about)))
-        receive(task)
-        // Soniox ends a session that hears nothing for a while: a session not spoken to is kept open.
-        keepalive?.invalidate()
-        // In the common modes, so it also runs while the user scrolls the transcript.
+        guard !wire.isOpen, let url = URL(string: "wss://stt-rt.soniox.com/transcribe-websocket") else { return }
+        wire.open(url: url, apiKey: apiKey, configuration: SonioxEvent.configMessage(target: target, hints: hints,
+                                                terms: glossary.terms, pairs: glossary.pairs, speakers: speakers,
+                                                about: about))
+        guard wire.isOpen else { return }
+        stopKeepalive()
+        // Common run loop modes also keep the stream alive while the user scrolls the transcript.
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
-            guard let self, Date().timeIntervalSince(self.lastSent) >= 4 else { return }
-            self.send(.string(SonioxEvent.keepaliveMessage))
+            self?.wire.keepAlive(SonioxEvent.keepaliveMessage, afterIdleSeconds: 8)
         }
         RunLoop.main.add(timer, forMode: .common)
         keepalive = timer
@@ -728,91 +723,47 @@ final class SonioxSession {
 
     /// 24 kHz mono PCM16, about 100 ms at a time.
     func send(audio pcm: Data) {
-        send(.data(pcm))
+        guard wire.acceptsAudio(pcm) else { return }
+        wire.send(.data(pcm))
     }
 
     /// The speaker stopped: what is still guessed is settled and translated now.
     func finalize() {
-        send(.string(SonioxEvent.finalizeMessage))
+        wire.send(.string(SonioxEvent.finalizeMessage))
     }
 
     /// Asks for what is still on its way (an empty message), then ends the session.
     func close() {
+        stopKeepalive()
+        wire.close(after: SonioxEvent.endMessage)
+    }
+
+    /// Stops immediately without reusing incomplete results.
+    func cancel() {
+        stopKeepalive()
+        wire.cancel()
+    }
+
+    private func stopKeepalive() {
         keepalive?.invalidate()
         keepalive = nil
-        guard let task else { return }
-        closing = true
-        isOpen = false
-        task.send(.string("")) { _ in }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak task] in task?.cancel(with: .normalClosure, reason: nil) }
-        self.task = nil
     }
 
-    private func send(_ message: URLSessionWebSocketTask.Message) {
-        guard let task else { return }
-        lastSent = Date()
-        task.send(message) { [weak self] error in
-            guard let error else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, !self.closing else { return }
-                self.deliver(.failed(code: -1, message: error.localizedDescription))
+    private func received(_ text: String) {
+        for event in SonioxEvent.parse(text) {
+            guard wire.isConfigured else { return }
+            switch event {
+            case .failed(let code, let message):
+                let failure = SonioxEvent.failed(code: code == 403 ? 401 : code, message: message)
+                wire.finish(reporting: { [weak self] in self?.onEvent?(failure) })
+                return
+            case .finished:
+                onEvent?(event)
+                wire.finish()
+                return
+            default:
+                onEvent?(event)
             }
         }
-    }
-
-    private func receive(_ task: URLSessionWebSocketTask) {
-        task.receive { [weak self] result in
-            DispatchQueue.main.async { [weak self] in self?.received(result, from: task) }
-        }
-    }
-
-    private func received(_ result: Result<URLSessionWebSocketTask.Message, Error>, from task: URLSessionWebSocketTask) {
-        guard task === self.task || closing else { return }
-        switch result {
-        case .success(let message):
-            let text: String?
-            switch message {
-            case .string(let string): text = string
-            case .data(let data): text = String(data: data, encoding: .utf8)
-            @unknown default: text = nil
-            }
-            for event in SonioxEvent.parse(text ?? "") {
-                if case .failed(let code, let message) = event, retriesNewerModel(code: code, message: message) { return }
-                if case .tokens = event { answered = true }
-                deliver(event)
-            }
-            receive(task)
-        case .failure(let error):
-            let wasClosing = closing
-            if task === self.task { self.task = nil }
-            isOpen = false
-            keepalive?.invalidate()
-            keepalive = nil
-            if !wasClosing {
-                // Refused at the start: a wrong key, or no credit.
-                let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
-                if [401, 402, 403, 429].contains(status) {
-                    deliver(.failed(code: status == 403 ? 401 : status, message: ""))
-                } else {
-                    deliver(.failed(code: -1, message: error.localizedDescription))
-                }
-            }
-            deliver(.closed)
-        }
-    }
-
-    /// A model Soniox no longer offers: the session starts again with the next one, unseen.
-    private func retriesNewerModel(code: Int, message: String) -> Bool {
-        guard code == 400, !answered, message.localizedCaseInsensitiveContains("model"),
-              model + 1 < Self.models.count, let task else { return false }
-        model += 1
-        self.task = nil
-        task.cancel(with: .normalClosure, reason: nil)
-        open()
-        return true
-    }
-
-    private func deliver(_ event: SonioxEvent) {
-        DispatchQueue.main.async { [weak self] in self?.onEvent?(event) }
     }
 }

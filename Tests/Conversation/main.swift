@@ -200,7 +200,8 @@ do {
 
 // MARK: Live translation events
 
-check(LiveEvent.parse(#"{"type":"session.created","session":{}}"#) == .ready, "session.created")
+check(LiveEvent.parse(#"{"type":"session.created","session":{}}"#) == nil, "session creation does not acknowledge the target language")
+check(LiveEvent.parse(#"{"type":"session.updated","session":{}}"#) == .ready, "session configuration acknowledged")
 check(LiveEvent.parse(#"{"type":"session.input_transcript.delta","delta":"你好"}"#) == .source("你好"), "source delta")
 check(LiveEvent.parse(#"{"type":"session.output_transcript.delta","delta":"Xin chào"}"#) == .target("Xin chào"), "target delta")
 check(LiveEvent.parse(#"{"type":"session.output_audio.delta","delta":"AQACAA=="}"#) == .audio(Data([1, 0, 2, 0])), "audio delta")
@@ -489,7 +490,7 @@ do {
     check(SonioxEvent.parse(#"{"tokens":[],"total_audio_proc_ms":100}"#) == [.tokens([])] && SonioxEvent.parse("not json").isEmpty,
           "an empty list is told (Soniox's guess taken back), garbage is not")
 
-    let config = SonioxEvent.configMessage(apiKey: "k", model: "stt-rt-v5", target: "vi", hints: ["zh", "vi"],
+    let config = SonioxEvent.configMessage(target: "vi", hints: ["zh", "vi"],
                                            terms: ["报价"], pairs: [("报价", "báo giá")], speakers: true)
     let object = (try? JSONSerialization.jsonObject(with: Data(config.utf8))) as? [String: Any] ?? [:]
     check(object["audio_format"] as? String == "pcm_s16le" && object["sample_rate"] as? Int == 24_000
@@ -533,7 +534,7 @@ do {
     for extra in [Trade.pairs(for: "zh"), Trade.pairs(for: "en")] {
         for intoVietnamese in [true, false] {
             let full = SonioxEvent.glossary(glossary, intoVietnamese: intoVietnamese, extra: extra)
-            let config = SonioxEvent.configMessage(apiKey: "k", model: "stt-rt-v5", target: "vi", hints: ["zh", "vi"], terms: full.terms,
+            let config = SonioxEvent.configMessage(target: "vi", hints: ["zh", "vi"], terms: full.terms,
                                                    pairs: full.pairs, speakers: true, about: about)
             let sources = Set(full.pairs.map { $0.source })
             check(config.count < 8_000 && extra.allSatisfy { sources.contains(intoVietnamese ? $0.other : $0.vietnamese) },
@@ -542,7 +543,7 @@ do {
     }
     let longGlossary = (1...400).map { "thuật ngữ số \($0) = 术语\($0)" }.joined(separator: "\n")
     let crowded = SonioxEvent.glossary(longGlossary, intoVietnamese: true, extra: Trade.pairs(for: "en"))
-    let crowdedConfig = SonioxEvent.configMessage(apiKey: "k", model: "stt-rt-v5", target: "vi", hints: ["en", "vi"], terms: crowded.terms,
+    let crowdedConfig = SonioxEvent.configMessage(target: "vi", hints: ["en", "vi"], terms: crowded.terms,
                                                   pairs: crowded.pairs, speakers: true, about: about)
     check(crowdedConfig.count < 8_500 && crowded.pairs.first?.source == "术语1" && crowded.terms.first == "thuật ngữ số 1",
           "a very long glossary: its first lines kept, the context under Soniox's limit: \(crowdedConfig.count) characters")
@@ -584,10 +585,10 @@ do {
     check(SonioxEvent.parse(#"{"tokens":[{"text":"好","is_final":true,"language":"zh","speaker":"2","end_ms":1840}]}"#)
           == [.tokens([spoken("好", "2")])], "who said it is read")
     check(object["enable_speaker_diarization"] as? Bool == true, "each word says who said it")
-    let alone = SonioxEvent.configMessage(apiKey: "k", model: "stt-rt-v5", target: "zh", hints: ["vi"], terms: [], pairs: [],
+    let alone = SonioxEvent.configMessage(target: "zh", hints: ["vi"], terms: [], pairs: [],
                                           speakers: false)
     check(!alone.contains("diarization") && !alone.contains("context"), "the user's turn is one person, no glossary sent empty")
-    let told = SonioxEvent.configMessage(apiKey: "k", model: "stt-rt-v5", target: "vi", hints: ["zh", "vi"], terms: [], pairs: [],
+    let told = SonioxEvent.configMessage(target: "vi", hints: ["zh", "vi"], terms: [], pairs: [],
                                          speakers: true, about: [("setting", "Business meeting"), ("topic", "báo giá máy CNC")])
     let toldObject = (try? JSONSerialization.jsonObject(with: Data(told.utf8))) as? [String: Any] ?? [:]
     check(((toldObject["context"] as? [String: Any])?["general"] as? [[String: String]])

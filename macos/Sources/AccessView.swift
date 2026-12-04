@@ -1,45 +1,74 @@
 import AppKit
 import SwiftUI
 
-/// "Xin quyền dùng MSTrans", as on the phones and Windows: name and email, the 6-digit code from that email,
-/// then waiting for the owner (asked again every 15 seconds), or checking again when the approval was not
-/// confirmed for too long. `granted` is called once MSTrans may be used.
+/// Opens MSTrans with an invitation or follows the email approval steps. Pending email requests are polled.
 @MainActor
 final class AccessModel: ObservableObject {
-    enum Screen { case ask, code, waiting, recheck }
+    enum Screen { case invite, ask, code, waiting, blocked, recheck }
 
-    @Published var screen = Screen.ask
+    @Published var screen = Screen.invite
     @Published var state = Access.State.none
-    /// "Đổi email": the request form again, though a request is under way.
-    @Published var changing = false
     @Published var busy = false
     @Published var working = ""
     @Published var message = ""
     @Published var note = ""
-    @Published var name = Access.shared.name
-    @Published var email = Access.shared.email
+    @Published var name: String
+    @Published var email: String
+    @Published var invitation = ""
     @Published var code = ""
     var granted: () -> Void = {}
+    private let access: Access
+    private var requestedScreen: Screen?
     private var poll: Timer?
+    private var checkingQuietly = false
+    private var didGrant = false
 
-    init() { redraw() }
+    var savedEmail: String { access.email }
+    var mayReturn: Bool { state != .none }
+
+    init(access: Access = .shared) {
+        self.access = access
+        name = access.name
+        email = access.email
+        redraw()
+    }
 
     func redraw() {
-        let access = Access.shared
         state = access.state
         if access.active {
             stop()
-            DispatchQueue.main.async { [weak self] in self?.granted() }
+            if !didGrant {
+                didGrant = true
+                DispatchQueue.main.async { [weak self] in
+                    if let self, self.access.active { self.granted() }
+                }
+            }
             return
         }
+        didGrant = false
         switch state {
-        case _ where changing: screen = .ask
-        case .none, .rejected, .revoked: screen = .ask
+        case _ where requestedScreen != nil: screen = requestedScreen ?? .invite
+        case .none: screen = .invite
         case .verify: screen = .code
         case .pending: screen = .waiting
+        case .rejected, .revoked: screen = .blocked
         case .approved: screen = .recheck
         }
         if screen == .waiting { start() } else { stop() }
+    }
+
+    func updateInvitation(_ text: String) {
+        let bounded = String(text.prefix(4096))
+        invitation = Access.inviteCode(bounded) ?? bounded.uppercased()
+        message = ""
+    }
+
+    func unlock() {
+        guard !invitation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let entered = invitation
+        run("Đang mở khoá…") { [access = self.access] in
+            await access.redeem(code: entered, platform: MacInfo.platform, app: MacInfo.appName)
+        }
     }
 
     func send() {
@@ -50,36 +79,36 @@ final class AccessModel: ObservableObject {
             message = "Email chưa đúng. Kiểm tra lại."
             return
         }
-        run("Đang gửi…") { await Access.shared.request(name: n, email: e, platform: MacInfo.platform, app: MacInfo.appName) }
+        run("Đang gửi…") { [access = self.access] in
+            await access.request(name: n, email: e, platform: MacInfo.platform, app: MacInfo.appName)
+        }
     }
 
     func verify() {
         let digits = code.filter { $0.isASCII && $0.isNumber }
         guard digits.count == 6 else { message = "Nhập đủ 6 số."; return }
-        run("Đang kiểm tra…") { await Access.shared.verify(code: String(digits)) }
+        run("Đang kiểm tra…") { [access = self.access] in await access.verify(code: String(digits)) }
     }
 
     func resend() {
-        let access = Access.shared
-        run("Đang gửi…", success: "Đã gửi mã mới tới \(access.email).") {
+        run("Đang gửi…", success: "Đã gửi mã mới tới \(access.email).") { [access = self.access] in
             await access.request(name: access.name, email: access.email, platform: MacInfo.platform, app: MacInfo.appName)
         }
     }
 
     func check() {
-        run("Đang kiểm tra…") { await Access.shared.refresh(app: MacInfo.appName) }
+        run("Đang kiểm tra…") { [access = self.access] in await access.refresh(app: MacInfo.appName) }
     }
 
-    func changeEmail() {
-        changing = true
+    func showEmail() { navigate(.ask) }
+    func showInvitation() { navigate(.invite) }
+    func goBack() { navigate(nil) }
+
+    private func navigate(_ next: Screen?) {
+        guard !busy else { return }
+        requestedScreen = next
         message = ""
         note = ""
-        redraw()
-    }
-
-    func cancelChange() {
-        changing = false
-        message = ""
         redraw()
     }
 
@@ -97,10 +126,12 @@ final class AccessModel: ObservableObject {
 
     /// Waiting for the owner: asked again without a word unless the answer changed.
     private func quietCheck() {
-        guard !busy, Access.shared.state == .pending else { return }
+        guard !busy, !checkingQuietly, screen == .waiting, access.state == .pending else { return }
+        checkingQuietly = true
         Task {
-            _ = await Access.shared.refresh(app: MacInfo.appName)
-            if Access.shared.state != .pending { self.redraw() }
+            _ = await access.refresh(app: MacInfo.appName)
+            self.checkingQuietly = false
+            if self.access.state != .pending { self.redraw() }
         }
     }
 
@@ -115,7 +146,8 @@ final class AccessModel: ObservableObject {
             self.busy = false
             switch answer {
             case .ok:
-                self.changing = false
+                self.requestedScreen = nil
+                self.invitation = ""
                 if let success { self.note = success }
             case .failed(let text):
                 self.message = MacInfo.onMac(text)
@@ -128,6 +160,7 @@ final class AccessModel: ObservableObject {
 
 struct AccessView: View {
     @ObservedObject var model: AccessModel
+    @FocusState private var invitationFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -141,12 +174,14 @@ struct AccessView: View {
                 if model.state == .pending && model.screen == .waiting { MSChip(text: "Chờ duyệt", tone: .attention) }
             }
             switch model.screen {
+            case .invite: inviteForm
             case .ask: askForm
             case .code: codeForm
             case .waiting: waiting
+            case .blocked: blocked
             case .recheck: recheck
             }
-            if !model.message.isEmpty { MSNote(text: model.message, tone: .problem) }
+            if !model.message.isEmpty && model.screen != .invite { MSNote(text: model.message, tone: .problem) }
             if !model.note.isEmpty { MSNote(text: model.note, tone: .fine) }
             Spacer(minLength: 0)
         }
@@ -155,27 +190,50 @@ struct AccessView: View {
         .background(MS.bg)
     }
 
+    private var inviteForm: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            heading("Mở khoá MSTrans")
+            detail("Dán mã mời chủ app gửi cho bạn.")
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Mã mời").font(.system(size: 12, weight: .medium)).foregroundColor(MS.ink2)
+                TextField("MS-7K3P-Q9XD", text: Binding(get: { model.invitation }, set: model.updateInvitation))
+                    .modifier(MSField(height: 44, font: .system(size: 17, weight: .medium, design: .monospaced)))
+                    .accessibilityLabel("Mã mời")
+                    .focused($invitationFocused)
+                    .disabled(model.busy)
+                    .onSubmit { model.unlock() }
+            }
+            if !model.message.isEmpty { MSNote(text: model.message, tone: .problem) }
+            wide(model.busy ? model.working : "Mở khoá", kind: .primary,
+                 disabled: model.invitation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) { model.unlock() }
+                .keyboardShortcut(.defaultAction)
+            HStack(spacing: 8) {
+                link("Chưa có mã? Xin quyền bằng email") { model.showEmail() }
+                if model.mayReturn { link("Quay lại") { model.goBack() } }
+            }
+        }
+        .onAppear { invitationFocused = true }
+    }
+
     private var askForm: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Xin quyền dùng")
-            if !model.changing && model.state == .revoked {
-                MSNote(text: "Chủ app đã thu hồi quyền dùng trên máy Mac này. Muốn dùng lại, gửi yêu cầu mới.", tone: .problem)
-            } else if !model.changing && model.state == .rejected {
-                MSNote(text: "Chủ app chưa đồng ý cho máy Mac này. Có thể gửi lại yêu cầu.", tone: .problem)
-            }
             detail("MSTrans chỉ chạy khi chủ app (Mộc Sinh) đồng ý. Mã 6 số sẽ gửi tới email để xác minh, rồi yêu cầu tới chủ app duyệt.")
             field("Tên của bạn", text: $model.name)
             field("Email (Gmail)", text: $model.email)
                 .onSubmit { model.send() }
             wide(model.busy ? model.working : "Gửi mã xác minh", kind: .primary) { model.send() }
-            if model.changing { wide("Huỷ", kind: .quiet) { model.cancelChange() } }
+            HStack(spacing: 8) {
+                link("Đã có mã mời?") { model.showInvitation() }
+                if model.mayReturn { link("Quay lại") { model.goBack() } }
+            }
         }
     }
 
     private var codeForm: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Nhập mã xác minh")
-            detail("Mã 6 số đã gửi tới \(Access.shared.email). Xem cả mục Thư rác, Quảng cáo. Mã dùng được 15 phút.")
+            detail("Mã 6 số đã gửi tới \(model.savedEmail). Xem cả mục Thư rác, Quảng cáo. Mã dùng được 15 phút.")
             TextField("000000", text: $model.code)
                 .modifier(MSField(height: 48, font: .system(size: 24, weight: .medium, design: .monospaced)))
                 .multilineTextAlignment(.center)
@@ -183,20 +241,33 @@ struct AccessView: View {
             wide(model.busy ? model.working : "Xác nhận", kind: .primary) { model.verify() }
             HStack(spacing: 8) {
                 wide("Gửi lại mã") { model.resend() }
-                wide("Đổi email") { model.changeEmail() }
+                wide("Đổi email") { model.showEmail() }
             }
+            link("Có mã mời mới?") { model.showInvitation() }
         }
     }
 
     private var waiting: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Đang chờ chủ app duyệt")
-            detail("Email \(Access.shared.email) đã xác minh, yêu cầu đã tới chủ app. Khi được duyệt, MSTrans tự mở khoá.")
+            detail("Email \(model.savedEmail) đã xác minh, yêu cầu đã tới chủ app. Khi được duyệt, MSTrans tự mở khoá.")
             ProgressView().progressViewStyle(.linear).tint(MS.brand)
             HStack(spacing: 8) {
                 wide(model.busy ? model.working : "Kiểm tra lại") { model.check() }
-                wide("Đổi email", kind: .quiet) { model.changeEmail() }
+                wide("Đổi email", kind: .quiet) { model.showEmail() }
             }
+            link("Có mã mời mới?") { model.showInvitation() }
+        }
+    }
+
+    private var blocked: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            heading(model.state == .revoked ? "Quyền dùng đã bị thu hồi" : "Chưa được cấp quyền")
+            detail(model.state == .revoked
+                   ? "Chủ app đã thu hồi quyền dùng MSTrans trên máy Mac này."
+                   : "Chủ app chưa đồng ý cho dùng MSTrans trên máy Mac này.")
+            wide("Xin quyền bằng email", kind: .primary) { model.showEmail() }
+            link("Có mã mời mới?") { model.showInvitation() }
         }
     }
 
@@ -205,6 +276,7 @@ struct AccessView: View {
             heading("Cần kiểm tra lại quyền dùng")
             detail("Lâu rồi MSTrans chưa kiểm tra được với chủ app. Bật mạng rồi bấm Kiểm tra lại.")
             wide(model.busy ? model.working : "Kiểm tra lại", kind: .primary) { model.check() }
+            link("Có mã mời mới?") { model.showInvitation() }
         }
     }
 
@@ -222,13 +294,20 @@ struct AccessView: View {
     private func field(_ label: String, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.system(size: 12, weight: .medium)).foregroundColor(MS.ink2)
-            TextField("", text: text).modifier(MSField(height: 34))
+            TextField("", text: text).modifier(MSField(height: 34)).accessibilityLabel(label)
         }
     }
 
-    private func wide(_ title: String, kind: MSButtonStyle.Kind = .secondary, action: @escaping () -> Void) -> some View {
+    private func wide(_ title: String, kind: MSButtonStyle.Kind = .secondary, disabled: Bool = false,
+                      action: @escaping () -> Void) -> some View {
         Button(title, action: action)
             .buttonStyle(MSButtonStyle(kind: kind, wide: true, height: 38))
+            .disabled(model.busy || disabled)
+    }
+
+    private func link(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(MSButtonStyle(kind: .quiet, height: 28))
             .disabled(model.busy)
     }
 }

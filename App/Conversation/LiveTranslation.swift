@@ -20,7 +20,7 @@ enum LiveEvent: Equatable {
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let type = object["type"] as? String else { return nil }
         switch type {
-        case "session.created":
+        case "session.updated":
             return .ready
         case "session.closed":
             return .closed
@@ -29,7 +29,11 @@ enum LiveEvent: Equatable {
         case "session.output_transcript.delta":
             return (object["delta"] as? String).map(LiveEvent.target)
         case "session.output_audio.delta":
-            guard let delta = object["delta"] as? String, let audio = Data(base64Encoded: delta) else { return nil }
+            guard (object["sample_rate"] as? Int ?? PCM.rate) == PCM.rate,
+                  (object["channels"] as? Int ?? 1) == 1,
+                  (object["format"] as? String ?? "pcm16") == "pcm16",
+                  let delta = object["delta"] as? String, let audio = Data(base64Encoded: delta),
+                  !audio.isEmpty, audio.count.isMultiple(of: 2) else { return nil }
             return .audio(audio)
         case "error":
             let error = object["error"] as? [String: Any] ?? object
@@ -46,7 +50,7 @@ enum LiveEvent: Equatable {
     }
 
     static func languageMessage(_ code: String) -> String {
-        #"{"type":"session.update","session":{"audio":{"output":{"language":""# + code + #""}}}}"#
+        #"{"type":"session.update","session":{"audio":{"input":{"transcription":{"model":"gpt-realtime-whisper"}},"output":{"language":""# + code + #""}}}}"#
     }
 
     static let closeMessage = #"{"type":"session.close"}"#
@@ -67,96 +71,288 @@ final class LiveSession {
     let language: String
     /// Called on the main queue.
     var onEvent: ((LiveEvent) -> Void)?
-    private(set) var isOpen = false
+    var isOpen: Bool { wire.isOpen }
     private let apiKey: String
-    private var task: URLSessionWebSocketTask?
-    private var closing = false
+    private let wire: ConversationSocketSession
 
+    init(apiKey: String, language: String,
+         makeSocket: @escaping (URLRequest) -> ConversationSocket = ConversationSocketSession.makeSocket) {
+        self.apiKey = apiKey
+        self.language = language
+        self.wire = ConversationSocketSession(maxPendingFrames: 32, maxPendingBytes: 256 * 1024,
+                                              waitsForConfiguration: true, makeSocket: makeSocket)
+        wire.onText = { [weak self] text in self?.received(text) }
+        wire.onFailure = { [weak self] status, error in
+            let event: LiveEvent
+            switch status {
+            case 401: event = .failed(code: "invalid_api_key", message: "")
+            case 403, 404: event = .failed(code: "model_not_available", message: "")
+            default: event = .failed(code: "network", message: error.localizedDescription)
+            }
+            self?.onEvent?(event)
+        }
+        wire.onClosed = { [weak self] in self?.onEvent?(.closed) }
+    }
+
+    func open() {
+        guard let url = URL(string: "wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate") else { return }
+        wire.open(url: url, apiKey: apiKey, configuration: LiveEvent.languageMessage(language))
+    }
+
+    /// 24 kHz mono PCM16, about 100 ms at a time.
+    func send(audio pcm: Data) {
+        guard wire.acceptsAudio(pcm) else { return }
+        wire.send(.string(LiveEvent.appendMessage(pcm)))
+    }
+
+    /// Asks for what is still on its way, then ends the session.
+    func close() {
+        wire.close(after: LiveEvent.closeMessage)
+    }
+
+    /// Stops without releasing any later captions from this session, e.g. after access is revoked.
+    func cancel() { wire.cancel() }
+
+    private func received(_ text: String) {
+        guard let event = LiveEvent.parse(text) else { return }
+        switch event {
+        case .ready:
+            if wire.configured() { onEvent?(event) }
+        case .closed:
+            wire.finish()
+        case .failed where !wire.isConfigured:
+            wire.finish(reporting: { [weak self] in self?.onEvent?(event) })
+        default:
+            onEvent?(event)
+        }
+    }
+}
+
+/// The socket boundary lets tests deliver real protocol messages without an API key or network.
+protocol ConversationSocket: AnyObject {
+    var maximumMessageSize: Int { get set }
+    var statusCode: Int { get }
+    func resume()
+    func cancel(with closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?)
+    func sendMessage(_ message: URLSessionWebSocketTask.Message, completion: @escaping (Error?) -> Void)
+    func receiveMessage(_ completion: @escaping (Result<URLSessionWebSocketTask.Message, Error>) -> Void)
+}
+
+extension URLSessionWebSocketTask: ConversationSocket {
+    var statusCode: Int { (response as? HTTPURLResponse)?.statusCode ?? 0 }
+    func sendMessage(_ message: Message, completion: @escaping (Error?) -> Void) { send(message) { completion($0) } }
+    func receiveMessage(_ completion: @escaping (Result<Message, Error>) -> Void) { receive { completion($0) } }
+}
+
+/// Main-queue driver shared by the two conversation protocols. Only one message is in flight in
+/// each direction. A slow send cannot grow URLSession's queue indefinitely.
+final class ConversationSocketSession {
+    private typealias Message = URLSessionWebSocketTask.Message
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
         return URLSession(configuration: config)
     }()
+    private static let maxMessageBytes = 1024 * 1024
+    private static let maxAudioBytes = PCM.rate * 2
 
-    init(apiKey: String, language: String) {
-        self.apiKey = apiKey
-        self.language = language
+    static func makeSocket(_ request: URLRequest) -> ConversationSocket {
+        session.webSocketTask(with: request)
     }
 
-    func open() {
-        guard task == nil, let url = URL(string: "wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate") else { return }
+    var onText: ((String) -> Void)?
+    var onFailure: ((Int, Error) -> Void)?
+    var onClosed: (() -> Void)?
+    var isOpen: Bool { socket != nil && endMessage == nil }
+    private(set) var isConfigured = false
+    private let maxPendingBytes: Int
+    private let waitsForConfiguration: Bool
+    private let makeSocket: (URLRequest) -> ConversationSocket
+    private var socket: ConversationSocket?
+    private var pending: [(Message, Int)?]
+    private var head = 0
+    private var pendingCount = 0
+    private var pendingBytes = 0
+    private var writing = false
+    private var endMessage: String?
+    private var endSent = false
+    private var timeout: DispatchWorkItem?
+    private var generation = 0
+    private var lastWrite: TimeInterval = 0
+
+    init(maxPendingFrames: Int, maxPendingBytes: Int, waitsForConfiguration: Bool,
+         makeSocket: @escaping (URLRequest) -> ConversationSocket) {
+        self.maxPendingBytes = maxPendingBytes
+        self.waitsForConfiguration = waitsForConfiguration
+        self.makeSocket = makeSocket
+        self.pending = Array(repeating: nil, count: maxPendingFrames)
+    }
+
+    deinit {
+        timeout?.cancel()
+        socket?.cancel(with: .goingAway, reason: nil)
+    }
+
+    func open(url: URL, apiKey: String, configuration: String) {
+        guard socket == nil else { return }
+        generation += 1
         var request = URLRequest(url: url)
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        let task = Self.session.webSocketTask(with: request)
-        self.task = task
-        closing = false
-        isOpen = true
-        task.resume()
-        send(LiveEvent.languageMessage(language))
-        receive(task)
+        let socket = makeSocket(request)
+        self.socket = socket
+        isConfigured = !waitsForConfiguration
+        socket.maximumMessageSize = Self.maxMessageBytes
+        socket.resume()
+        startTimeout(seconds: 10)
+        write(.string(configuration), on: socket)
+        receive(from: socket)
     }
 
-    /// 24 kHz mono PCM16, about 100 ms at a time.
-    func send(audio pcm: Data) {
-        send(LiveEvent.appendMessage(pcm))
+    func acceptsAudio(_ pcm: Data) -> Bool {
+        isOpen && !pcm.isEmpty && pcm.count <= Self.maxAudioBytes && pcm.count.isMultiple(of: 2)
     }
 
-    /// Asks for what is still on its way, then ends the session.
-    func close() {
-        guard let task else { return }
-        closing = true
-        isOpen = false
-        task.send(.string(LiveEvent.closeMessage)) { _ in }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak task] in task?.cancel(with: .normalClosure, reason: nil) }
-        self.task = nil
+    func send(_ message: URLSessionWebSocketTask.Message) {
+        guard isOpen else { return }
+        let size: Int
+        switch message {
+        case .data(let data): size = data.count
+        case .string(let text): size = text.utf8.count
+        @unknown default: return
+        }
+        guard pendingCount < pending.count, size <= maxPendingBytes - pendingBytes else {
+            failed(URLError(.networkConnectionLost))
+            return
+        }
+        pending[(head + pendingCount) % pending.count] = (message, size)
+        pendingCount += 1
+        pendingBytes += size
+        sendNext()
     }
 
-    private func send(_ message: String) {
-        task?.send(.string(message)) { [weak self] error in
-            guard let error else { return }
+    func keepAlive(_ text: String, afterIdleSeconds seconds: TimeInterval) {
+        guard !writing, pendingCount == 0, ProcessInfo.processInfo.systemUptime - lastWrite >= seconds else { return }
+        send(.string(text))
+    }
+
+    func configured() -> Bool {
+        guard socket != nil, !isConfigured else { return false }
+        isConfigured = true
+        if endMessage == nil { stopTimeout() }
+        sendNext()
+        return true
+    }
+
+    func close(after finalMessage: String) {
+        guard isOpen else { return }
+        endMessage = finalMessage
+        startTimeout(seconds: 15)
+        sendNext()
+    }
+
+    func finish(reporting report: (() -> Void)? = nil) {
+        end(with: .normalClosure, reporting: report, notify: true)
+    }
+
+    func cancel() {
+        // Also invalidate notifications already queued by the previous socket.
+        generation += 1
+        end(with: .goingAway, reporting: nil, notify: false)
+    }
+
+    private func failed(_ error: Error) {
+        guard let socket else { return }
+        let status = socket.statusCode
+        let report: (() -> Void)? = endMessage == nil ? { [weak self] in self?.onFailure?(status, error) } : nil
+        end(with: .goingAway, reporting: report, notify: true)
+    }
+
+    private func end(with code: URLSessionWebSocketTask.CloseCode, reporting report: (() -> Void)?, notify: Bool) {
+        guard let socket else { return }
+        self.socket = nil
+        pending = Array(repeating: nil, count: pending.count)
+        head = 0
+        pendingCount = 0
+        pendingBytes = 0
+        writing = false
+        endMessage = nil
+        endSent = false
+        isConfigured = false
+        stopTimeout()
+        socket.cancel(with: code, reason: nil)
+        if notify {
+            let ended = generation
             DispatchQueue.main.async { [weak self] in
-                guard let self, !self.closing else { return }
-                self.deliver(.failed(code: "network", message: error.localizedDescription))
+                guard let self, self.generation == ended else { return }
+                report?()
+                if self.generation == ended { self.onClosed?() }
             }
         }
     }
 
-    private func receive(_ task: URLSessionWebSocketTask) {
-        task.receive { [weak self] result in
-            DispatchQueue.main.async { [weak self] in self?.received(result, from: task) }
+    private func startTimeout(seconds: TimeInterval) {
+        stopTimeout()
+        let current = generation
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.generation == current else { return }
+            self.failed(URLError(.timedOut))
+        }
+        self.timeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: timeout)
+    }
+
+    private func stopTimeout() {
+        timeout?.cancel()
+        timeout = nil
+    }
+
+    private func sendNext() {
+        guard let socket, !writing, isConfigured else { return }
+        if let (message, size) = pending[head] {
+            pending[head] = nil
+            head = (head + 1) % pending.count
+            pendingCount -= 1
+            pendingBytes -= size
+            write(message, on: socket)
+        } else if let endMessage, !endSent {
+            endSent = true
+            write(.string(endMessage), on: socket)
         }
     }
 
-    private func received(_ result: Result<URLSessionWebSocketTask.Message, Error>, from task: URLSessionWebSocketTask) {
-        guard task === self.task || closing else { return }
-        switch result {
-        case .success(let message):
-            let text: String?
-            switch message {
-            case .string(let string): text = string
-            case .data(let data): text = String(data: data, encoding: .utf8)
-            @unknown default: text = nil
-            }
-            if let text, let event = LiveEvent.parse(text) { deliver(event) }
-            receive(task)
-        case .failure(let error):
-            let wasClosing = closing
-            if task === self.task { self.task = nil }
-            isOpen = false
-            if !wasClosing {
-                // Refused at the start: a wrong key, or one without live translation.
-                switch (task.response as? HTTPURLResponse)?.statusCode ?? 0 {
-                case 401: deliver(.failed(code: "invalid_api_key", message: ""))
-                case 403, 404: deliver(.failed(code: "model_not_available", message: ""))
-                default: deliver(.failed(code: "network", message: error.localizedDescription))
+    private func write(_ message: Message, on socket: ConversationSocket) {
+        writing = true
+        lastWrite = ProcessInfo.processInfo.systemUptime
+        socket.sendMessage(message) { [weak self, weak socket] error in
+            DispatchQueue.main.async { [weak self, weak socket] in
+                guard let self, let socket, socket === self.socket else { return }
+                self.writing = false
+                if let error { self.failed(error) }
+                else {
+                    if self.isConfigured, self.endMessage == nil { self.stopTimeout() }
+                    self.sendNext()
                 }
             }
-            deliver(.closed)
         }
     }
 
-    private func deliver(_ event: LiveEvent) {
-        DispatchQueue.main.async { [weak self] in self?.onEvent?(event) }
+    private func receive(from socket: ConversationSocket) {
+        socket.receiveMessage { [weak self, weak socket] result in
+            DispatchQueue.main.async { [weak self, weak socket] in
+                guard let self, let socket, socket === self.socket else { return }
+                switch result {
+                case .failure(let error): self.failed(error)
+                case .success(let message):
+                    switch message {
+                    case .string(let text): self.onText?(text)
+                    case .data(let data):
+                        if let text = String(data: data, encoding: .utf8) { self.onText?(text) }
+                    @unknown default: break
+                    }
+                }
+                if socket === self.socket { self.receive(from: socket) }
+            }
+        }
     }
 }
 

@@ -66,6 +66,14 @@ jobs:
           brew install xcodegen
           xcodegen generate
 
+      - name: Realtime transport and offline performance
+        run: |
+          SOURCES="Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/LanguageDetector.swift Shared/Translator.swift App/Conversation/PCM.swift App/Conversation/SpeechSegmenter.swift App/Conversation/TranscriptFilter.swift App/Conversation/LiveTranslation.swift App/Conversation/SonioxTranslation.swift App/Conversation/SpeechServices.swift App/Conversation/GoogleVoice.swift App/Conversation/ConversationCost.swift App/Conversation/Trade.swift"
+          swiftc -O $SOURCES Tests/MacStreaming/main.swift -o mac-streaming-tests
+          ./mac-streaming-tests
+          swiftc -O $SOURCES Tests/DesktopPerformance/main.swift -o desktop-performance
+          ./desktop-performance
+
       # The build number is the run number, shown in the menu as "MSTrans 1.0.0 (12)".
       - name: Build MSTrans.app (Apple silicon and Intel)
         working-directory: macos
@@ -150,7 +158,6 @@ jobs:
       # to look at without a Mac.
       - name: Screens
         working-directory: macos
-        continue-on-error: true
         run: |
           APP=build/dd/Build/Products/Release/MSTrans.app
           mkdir -p build/screens
@@ -164,7 +171,10 @@ jobs:
           set -e
           kill $GUARD 2>/dev/null || true
           ls -l build/screens
-          [ $CODE -eq 0 ] || echo "::warning::Screens ended with $CODE"
+          [ $CODE -eq 0 ] || { echo "::error::Screens ended with $CODE"; exit 1; }
+          for IMAGE in access access-email access-invite-error access-revoked conversation-1-first-time; do
+            test -s "build/screens/$IMAGE.png" || { echo "::error::Missing screen: $IMAGE"; exit 1; }
+          done
 
       - uses: actions/upload-artifact@v4
         if: always()

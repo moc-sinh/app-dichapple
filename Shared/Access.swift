@@ -57,6 +57,8 @@ final class Access: @unchecked Sendable {
     private let defaults: UserDefaults
     private let clock: () -> Date
     private let transport: Transport
+    private let answerLock = NSLock()
+    private var lastInviteApproval = UUID()
 
     init(defaults: UserDefaults = SharedStore.defaults, url: String = Access.builtInURL,
          clock: @escaping () -> Date = { Date() }, transport: @escaping Transport = Access.send) {
@@ -129,6 +131,33 @@ final class Access: @unchecked Sendable {
                            "code": String(code.filter { $0.isASCII && $0.isNumber })])
     }
 
+    private static let inviteAlphabet = "2-9A-HJ-NP-Z"
+    private static let inviteInText = try! NSRegularExpression(
+        pattern: "(?<![A-Z0-9])MS[\\s\\p{Pd}]*([\(inviteAlphabet)]{4})[\\s\\p{Pd}]*([\(inviteAlphabet)]{4})(?![A-Z0-9])")
+    private static let inviteLetters = Set("23456789ABCDEFGHJKLMNPQRSTUVWXYZ")
+
+    /// Pulls out a code from a pasted invitation, or cleans a code typed on its own.
+    static func inviteCode(_ text: String) -> String? {
+        let upper = text.uppercased()
+        let range = NSRange(upper.startIndex..<upper.endIndex, in: upper)
+        if let match = inviteInText.firstMatch(in: upper, range: range),
+           let first = Range(match.range(at: 1), in: upper), let second = Range(match.range(at: 2), in: upper) {
+            return "MS-\(upper[first])-\(upper[second])"
+        }
+        var letters = upper.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        if letters.count == 10 && letters.hasPrefix("MS") { letters.removeFirst(2) }
+        guard letters.count == 8, letters.allSatisfy({ inviteLetters.contains($0) }) else { return nil }
+        return "MS-\(letters.prefix(4))-\(letters.suffix(4))"
+    }
+
+    /// An owner's invitation approves the existing device immediately, using the ordinary lease and keys.
+    func redeem(code: String, platform: String, app: String) async -> Answer {
+        guard let code = Self.inviteCode(code) else { return .failed(Self.message("bad_code")) }
+        let (device, secret) = identity()
+        return await call(["action": "redeem", "device": device, "secret": secret, "code": code,
+                           "platform": platform, "app": app])
+    }
+
     /// Asks whether this phone may still be used. Without an answer, what was known stays.
     func refresh(app: String = Access.appVersion) async -> Answer {
         guard configured, asked else { return .ok(state) }
@@ -185,7 +214,7 @@ final class Access: @unchecked Sendable {
         }
     }
 
-    static func message(_ error: String, left: Int? = nil) -> String {
+    static func message(_ error: String, left: Int? = nil, devices: Int? = nil) -> String {
         switch error {
         case "bad_email": return "Email chưa đúng. Kiểm tra lại."
         case "bad_name": return "Nhập tên của bạn."
@@ -194,6 +223,11 @@ final class Access: @unchecked Sendable {
         case "wrong_code": return left.map { $0 > 0 ? "Mã chưa đúng. Còn \($0) lần nhập." : "Mã chưa đúng." } ?? "Mã chưa đúng."
         case "too_many_tries": return "Nhập sai mã quá nhiều lần. Bấm Gửi lại mã."
         case "code_expired": return "Mã đã hết hạn. Bấm Gửi lại mã."
+        case "bad_code": return "Mã mời có dạng MS-7K3P-Q9XD. Kiểm tra lại."
+        case "unknown_code": return "Mã mời không đúng, hoặc chủ app đã huỷ. Kiểm tra lại từng chữ."
+        case "invite_expired": return "Mã mời đã quá hạn. Nhờ chủ app tạo mã mới."
+        case "invite_used_up": return "Mã này đã dùng đủ \(devices.map { "\($0) máy" } ?? "số máy"). Nhờ chủ app tạo mã mới."
+        case "too_many_codes": return "Nhập sai mã quá nhiều lần. Thử lại sau một giờ."
         case "not_yours": return "Điện thoại này cần xin quyền lại từ đầu."
         case "bad_request": return "App gửi yêu cầu chưa đúng. Cập nhật MSTrans rồi thử lại."
         default: return "Máy chủ cấp quyền đang lỗi. Thử lại sau."
@@ -238,6 +272,8 @@ final class Access: @unchecked Sendable {
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         // Apps Script answers a POST by sending the app to the answer's address (a redirect, followed).
         let data: Data, status: Int
+        let isInvite = body["action"] == "redeem"
+        let approvalAtSend = answerLock.withLock { lastInviteApproval }
         do {
             (data, status) = try await transport(request)
         } catch {
@@ -249,19 +285,27 @@ final class Access: @unchecked Sendable {
                 ? "Máy chủ cấp quyền chưa mở cho mọi người dùng. Báo chủ app kiểm tra."
                 : "Máy chủ cấp quyền đang lỗi (\(status)). Thử lại sau.")
         }
-        guard Self.bool(json["ok"]) == true else {
-            let error = json["error"] as? String ?? ""
-            if error == "not_yours" {
-                // Another phone's id (a copy of this one's data): this one asks anew under its own.
-                defaults.removeObject(forKey: Key.device)
-                defaults.removeObject(forKey: Key.secret)
-                reset()
+        return answerLock.withLock {
+            // A status check that overlapped an invitation must not overwrite the new approval.
+            if body["action"] == "status" && approvalAtSend != lastInviteApproval { return .ok(state) }
+            guard Self.bool(json["ok"]) == true else {
+                let error = json["error"] as? String ?? ""
+                if error == "not_yours" {
+                    // Another phone's id (a copy of this one's data): this one asks anew under its own.
+                    defaults.removeObject(forKey: Key.device)
+                    defaults.removeObject(forKey: Key.secret)
+                    reset()
+                }
+                if isInvite && error == "bad_request" {
+                    return .failed("Máy chủ của chủ app chưa nhận mã mời. Nhờ chủ app cập nhật, hoặc bấm Xin quyền bằng email.")
+                }
+                return .failed(Self.message(error, left: Self.int(json["left"]), devices: Self.int(json["devices"])))
             }
-            return .failed(Self.message(error, left: Self.int(json["left"])))
+            let state = State(rawValue: json["status"] as? String ?? "") ?? .none
+            if isInvite && state == .approved { lastInviteApproval = UUID() }
+            set(state, json)
+            return .ok(state)
         }
-        let state = State(rawValue: json["status"] as? String ?? "") ?? .none
-        set(state, json)
-        return .ok(state)
     }
 
     private func set(_ state: State, _ json: [String: Any]?) {

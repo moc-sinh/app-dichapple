@@ -243,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if windows["access"] != nil {
             accessModel?.redraw()
         }
-        show("access", title: "Xin quyền dùng MSTrans", size: NSSize(width: 460, height: 420)) { () -> AccessView in
+        show("access", title: "Mở khoá MSTrans", size: NSSize(width: 460, height: 420)) { () -> AccessView in
             let model = AccessModel()
             model.granted = { [weak self] in self?.accessGranted() }
             accessModel = model

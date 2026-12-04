@@ -72,6 +72,7 @@ enum SelfCheck {
 
         // Hội thoại.
         for (ok, name) in checkConversation() { check(ok, name) }
+        for (ok, name) in MacMeetingChecks.run() { check(ok, name) }
 
         // The owner's approval against a stand-in server.
         for (ok, name) in await checkAccess() { check(ok, name) }
@@ -179,6 +180,8 @@ enum SelfCheck {
             #"{"ok":true,"status":"pending"}"#,
             #"{"ok":true,"status":"approved","leaseDays":3,"keys":{"openai":" sk-self-check "}}"#,
             #"{"ok":true,"status":"revoked"}"#,
+            #"{"ok":false,"error":"bad_request"}"#,
+            #"{"ok":true,"status":"approved","name":"Lan","leaseDays":3,"keys":{"openai":"fake-invite-key"}}"#,
         ])
         let access = Access(defaults: defaults, url: "https://script.google.com/macros/s/SELF-CHECK/exec", clock: { Date() }) { request in
             let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
@@ -187,6 +190,10 @@ enum SelfCheck {
             return (Data(server.replies.removeFirst().utf8), 200)
         }
         check(access.configured && !access.active, "access: nothing until asked")
+        let model = AccessModel(access: access)
+        check(model.screen == .invite && model.invitation.isEmpty, "access: starts on invite form")
+        model.showEmail()
+        check(model.screen == .ask, "access: email fallback remains available")
         _ = await access.request(name: "Lan", email: "Lan@Example.com", platform: MacInfo.platform, app: MacInfo.appName)
         let asked = server.bodies.first ?? [:]
         check(access.state == .verify && access.email == "lan@example.com" && (asked["platform"] as? String)?.hasPrefix("macOS ") == true
@@ -198,6 +205,22 @@ enum SelfCheck {
         _ = await access.refresh(app: MacInfo.appName)
         check(!access.active && access.state == .revoked && defaults.string(forKey: SharedStore.Key.ownerApiKey) == nil,
               "access: revoked stops at once and wipes the key")
+        model.goBack()
+        check(model.screen == .blocked, "access: revoked screen can reopen the invite form")
+        model.showInvitation()
+        model.updateInvitation("Mã của bạn là ms‑7k3p–q9xd.")
+        check(model.screen == .invite && model.invitation == "MS-7K3P-Q9XD", "access: pasted invitation normalizes in the field")
+        let old = await access.redeem(code: model.invitation, platform: MacInfo.platform, app: MacInfo.appName)
+        check(old == .failed("Máy chủ của chủ app chưa nhận mã mời. Nhờ chủ app cập nhật, hoặc bấm Xin quyền bằng email.") && access.state == .revoked,
+              "access: older server leaves state intact and offers email fallback")
+        var grants = 0
+        model.granted = { grants += 1 }
+        model.unlock()
+        for _ in 0..<100 where grants == 0 { try? await Task.sleep(nanoseconds: 10_000_000) }
+        let redeemed = server.bodies.last ?? [:]
+        check(grants == 1 && access.active && access.name == "Lan" && defaults.string(forKey: SharedStore.Key.ownerApiKey) == "fake-invite-key"
+              && redeemed["action"] as? String == "redeem" && redeemed["code"] as? String == "MS-7K3P-Q9XD"
+              && redeemed["device"] as? String == asked["device"] as? String, "access: new invite unlocks the same Mac with the owner's key")
         return results
     }
 }
@@ -251,7 +274,7 @@ enum Screens {
         shoot(SettingsView(navigation: SettingsNavigation(page: .translating)), "settings-translating-dark", in: folder,
               width: 840, height: 640, dark: true)
         shoot(TranslatorView(), "translator", in: folder, width: 580, height: 560)
-        shoot(AccessView(model: AccessModel()), "access", in: folder, width: 460, height: 420)
+        captureAccess(in: folder)
         if #available(macOS 14.0, *) {
             let host = ConversationHost()
             shoot(ConversationWindowView(host: host, demo: []), "conversation-1-first-time", in: folder, width: 820, height: 720)
@@ -260,6 +283,23 @@ enum Screens {
                   width: 820, height: 720, dark: true)
         }
         exit(0)
+    }
+
+    private static func captureAccess(in folder: String) {
+        let suite = "mstrans-screen-access-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return }
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let access = Access(defaults: defaults, url: "https://script.google.com/macros/s/SCREEN-ONLY/exec") { _ in (Data(), 500) }
+        let model = AccessModel(access: access)
+        shoot(AccessView(model: model), "access", in: folder, width: 460, height: 420)
+        model.invitation = "MS-7K3P-Q9XD"
+        model.message = Access.message("invite_used_up", devices: 1)
+        shoot(AccessView(model: model), "access-invite-error", in: folder, width: 460, height: 420)
+        model.showEmail()
+        shoot(AccessView(model: model), "access-email", in: folder, width: 460, height: 420)
+        defaults.set(Access.State.revoked.rawValue, forKey: Access.Key.state)
+        model.goBack()
+        shoot(AccessView(model: model), "access-revoked", in: folder, width: 460, height: 420)
     }
 
     /// A short meeting with a Chinese supplier, for the pictures and the self-check: two speakers told apart,
