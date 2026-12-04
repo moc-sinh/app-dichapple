@@ -94,6 +94,8 @@ struct Language: Equatable {
         Language(code: "ko", label: "한국어", name: "tiếng Hàn", englishName: "Korean"),
         Language(code: "ja", label: "日本語", name: "tiếng Nhật", englishName: "Japanese"),
         Language(code: "th", label: "ไทย", name: "tiếng Thái", englishName: "Thai"),
+        Language(code: "lo", label: "ລາວ", name: "tiếng Lào", englishName: "Lao"),
+        Language(code: "km", label: "ខ្មែរ", name: "tiếng Khmer (Campuchia)", englishName: "Khmer (Cambodian)"),
         Language(code: "id", label: "Indonesia", name: "tiếng Indonesia", englishName: "Indonesian"),
         Language(code: "ms", label: "Melayu", name: "tiếng Mã Lai", englishName: "Malay"),
         Language(code: "ru", label: "Русский", name: "tiếng Nga", englishName: "Russian"),

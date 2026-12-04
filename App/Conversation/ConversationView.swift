@@ -46,6 +46,8 @@ struct ConversationView: View {
                 // Ended by stopping: the next tap starts a new turn.
                 if !talking, !model.starting { latched = false }
             }
+            // The owner took the iPhone back (see `RootView`): the microphone stops before the tab goes.
+            .onReceive(NotificationCenter.default.publisher(for: .accessLost)) { _ in model.stop() }
         }
     }
 
@@ -186,6 +188,9 @@ struct ConversationView: View {
                     .foregroundStyle(.secondary)
                 if SharedStore.sonioxKey == nil {
                     NoteBox(text: "Chưa có key Soniox. Dán key trong Cài đặt › Soniox.")
+                }
+                if !model.sonioxHearsPartner {
+                    NoteBox(text: "Soniox chưa nghe được \(model.partnerLanguage.name). Đổi Cách dịch sang Chính xác (menu ⋯).")
                 }
             } else if model.engine == .live {
                 Text("Cách dịch: Dịch liền, chữ và giọng chạy ngay khi người khác đang nói; hết câu GPT dịch lại chữ cho chuẩn. Đổi trong menu ⋯.")

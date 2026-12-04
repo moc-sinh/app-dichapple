@@ -1,0 +1,301 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// The owner's approval (server/MSTransAccess.gs, in the owner's Google Sheet). With its address
+/// built in (`MSTransAccessURL` in Info.plist, from the MSTRANS_ACCESS_URL secret in CI), MSTrans
+/// works on an iPhone only once the owner has approved it, and stops when he takes it back. Without
+/// one, nothing is asked: the app works as before.
+///
+/// The phone asks with a name and an email; a 6-digit code sent to that email proves it is the
+/// asker's own; then the owner approves or refuses from his email or the Sheet. The answer is asked
+/// for again whenever the app comes to the front (and now and then from the keyboard): approved,
+/// MSTrans works on for the days the owner set without asking (no network, the server out of reach);
+/// revoked, refused or removed from the Sheet, it stops at once and the keys the owner handed out
+/// are wiped.
+///
+/// The phone is known by a random id and a secret made here, never shown: the server keeps only the
+/// secret's hash, so its address alone is not enough to pass for an approved phone. Kept in the App
+/// Group, so the keyboard reads what the app was answered (where an installer left the App Group
+/// out, the app hands both to the keyboard: `handover`). Android: core/Access.kt, the same.
+final class Access: @unchecked Sendable {
+    enum State: String {
+        /// Never asked, or forgotten by the server (the owner deleted the row).
+        case none
+        /// The code is on its way to the email.
+        case verify
+        /// The email is confirmed; the owner has not decided yet.
+        case pending
+        case approved, rejected, revoked
+    }
+
+    enum Key {
+        static let device = "accessDevice"
+        static let secret = "accessSecret"
+        static let state = "accessState"
+        static let name = "accessName"
+        static let email = "accessEmail"
+        /// Until when an approval holds without asking again.
+        static let until = "accessUntil"
+        /// When the server last answered.
+        static let checked = "accessChecked"
+    }
+
+    /// What the server answered: the phone's state, or why there is no answer.
+    enum Answer: Equatable {
+        case ok(State)
+        case failed(String)
+    }
+
+    /// Sends a request; the answer's body and HTTP status, redirects followed.
+    typealias Transport = (URLRequest) async throws -> (Data, Int)
+
+    static let shared = Access()
+
+    let url: String
+    private let defaults: UserDefaults
+    private let clock: () -> Date
+    private let transport: Transport
+
+    init(defaults: UserDefaults = SharedStore.defaults, url: String = Access.builtInURL,
+         clock: @escaping () -> Date = { Date() }, transport: @escaping Transport = Access.send) {
+        self.defaults = defaults
+        self.url = url
+        self.clock = clock
+        self.transport = transport
+    }
+
+    /// The address given at build time, if it is one of Apps Script's.
+    static var builtInURL: String {
+        let url = (Bundle.main.object(forInfoDictionaryKey: "MSTransAccessURL") as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return url.hasPrefix("https://script.google.com/") ? url : ""
+    }
+
+    /// The version sent with each request, so the owner sees which one a phone runs.
+    static var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        return "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
+    }
+
+    var configured: Bool { !url.isEmpty }
+    var state: State { State(rawValue: defaults.string(forKey: Key.state) ?? "") ?? .none }
+    var name: String { defaults.string(forKey: Key.name) ?? "" }
+    var email: String { defaults.string(forKey: Key.email) ?? "" }
+    /// This phone has asked before (it has an id), so the server can be asked what became of it.
+    var asked: Bool { defaults.string(forKey: Key.device) != nil }
+    private var until: Date { defaults.object(forKey: Key.until) as? Date ?? .distantPast }
+    private var checked: Date { defaults.object(forKey: Key.checked) as? Date ?? .distantPast }
+
+    /// MSTrans may be used: no access address built in, or approved and confirmed within its days. A
+    /// clock set back before the last answer does not stretch them (a few minutes are let through: a
+    /// clock corrected by the network).
+    var active: Bool {
+        guard configured else { return true }
+        let now = clock()
+        return state == .approved && now >= checked.addingTimeInterval(-Self.clockSlack) && now < until
+    }
+
+    /// Approved, but not confirmed for too long (no network): one answer from the server is enough.
+    var expired: Bool { configured && state == .approved && !active }
+
+    /// The last answer is older than `maxAge` seconds (or there is none): time to ask again.
+    func due(_ maxAge: TimeInterval) -> Bool {
+        guard configured else { return false }
+        let age = clock().timeIntervalSince(checked)
+        return !(age >= 0 && age < maxAge)
+    }
+
+    /// Asks for access: a code goes to `email`. Asked again, a new code goes.
+    func request(name: String, email: String, platform: String, app: String) async -> Answer {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let email = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (device, secret) = identity()
+        let answer = await call(["action": "request", "device": device, "secret": secret, "name": name,
+                                 "email": email, "platform": platform, "app": app])
+        if case .ok = answer {
+            defaults.set(name, forKey: Key.name)
+            defaults.set(email.lowercased(), forKey: Key.email)
+        }
+        return answer
+    }
+
+    /// The code from the email.
+    func verify(code: String) async -> Answer {
+        guard asked else { return .ok(.none) }
+        let (device, secret) = identity()
+        return await call(["action": "verify", "device": device, "secret": secret,
+                           "code": String(code.filter { $0.isASCII && $0.isNumber })])
+    }
+
+    /// Asks whether this phone may still be used. Without an answer, what was known stays.
+    func refresh(app: String = Access.appVersion) async -> Answer {
+        guard configured, asked else { return .ok(state) }
+        let (device, secret) = identity()
+        return await call(["action": "status", "device": device, "secret": secret, "app": app])
+    }
+
+    /// Back to the start: a new request (another email), the approval and the owner's keys gone.
+    func reset() {
+        set(.none, nil)
+        defaults.removeObject(forKey: Key.until)
+    }
+
+    // MARK: The keyboard without the App Group
+
+    private static let handoverPrefix = "MSTRANS-ACCESS:"
+
+    /// This phone's id and secret as one line, for the keyboard where it does not share the app's
+    /// data (some installers leave the App Group out): copied in the app, pasted in the keyboard,
+    /// which then asks the server itself.
+    var handover: String? {
+        guard let device = defaults.string(forKey: Key.device), let secret = defaults.string(forKey: Key.secret) else { return nil }
+        return Self.handoverPrefix + device + ":" + secret
+    }
+
+    static func isHandover(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(handoverPrefix)
+    }
+
+    /// Takes the line `handover` made (in the keyboard). False when `text` is not one.
+    func receive(_ text: String) -> Bool {
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard line.hasPrefix(Self.handoverPrefix) else { return false }
+        let parts = line.dropFirst(Self.handoverPrefix.count).split(separator: ":", omittingEmptySubsequences: false)
+        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+        guard parts.count == 2, (16...64).contains(parts[0].count), (32...128).contains(parts[1].count),
+              parts.allSatisfy({ $0.allSatisfy { allowed.contains($0) } }) else { return false }
+        if defaults.string(forKey: Key.device) != String(parts[0]) { reset() }
+        defaults.set(String(parts[0]), forKey: Key.device)
+        defaults.set(String(parts[1]), forKey: Key.secret)
+        return true
+    }
+
+    // MARK: Words
+
+    /// What the keyboard and the shortcut say while MSTrans may not be used.
+    var lockedMessage: String {
+        switch state {
+        case .approved: return "Lâu rồi MSTrans chưa kiểm tra được quyền dùng. Bật mạng rồi mở app MSTrans một lần."
+        case .revoked: return "Chủ app đã thu hồi quyền dùng MSTrans trên iPhone này."
+        case .rejected: return "Chủ app chưa đồng ý cho dùng MSTrans trên iPhone này."
+        case .pending: return "Đang chờ chủ app duyệt. Mở app MSTrans để xem."
+        default: return "Mở app MSTrans để xin quyền dùng, rồi quay lại đây."
+        }
+    }
+
+    static func message(_ error: String, left: Int? = nil) -> String {
+        switch error {
+        case "bad_email": return "Email chưa đúng. Kiểm tra lại."
+        case "bad_name": return "Nhập tên của bạn."
+        case "too_many": return "Đã xin quá nhiều lần. Thử lại sau một giờ."
+        case "busy": return "Hôm nay máy chủ đã gửi quá nhiều email. Thử lại ngày mai."
+        case "wrong_code": return left.map { $0 > 0 ? "Mã chưa đúng. Còn \($0) lần nhập." : "Mã chưa đúng." } ?? "Mã chưa đúng."
+        case "too_many_tries": return "Nhập sai mã quá nhiều lần. Bấm Gửi lại mã."
+        case "code_expired": return "Mã đã hết hạn. Bấm Gửi lại mã."
+        case "not_yours": return "Điện thoại này cần xin quyền lại từ đầu."
+        case "bad_request": return "App gửi yêu cầu chưa đúng. Cập nhật MSTrans rồi thử lại."
+        default: return "Máy chủ cấp quyền đang lỗi. Thử lại sau."
+        }
+    }
+
+    // MARK: The server
+
+    static let day: TimeInterval = 24 * 60 * 60
+    private static let clockSlack: TimeInterval = 10 * 60
+
+    /// No cache and no cookies: each answer is the server's own, now.
+    private static let session = URLSession(configuration: .ephemeral)
+
+    static let send: Transport = { request in
+        let (data, response) = try await session.data(for: request)
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
+    private func identity() -> (device: String, secret: String) {
+        let device = defaults.string(forKey: Key.device) ?? {
+            let made = UUID().uuidString
+            defaults.set(made, forKey: Key.device)
+            return made
+        }()
+        let secret = defaults.string(forKey: Key.secret) ?? {
+            var random = SystemRandomNumberGenerator()
+            let bytes = (0..<32).map { _ in UInt8.random(in: .min ... .max, using: &random) }
+            let made = Data(bytes).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+            defaults.set(made, forKey: Key.secret)
+            return made
+        }()
+        return (device, secret)
+    }
+
+    private func call(_ body: [String: String]) async -> Answer {
+        guard configured, let endpoint = URL(string: url) else { return .failed("Bản MSTrans này chưa có máy chủ cấp quyền.") }
+        var request = URLRequest(url: endpoint, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        // Apps Script answers a POST by sending the app to the answer's address (a redirect, followed).
+        let data: Data, status: Int
+        do {
+            (data, status) = try await transport(request)
+        } catch {
+            return .failed("Không kết nối được máy chủ cấp quyền. Kiểm tra mạng rồi thử lại.")
+        }
+        guard status == 200, let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            // A sign-in page instead of the answer: the web app is not open to anyone.
+            return .failed([200, 401, 403].contains(status)
+                ? "Máy chủ cấp quyền chưa mở cho mọi người dùng. Báo chủ app kiểm tra."
+                : "Máy chủ cấp quyền đang lỗi (\(status)). Thử lại sau.")
+        }
+        guard Self.bool(json["ok"]) == true else {
+            let error = json["error"] as? String ?? ""
+            if error == "not_yours" {
+                // Another phone's id (a copy of this one's data): this one asks anew under its own.
+                defaults.removeObject(forKey: Key.device)
+                defaults.removeObject(forKey: Key.secret)
+                reset()
+            }
+            return .failed(Self.message(error, left: Self.int(json["left"])))
+        }
+        let state = State(rawValue: json["status"] as? String ?? "") ?? .none
+        set(state, json)
+        return .ok(state)
+    }
+
+    private func set(_ state: State, _ json: [String: Any]?) {
+        defaults.set(state.rawValue, forKey: Key.state)
+        if let name = json?["name"] as? String, !name.isEmpty { defaults.set(name, forKey: Key.name) }
+        if let email = json?["email"] as? String, !email.isEmpty { defaults.set(email, forKey: Key.email) }
+        let now = clock()
+        if json != nil { defaults.set(now, forKey: Key.checked) }
+        if state == .approved, let json {
+            let days = min(max(Self.int(json["leaseDays"]) ?? 3, 1), 30)
+            defaults.set(now.addingTimeInterval(Double(days) * Self.day), forKey: Key.until)
+            let keys = json["keys"] as? [String: Any]
+            for (name, key) in [("openai", SharedStore.Key.ownerApiKey), ("soniox", SharedStore.Key.ownerSonioxKey),
+                                ("google", SharedStore.Key.ownerGoogleKey)] {
+                let value = (keys?[name] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if value.isEmpty { defaults.removeObject(forKey: key) } else { defaults.set(value, forKey: key) }
+            }
+        } else if state != .approved {
+            defaults.removeObject(forKey: Key.until)
+            for key in [SharedStore.Key.ownerApiKey, SharedStore.Key.ownerSonioxKey, SharedStore.Key.ownerGoogleKey] {
+                defaults.removeObject(forKey: key)
+            }
+        }
+    }
+
+    /// JSON's numbers and booleans, as Foundation reads them on each platform.
+    private static func int(_ value: Any?) -> Int? {
+        if let number = value as? Int { return number }
+        if let number = value as? Double { return Int(number) }
+        return (value as? NSNumber)?.intValue
+    }
+
+    private static func bool(_ value: Any?) -> Bool? {
+        if let flag = value as? Bool { return flag }
+        return (value as? NSNumber)?.boolValue
+    }
+}

@@ -85,6 +85,8 @@ data class Language(
             Language("ko", "한국어", "tiếng Hàn", "Korean"),
             Language("ja", "日本語", "tiếng Nhật", "Japanese"),
             Language("th", "ไทย", "tiếng Thái", "Thai"),
+            Language("lo", "ລາວ", "tiếng Lào", "Lao"),
+            Language("km", "ខ្មែរ", "tiếng Khmer (Campuchia)", "Khmer (Cambodian)"),
             Language("id", "Indonesia", "tiếng Indonesia", "Indonesian"),
             Language("ms", "Melayu", "tiếng Mã Lai", "Malay"),
             Language("ru", "Русский", "tiếng Nga", "Russian"),

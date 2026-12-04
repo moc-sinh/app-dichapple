@@ -82,8 +82,14 @@ struct Meeting: Codable, Identifiable, Equatable {
 /// nothing.
 enum MeetingStore {
     private static var folder: URL? {
+        #if os(macOS)
+        // The Mac: MSTrans's own folder (its Documents would make macOS ask about the user's files).
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        let folder = support.appendingPathComponent("MSTrans/Meetings", isDirectory: true)
+        #else
         guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
         let folder = documents.appendingPathComponent("Meetings", isDirectory: true)
+        #endif
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }

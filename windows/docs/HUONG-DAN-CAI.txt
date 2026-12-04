@@ -1,0 +1,36 @@
+MSTrans cho Windows - hướng dẫn cài
+====================================
+
+Cần: Windows 10 hoặc 11 (64-bit). Không cần cài thêm gì khác.
+
+1. Giải nén tệp zip vào một thư mục cố định, ví dụ  C:\MSTrans
+   (đừng chạy thẳng trong tệp zip).
+2. Mở MSTrans.exe.
+   - Nếu Windows hiện "Windows protected your PC" / "Windows đã bảo vệ PC của bạn":
+     bấm "More info" (Thông tin thêm) -> "Run anyway" (Vẫn chạy).
+     Lý do: bản này chưa ký số nên Windows chưa biết nhà phát hành.
+3. Lần đầu mở, MSTrans hiện "Mở khoá MSTrans".
+   - Có mã mời của chủ app (dạng MS-7K3P-Q9XD): dán vào ô "Mã mời" -> "Mở khoá". Dùng được ngay.
+   - Chưa có mã: bấm "Chưa có mã? Xin quyền bằng email", nhập tên, email -> "Gửi mã xác minh".
+   - Mở email, lấy mã 6 số, nhập vào -> "Xác nhận".
+   - Chờ chủ app duyệt. Khi được duyệt, MSTrans tự mở khoá, không cần làm gì thêm.
+4. Nếu chủ app đã cấp sẵn key thì dùng được ngay. Nếu bạn dùng key OpenAI riêng:
+   Cài đặt -> Kết nối AI -> dán key -> "Lưu kết nối AI".
+
+Nâng cấp từ bản cũ: tắt MSTrans cũ (chuột phải biểu tượng cạnh đồng hồ -> Thoát),
+rồi chép MSTrans.exe mới đè lên tệp cũ. Cài đặt, phím tắt, từ điển riêng được giữ nguyên.
+
+Dùng hằng ngày
+--------------
+- Đọc tin (mặc định Ctrl+Alt+T): bôi đen tin của đối tác trong Zalo/WhatsApp rồi bấm phím
+  -> hiện bản dịch tiếng Việt.
+- Soạn tin (mặc định Ctrl+Alt+N): gõ tiếng Việt trong ô chat rồi bấm phím
+  -> hiện bản dịch, bấm "Thay vào ô chat" để thay câu tiếng Việt bằng bản dịch (chưa gửi).
+  Muốn tự thay luôn: Cài đặt -> Dịch -> bật "Dịch xong tự thay vào ô chat".
+  Dòng "Nghĩa: ..." là bản dịch ngược để bạn kiểm tra ý trước khi gửi.
+  Đã thay mà muốn lấy lại câu tiếng Việt: bấm "Hoàn tác".
+- Tiếng dịch ra mặc định là "Tự động theo đối tác": MSTrans nhìn tin đối tác gửi
+  để chọn tiếng (Trung, Thái, Lào, Khmer, Anh...). Có thể chọn cố định trong Cài đặt.
+- Cài đặt -> Dịch -> "Về bạn": điền giới tính, cách xưng hô, công việc
+  để bản dịch xưng hô đúng.
+- Cài đặt -> Kết nối AI -> "Chế độ dịch": Chuẩn nhất (mặc định) hoặc Nhanh.

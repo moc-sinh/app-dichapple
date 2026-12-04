@@ -56,10 +56,16 @@ jobs:
           set -o pipefail
           ./gradlew :core:test --console=plain 2>&1 | tee core-test.log
 
+      # Each build gets a higher version code, so it installs over the one before. 100 above the run
+      # number: a build made on a computer (1.8.0, version code 31) is on a phone, and Android only
+      # installs a higher version code over it.
+      - name: Build number
+        run: echo "MSTRANS_BUILD=$(( ${{ github.run_number }} + 100 ))" >> "$GITHUB_ENV"
+
       - name: Build APK
         env:
-          # Each build gets a higher version code, so it installs over the one before.
-          MSTRANS_BUILD: ${{ github.run_number }}
+          # The owner's access server (docs/HUONG-DAN-CAP-QUYEN.md); empty: the activation code, as before.
+          MSTRANS_ACCESS_URL: ${{ secrets.MSTRANS_ACCESS_URL }}
         run: |
           set -o pipefail
           ./gradlew :app:assembleRelease --console=plain 2>&1 | tee build.log
@@ -138,11 +144,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="test-android-$VERSION-${{ github.run_number }}"
+          TAG="test-android-$VERSION-$MSTRANS_BUILD"
           gh release create "$TAG" MSTrans.apk MSTrans.apk.sha256 \
             --draft --prerelease \
             --target "$GITHUB_SHA" \
-            --title "Thử nghiệm MSTrans Android $VERSION (bản ${{ github.run_number }})" \
+            --title "Thử nghiệm MSTrans Android $VERSION (bản $MSTRANS_BUILD)" \
             --notes "Bản thử nghiệm, không công khai, từ ${GITHUB_SHA::7} (nhánh ${GITHUB_REF_NAME})."
           echo "::notice title=Draft release::$TAG"
 
@@ -151,9 +157,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="android-$VERSION-${{ github.run_number }}"
+          TAG="android-$VERSION-$MSTRANS_BUILD"
           gh release create "$TAG" MSTrans.apk \
             --target "$GITHUB_SHA" \
-            --title "MSTrans Android $VERSION (bản ${{ github.run_number }})" \
+            --title "MSTrans Android $VERSION (bản $MSTRANS_BUILD)" \
             --notes "Bản Android build từ ${GITHUB_SHA::7} (nhánh ${GITHUB_REF_NAME}). Tải MSTrans.apk về điện thoại rồi mở để cài; lần đầu Android hỏi cho phép cài app từ trình duyệt hoặc trình quản lý tệp." \
             --latest

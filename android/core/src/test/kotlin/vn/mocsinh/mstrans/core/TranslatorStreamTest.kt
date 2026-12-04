@@ -265,6 +265,38 @@ class TranslatorStreamTest {
     }
 
     @Test
+    fun lunaWritesItsNotesFirstAndNothingOfThemIsShown() = runBlocking {
+        val notes = "User = em (I), partner = anh (you). \"2tr5\" = 2,500,000 VND; thứ 6 = Friday; chưa = not yet \\ {braces}"
+        val output = buildJsonObject {
+            put(Prompt.NOTES_KEY, notes)
+            put("translation", "Hi, we have not received the 2,500,000 VND yet.")
+            put(Prompt.MEANING_KEY, "Chào anh, bên em chưa nhận được 2.500.000 đồng.")
+        }.toString()
+        assertTrue(output.startsWith("{\"${Prompt.NOTES_KEY}\""), output)
+        val server = MockWebServer()
+        server.enqueue(stream(events(output, piece = 3)))
+        server.start()
+        try {
+            val luna = Translator("sk-test", TranslationModel.LUNA, Settings(MemoryStore()), server.url("/v1/responses").toString())
+            val heard = Heard()
+            val result = luna.translate("Bên em chưa nhận được 2tr5 anh nhé", english, checkMeaning = true) { text, whole -> heard.add(text, whole) }
+            assertEquals("Hi, we have not received the 2,500,000 VND yet.", result.text)
+            assertEquals("Chào anh, bên em chưa nhận được 2.500.000 đồng.", result.meaning)
+            val texts = heard.events.map { it.first }
+            assertTrue(texts.isNotEmpty() && texts.none { it.contains("User =") || it.contains("braces") }, "notes never shown: $texts")
+            assertTrue(texts.all { "Hi, we have not received the 2,500,000 VND yet.".startsWith(it) }, "only the translation: $texts")
+            assertEquals(listOf(true), heard.events.filter { it.second }.map { it.second })
+            // The schema asks for the notes, then the translation, then its meaning check.
+            val body = server.takeRequest().body.readUtf8()
+            val schema = parseObject(body)!!["text"].obj()!!["format"].obj()!!["schema"].obj()!!
+            assertEquals(listOf(Prompt.NOTES_KEY, "translation", Prompt.MEANING_KEY), schema["required"].arr()!!.map { it.str() })
+            assertTrue(body.indexOf("\"${Prompt.NOTES_KEY}\":") < body.indexOf("\"translation\":"), body)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun partnerMessageAsItIsWritten() {
         val output = buildJsonObject { put("translation", "Anh ơi, giá FOB là 3,2 đô một ký.") }.toString()
         withServer(stream(events(output, piece = 3))) { _, translator ->

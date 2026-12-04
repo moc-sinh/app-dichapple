@@ -112,6 +112,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     /// Each walk belongs to one showing of the keyboard: hidden meanwhile, it stops (it would go on
     /// in whatever field has the keyboard next).
     private var walkGeneration = 0
+    /// When the walk under way began: ↻ stops only one that has gone on for seconds (`resetTyping`).
+    private var walkBegan: CFTimeInterval = 0
     /// How tall the keys are (Cài đặt › Bàn phím › Cỡ bàn phím), read as the keyboard appears.
     private var keySize = KeyboardSize.medium
     /// The language "Tự động" stands for on the pill. Working it out runs language detection over
@@ -253,6 +255,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         refreshPillTarget()
         mode = .normal
         info = .idle
+        refreshAccess()
         checkPasteboard(waitForTyping: false)
         // Setting up the network session takes a moment: not on the main thread as the keys appear.
         if fullAccess, SharedStore.apiKey != nil {
@@ -342,7 +345,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         super.textDidChange(textInput)
         // Another text field took the keyboard without it going away: what it is for is read again.
         // While a field is being reset it has no identifier: a later change tells which it is.
-        if let field = currentField, field != fieldID { readFieldTraits(appearing: false) }
+        if let field = currentField {
+            if field != fieldID { readFieldTraits(appearing: false) } else { readFieldKind() }
+        }
         matchAppearance()
         fieldReported()
         configureReturn()
@@ -358,13 +363,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         fieldID = field ?? fieldID
         let type = proxy.keyboardType ?? .default
         let content: UITextContentType? = proxy.textContentType ?? nil
-        // Not the name-or-phone pad: a Vietnamese name needs its marks.
-        let plainTypes: [UIKeyboardType] = [.emailAddress, .URL, .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad]
-        let plainContent: [UITextContentType] = [.emailAddress, .URL, .username, .password, .newPassword, .oneTimeCode,
-                                                 .creditCardNumber, .telephoneNumber]
         let digitTypes: [UIKeyboardType] = [.numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad, .numbersAndPunctuation]
         let digitContent: [UITextContentType] = [.oneTimeCode, .creditCardNumber, .telephoneNumber]
-        plainTyping = plainTypes.contains(type) || content.map { plainContent.contains($0) } == true
+        plainTyping = fieldTakesTextAsTyped()
         TypingLog.hidesText = plainTyping
         let digits = digitTypes.contains(type) || content.map { digitContent.contains($0) } == true
         // As the keyboard appears, or as a field of the other kind takes it; never while typing.
@@ -384,8 +385,58 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         }
     }
 
+    /// An e-mail address, a link, a user name, a code or a number: letters go in without Telex.
+    private func fieldTakesTextAsTyped() -> Bool {
+        let proxy = textDocumentProxy
+        let type = proxy.keyboardType ?? .default
+        let content: UITextContentType? = proxy.textContentType ?? nil
+        // Not the name-or-phone pad: a Vietnamese name needs its marks.
+        let plainTypes: [UIKeyboardType] = [.emailAddress, .URL, .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad]
+        let plainContent: [UITextContentType] = [.emailAddress, .URL, .username, .password, .newPassword, .oneTimeCode,
+                                                 .creditCardNumber, .telephoneNumber]
+        return plainTypes.contains(type) || content.map { plainContent.contains($0) } == true
+    }
+
+    /// Whether letters go in as typed, read again each time the field reports. A web page's fields
+    /// can all be one field to the keyboard (the same `documentIdentifier`): after an address or
+    /// e-mail field, a message field on the same page was still typed without Telex, no Vietnamese.
+    private func readFieldKind() {
+        let plain = fieldTakesTextAsTyped()
+        guard plain != plainTyping else { return }
+        plainTyping = plain
+        TypingLog.hidesText = plain
+        TypingLog.add(plain ? "▶ ô gõ nguyên chữ" : "▶ ô gõ tiếng Việt")
+    }
+
+    /// ↻ on the bar, for when Vietnamese stops coming out (in a browser, mostly). Everything the
+    /// keyboard holds about the field is let go and read again: what the field is for, the text
+    /// before the cursor, the word Telex was building, and a walk of the field that never came back
+    /// (keys held for it would never go in).
+    private func resetTyping() {
+        // A walk just begun (Hoàn tác putting the message back) is let finish: stopped halfway, it
+        // would leave the message half replaced.
+        if walking > 0, CACurrentMediaTime() - walkBegan < 2 {
+            TypingLog.add("↻ làm mới bàn phím: chờ đọc/thay ô xong")
+            return readFieldKind()
+        }
+        TypingLog.add("↻ làm mới bàn phím")
+        walkGeneration += 1
+        walking = 0
+        heldKeys = []
+        lastTyped = nil
+        fieldID = nil
+        readFieldTraits(appearing: true)
+        readField()
+        typedSinceAppear = false
+        updateAutoCapitalization()
+        configureReturn()
+        TypingLog.save(now: true)
+    }
+
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
+        // A tap into another field of a web page may come only as a move of the cursor.
+        if currentField != nil { readFieldKind() }
         fieldReported()
     }
 
@@ -688,6 +739,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             bar.addArrangedSubview(logoButton())
             bar.addArrangedSubview(languagePill())
             bar.addArrangedSubview(spacer())
+            bar.addArrangedSubview(resetButton())
             bar.addArrangedSubview(pill("Dịch", image: "translate", style: .primary) { [weak self] in self?.translateDraft() })
         case .picking:
             bar.addArrangedSubview(languageChips())
@@ -975,6 +1027,30 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         return button
     }
 
+    /// ↻: the keyboard reads the field afresh (`resetTyping`); a tick for a moment says it did.
+    private func resetButton() -> UIButton {
+        var c = UIButton.Configuration.gray()
+        c.baseForegroundColor = .label
+        c.cornerStyle = .capsule
+        c.image = UIImage(systemName: "arrow.clockwise")
+        c.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+        // As tall as the pills beside it (15-point text, 7 above and below).
+        c.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)
+        let button = UIButton(configuration: c)
+        button.addAction(UIAction { [weak self, weak button] _ in
+            self?.resetTyping()
+            button?.configuration?.image = UIImage(systemName: "checkmark")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                button?.configuration?.image = UIImage(systemName: "arrow.clockwise")
+            }
+        }, for: .primaryActionTriggered)
+        button.accessibilityLabel = "Làm mới bàn phím"
+        button.accessibilityHint = "Dùng khi không gõ được tiếng Việt, nhất là trên trình duyệt"
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return button
+    }
+
     private func spacer() -> UIView {
         let v = UIView()
         v.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -1124,11 +1200,76 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             mode = .failed(TranslateError.noFullAccess.errorDescription ?? "")
             return nil
         }
+        guard Access.shared.active else {
+            offerAccess()
+            return nil
+        }
         guard let key = SharedStore.apiKey else {
             offerKeyPaste()
             return nil
         }
         return key
+    }
+
+    // MARK: The owner's approval
+
+    private static let accessTitle = "Chưa có quyền dùng"
+
+    /// Asks the owner's server now and then (see `Access`): an iPhone taken back stops translating
+    /// even if the app is not opened. The network needs Full Access.
+    private func refreshAccess() {
+        let access = Access.shared
+        guard fullAccess, access.configured, access.asked, access.due(30 * 60) else { return }
+        Task { _ = await access.refresh() }
+    }
+
+    /// MSTrans may not be used on this iPhone (yet): what to do. Where the keyboard does not share the
+    /// app's data (an installer left the App Group out), it takes the app's approval pasted instead.
+    private func offerAccess(_ problem: String? = nil) {
+        let access = Access.shared
+        var parts = [(problem ?? "MSTrans chưa được chủ app cấp quyền trên iPhone này.", true), (access.lockedMessage, false)]
+        guard !access.asked else {
+            return showPanel(Self.accessTitle, parts, button: "Kiểm tra lại") { [weak self] in self?.recheckAccess() }
+        }
+        parts.append(("Đã được duyệt trong app mà vẫn thấy dòng này: app và bàn phím chưa dùng chung dữ liệu (do cách cài). "
+                      + "Trong app MSTrans vào Cài đặt › Quyền dùng › Chép mã cho bàn phím, rồi bấm nút bên dưới.", true))
+        showPanel(Self.accessTitle, parts, button: "Dán mã quyền") { [weak self] in self?.pasteAccess() }
+    }
+
+    private func recheckAccess() {
+        panelButton.configuration?.title = "Đang kiểm tra…"
+        Task { [weak self] in
+            let answer = await Access.shared.refresh()
+            guard let self, self.mode == .panel(Self.accessTitle) else { return }
+            if Access.shared.active {
+                self.showPanel(Self.accessTitle, [("Chủ app đã cấp quyền dùng MSTrans trên iPhone này.", true),
+                                                  ("Bấm Dịch để dịch câu bạn đang viết.", false)],
+                               button: "Xong") { [weak self] in self?.closePanel() }
+            } else if case .failed(let problem) = answer {
+                self.offerAccess(problem)
+            } else {
+                self.offerAccess()
+            }
+        }
+    }
+
+    /// The line the app copied (`Access.handover`), read off the main thread like the API key.
+    private func pasteAccess() {
+        panelButton.configuration?.title = "Đang đọc…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let copied = UIPasteboard.general.string ?? ""
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard Access.shared.receive(copied) else {
+                    self.panelButton.configuration?.title = copied.isEmpty ? "Chưa đọc được, thử lại" : "Không phải mã quyền, thử lại"
+                    return
+                }
+                // It is this iPhone's own secret: not left on the clipboard.
+                UIPasteboard.general.items = []
+                SharedStore.handledPasteboard = UIPasteboard.general.changeCount
+                self.recheckAccess()
+            }
+        }
     }
 
     /// The keyboard reads the key the app saved only when both share an App Group, which some
@@ -1514,6 +1655,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     }
 
     private func beginWalk() {
+        if walking == 0 { walkBegan = CACurrentMediaTime() }
         walking += 1
         composer.forget()
         // Holding a key now must not take back text where the walk has gone.
@@ -1538,7 +1680,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     private func checkPasteboard(waitForTyping: Bool) {
         // Typing comes first: nothing is asked while keys are being pressed.
         if waitForTyping && CACurrentMediaTime() - lastKeyAt < 1.5 { return }
-        guard fullAccess, !checkingPasteboard, SharedStore.apiKey != nil else { return }
+        guard fullAccess, !checkingPasteboard, SharedStore.apiKey != nil, Access.shared.active else { return }
         checkingPasteboard = true
         let handled = SharedStore.handledPasteboard
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -1609,6 +1751,12 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             info = .message("Chưa đọc được tin đã sao chép. Khi iOS hỏi, chọn “Cho phép dán”.")
             return
         }
+        // The app's approval for the keyboard (Cài đặt › Quyền dùng): never sent to be translated.
+        if Access.isHandover(copied) {
+            SharedStore.handledPasteboard = changeCount
+            info = .idle
+            return
+        }
         if automatically, Self.looksLikeSecret(copied) {
             info = .copied
             return
@@ -1638,7 +1786,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     /// The copy counts as handled once translated: one that failed (no network) is offered again.
     /// The translation comes up on the info line as it is written.
     private func translateIncoming(_ text: String, context: [ChatLine], changeCount: Int) {
-        guard let apiKey = SharedStore.apiKey else { return }
+        guard let apiKey = SharedStore.apiKey, Access.shared.active else { return }
         info = .incomingBusy
         incomingTask?.cancel()
         incomingStream = (text, "")

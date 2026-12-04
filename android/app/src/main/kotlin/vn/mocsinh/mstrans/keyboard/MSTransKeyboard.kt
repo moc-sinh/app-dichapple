@@ -245,6 +245,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         val sameField = key == fieldKey
         fieldKey = key
         targetCode = settings.targetCode
+        checkAccess()
         // The connection to OpenAI opened now (DNS, TLS), not when Dịch is tapped.
         canTranslate = settings.apiKey != null
         if (canTranslate) Translator.warmUp()
@@ -623,6 +624,31 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         composer.start(before, after, now())
     }
 
+    /**
+     * ↻ on the bar, for when Vietnamese stops coming out (in a browser, mostly). Everything the
+     * keyboard holds about the field is let go and read again, as when the field is tapped: what
+     * the field is for, the text and the cursor, the word Telex was building, edits still awaited.
+     */
+    private fun resetTyping() {
+        val ic = currentInputConnection
+        ic?.finishComposingText()
+        currentInputEditorInfo?.let { readFieldTraits(it) }
+        main.removeCallbacks(check)
+        checkPending = false
+        checkedSinceKey = true
+        expected.clear()
+        lastTyped = null
+        ic?.getExtractedText(ExtractedTextRequest(), 0)?.takeIf { it.selectionStart >= 0 }?.let {
+            selStart = it.startOffset + it.selectionStart
+            selEnd = it.startOffset + it.selectionEnd
+        }
+        keys.reset()
+        readField()
+        typedSinceAppear = false
+        updateAutoCapitalization()
+        configureReturn()
+    }
+
     private fun fieldText(): Pair<String, String> {
         val ic = currentInputConnection ?: return "" to ""
         val before = ic.getTextBeforeCursor(KEEP, 0)?.toString() ?: ""
@@ -760,6 +786,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL,
                     ))
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                bar.addView(resetButton())
                 bar.addView(pill("Dịch", R.drawable.ic_tab_translate, PillStyle.PRIMARY) { translateDraft() })
             }
             Mode.Picking -> {
@@ -875,6 +902,22 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         contentDescription = "MSTrans: xem tin đối tác, câu vừa dịch và ngữ cảnh"
         layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
         setOnClickListener { openOverview() }
+    }
+
+    /** ↻: the keyboard reads the field afresh ([resetTyping]); a tick for a moment says it did. */
+    private fun resetButton(): View = ImageView(this).apply {
+        fun show(iconId: Int, tint: Int) = setImageDrawable(getDrawable(iconId)!!.mutate().apply { setTint(tint) })
+        show(R.drawable.ic_retry, c.text)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        setPadding(dp(9), dp(9), dp(9), dp(9))
+        background = pressable(rounded(c.fill, dpf(100)), dpf(100))
+        contentDescription = "Làm mới bàn phím: dùng khi không gõ được tiếng Việt, nhất là trên trình duyệt"
+        layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+        setOnClickListener {
+            resetTyping()
+            show(R.drawable.ic_check, c.green)
+            postDelayed({ show(R.drawable.ic_retry, c.text) }, 1200)
+        }
     }
 
     // Info line
@@ -1032,15 +1075,26 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         panelText.text = text
     }
 
+    /**
+     * Whether the owner still allows this phone (see `AppLock`), asked at most every half hour as the
+     * keyboard comes up: taken back, translating stops even if the app is never opened.
+     */
+    private fun checkAccess() {
+        val access = AppLock.access(this)
+        if (!access.configured || !access.due(30 * 60_000L)) return
+        scope.launch { access.refresh(AppLock.appVersion(this@MSTransKeyboard)) }
+    }
+
     // Translating the user's message
 
     private fun readyKey(): String? {
         if (!AppLock.active(this)) {
             showPanel(
-                "Chưa kích hoạt",
+                if (AppLock.access(this).configured) "Chưa có quyền dùng" else "Chưa kích hoạt",
                 listOf(
-                    "MSTrans chưa được kích hoạt trên điện thoại này." to true,
-                    "Mở app MSTrans và nhập mã kích hoạt do Mộc Sinh cung cấp, rồi quay lại đây." to false,
+                    (if (AppLock.access(this).configured) "MSTrans chưa được chủ app cấp quyền trên điện thoại này."
+                    else "MSTrans chưa được kích hoạt trên điện thoại này.") to true,
+                    AppLock.lockedMessage(this) to false,
                 ),
                 "Mở MSTrans",
             ) {

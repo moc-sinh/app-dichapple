@@ -17,6 +17,10 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import vn.mocsinh.mstrans.ui.AccessScreen
 import vn.mocsinh.mstrans.ui.ConversationScreen
 import vn.mocsinh.mstrans.ui.ActivationScreen
 import vn.mocsinh.mstrans.ui.GlossaryScreen
@@ -63,6 +67,9 @@ class MainActivity : Activity() {
     private var tab = Tab.TRANSLATE
     private var micRequest: CompletableDeferred<Boolean>? = null
     private var resumed = false
+    /** While the owner has not approved this phone (see `AppLock`): the screen to ask with. */
+    private var accessScreen: AccessScreen? = null
+    private val scope = MainScope()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,7 +77,7 @@ class MainActivity : Activity() {
         if (AppLock.active(this)) build() else locked()
     }
 
-    /** Until MSTrans is activated: only the activation code. */
+    /** Until MSTrans may be used: asking the owner for access, or the activation code. */
     private fun locked() {
         val c = colors
         window.statusBarColor = c.page
@@ -78,8 +85,39 @@ class MainActivity : Activity() {
             setBackgroundColor(c.page)
             tag = c.dark
         }
-        root.addView(ActivationScreen(this) { build() }.view, fill())
+        accessScreen?.hidden()
+        accessScreen = null
+        if (AppLock.access(this).configured) {
+            val screen = AccessScreen(this) { unlocked() }
+            accessScreen = screen
+            root.addView(screen.view, fill())
+            if (resumed) screen.shown()
+        } else {
+            root.addView(ActivationScreen(this) { build() }.view, fill())
+        }
         setContentView(root)
+    }
+
+    private fun unlocked() {
+        accessScreen = null
+        build()
+    }
+
+    /**
+     * Whether the owner still allows this phone, asked each time the app comes to the front (at
+     * most once a minute): taken back, the app closes its tabs.
+     */
+    private fun checkAccess() {
+        val access = AppLock.access(this)
+        if (!access.configured || accessScreen != null || !access.due(60_000)) return
+        scope.launch {
+            access.refresh(AppLock.appVersion(this@MainActivity))
+            if (AppLock.active(this@MainActivity) || accessScreen != null || isFinishing) return@launch
+            screens.values.forEach { it.destroyed() }
+            screens.clear()
+            pages.clear()
+            locked()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -204,17 +242,22 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        accessScreen?.let { return it.shown() }
         if (pages.isEmpty()) screens[tab]?.shown()
+        checkAccess()
     }
 
     override fun onPause() {
         super.onPause()
         resumed = false
+        accessScreen?.hidden()
         screens[tab]?.hidden()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        accessScreen?.hidden()
+        scope.cancel()
         screens.values.forEach { it.destroyed() }
     }
 

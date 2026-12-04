@@ -1,0 +1,310 @@
+import AppKit
+import SwiftUI
+
+/// `MSTrans --self-check`: the translating rules, language detection, "Tự động theo đối tác", the streamed
+/// answer's reading and the owner's approval (against a stand-in server), checked inside the built app.
+/// No OpenAI request and no request to the owner's server; the user's settings are left as they were.
+enum SelfCheck {
+    @MainActor
+    static func runAndExit() -> Never {
+        Task { @MainActor in
+            let ok = await run()
+            exit(ok ? 0 : 1)
+        }
+        dispatchMain()
+    }
+
+    @MainActor
+    static func run() async -> Bool {
+        var passed = 0
+        var failed = 0
+        func check(_ ok: Bool, _ name: String) {
+            if ok { passed += 1 } else { failed += 1 }
+            print((ok ? "PASS " : "FAIL ") + name)
+        }
+
+        check(MacInfo.version != "?" && MacInfo.build != "?", "version \(MacInfo.version) (\(MacInfo.build))")
+        check(MacInfo.platform.hasPrefix("macOS ") && MacInfo.appName.hasPrefix("macOS "), "platform: \(MacInfo.platform)")
+
+        // The iPhone's rules, as sent to OpenAI.
+        let chinese = Language.named("zh") ?? Language.all[0]
+        let outgoing = Prompt.outgoing(target: chinese)
+        check(outgoing.contains("How Vietnamese chat says things") && outgoing.contains(Prompt.meaningKey)
+              && outgoing.contains(SharedStore.tone.instruction) && outgoing.contains("万"), "prompt: out of Vietnamese")
+        check(Prompt.incoming().contains("Translate it into natural Vietnamese"), "prompt: into Vietnamese")
+        let khmer = Prompt.outgoing(target: Language.named("km") ?? chinese)
+        let lao = Prompt.outgoing(target: Language.named("lo") ?? chinese)
+        check(khmer.contains("បង") && khmer.contains("ordinary digits") && lao.contains("ອ້າຍ"), "prompt: Lao and Khmer")
+        check(Tone.allCases.map(\.label) == ["Lịch sự", "Trang trọng", "Thân mật"], "tones")
+        check(TranslationModel.sol.reasoningEffort == "low" && TranslationModel.luna.reasoningEffort == "none"
+              && TranslationModel.allCases.count == 2, "models: Sol (low), Luna (none)")
+
+        // The answer's shape and its reading while it streams.
+        let schema = Prompt.schema(meaning: true, notes: true)
+        let properties = Set((schema["properties"] as? [String: Any] ?? [:]).keys)
+        check(properties == ["notes", "translation", Prompt.meaningKey], "answer: notes, translation, meaning")
+        let half = Prompt.partialString("translation", in: #"{"translation":"好的"#)
+        check(half?.value == "好的" && half?.complete == false, "stream: half a translation")
+        let whole = Prompt.partialTranslation(#"{"notes":"x","translation":"好","translation_back_vi":"Tố"#)
+        check(whole?.text == "好" && whole?.complete == true, "stream: whole translation before its meaning")
+
+        // Languages and "Tự động theo đối tác".
+        check(Language.named("lo") != nil && Language.named("km") != nil, "languages: Lao, Khmer")
+        check(LanguageDetector.language(of: "ສະບາຍດີ ລາຄາເທົ່າໃດ")?.code == "lo", "detect: Lao")
+        check(LanguageDetector.language(of: "សួស្តី តម្លៃប៉ុន្មាន")?.code == "km", "detect: Khmer")
+        check(LanguageDetector.language(of: "你好，请问这个价格多少？")?.code == "zh", "detect: Chinese")
+        check(LanguageDetector.language(of: "Anh ơi, bên em đã nhận được hàng rồi ạ, cảm ơn anh nhiều nhé") == nil,
+              "detect: Vietnamese is never the partner's")
+        let lastSeen = SharedStore.lastPartnerCode
+        let thai = [ChatLine(side: .partner, text: "สวัสดีครับ ราคาเท่าไหร่ครับ", date: Date())]
+        check(Language.target(code: Language.autoCode, context: thai).code == "th", "auto: the partner's language")
+        check(Language.target(code: "en", context: thai).code == "en", "auto: a language chosen wins")
+        check(Language.target(code: Language.autoCode, context: []).code == "th", "auto: the language seen last")
+        SharedStore.lastPartnerCode = lastSeen
+
+        // The Mac's wording and text checks.
+        check(MacInfo.onMac("Điện thoại này cần xin quyền lại từ đầu.") == "Máy Mac này cần xin quyền lại từ đầu.", "wording: this Mac")
+        check("a\u{00A0}b\r\n".comparable == "a b" && " \n".isBlank, "chat box text compare")
+        check(HotKeys.read.label == "⌃⌥D" && HotKeys.write.label == "⌃⌥S" && HotKeys.conversation.label == "⌃⌥H", "shortcuts")
+
+        // The look (Mộc Sinh v2's tokens): words readable on their backgrounds, light and dark (WCAG AA 4.5:1).
+        for (ok, name) in checkLook() { check(ok, name) }
+
+        // Hội thoại.
+        for (ok, name) in checkConversation() { check(ok, name) }
+
+        // The owner's approval against a stand-in server.
+        for (ok, name) in await checkAccess() { check(ok, name) }
+
+        let builtIn = !Access.builtInURL.isEmpty
+        print("ACCESS_BUILT_IN=\(builtIn ? "yes" : "no")")
+        print("\(passed) passed, \(failed) failed")
+        return failed == 0
+    }
+
+    /// Text and its background, as `src/web/ui/contrast.test.ts` checks them on the web.
+    private static func checkLook() -> [(Bool, String)] {
+        let pairs: [(String, (UInt32, UInt32), (UInt32, UInt32))] = [
+            ("ink on paper", (0x1F1E1B, 0xECE7DD), (0xF7F4EE, 0x121512)),
+            ("muted on paper", (0x6B655B, 0xA09A8F), (0xF7F4EE, 0x121512)),
+            ("muted on white", (0x6B655B, 0xA09A8F), (0xFFFFFF, 0x191D19)),
+            ("muted on silk", (0x6B655B, 0xA09A8F), (0xF3EFE7, 0x1E231E)),
+            ("white on emerald", (0xFFFFFF, 0xFFFFFF), (0x1F5A43, 0x2F7356)),
+            ("white on terracotta (Tôi nói)", (0xFFFFFF, 0xFFFFFF), (0xB4532A, 0xB4532A)),
+            ("emerald words on its chip", (0x1F5A43, 0x93CDB0), (0xE6EEE8, 0x1C3329)),
+            ("red words on their note", (0x9B3426, 0xF29A8A), (0xF6E4DF, 0x3A1F1B)),
+            ("yellow words on their note", (0x7A5513, 0xE5C07A), (0xF4E9D2, 0x332A19)),
+            ("terracotta words on white", (0x97421F, 0xF0A07C), (0xFFFFFF, 0x191D19)),
+        ]
+        var results: [(Bool, String)] = []
+        for (name, text, back) in pairs {
+            let light = contrast(text.0, back.0)
+            let dark = contrast(text.1, back.1)
+            results.append((light >= 4.5 && dark >= 4.5,
+                            String(format: "look: %@ %.1f:1 light, %.1f:1 dark", name, light, dark)))
+        }
+        // The tokens resolve per appearance.
+        let brand = MS.nsColor(0x1F5A43, 0x2F7356)
+        var resolved: [String] = []
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
+                let rgb = brand.usingColorSpace(.sRGB)
+                resolved.append(String(format: "%02X%02X%02X", Int(round((rgb?.redComponent ?? 0) * 255)),
+                                       Int(round((rgb?.greenComponent ?? 0) * 255)), Int(round((rgb?.blueComponent ?? 0) * 255))))
+            }
+        }
+        results.append((resolved == ["1F5A43", "2F7356"], "look: emerald \(resolved.joined(separator: " / "))"))
+        return results
+    }
+
+    private static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        func luminance(_ rgb: UInt32) -> Double {
+            func channel(_ shift: UInt32) -> Double {
+                let c = Double((rgb >> shift) & 0xFF) / 255
+                return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+        let (x, y) = (luminance(a), luminance(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    @MainActor
+    private static func checkConversation() -> [(Bool, String)] {
+        var results: [(Bool, String)] = []
+        func check(_ ok: Bool, _ name: String) { results.append((ok, name)) }
+        let asked = Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") as? String ?? ""
+        check(!asked.isEmpty, "conversation: asks for the microphone")
+        check(MacInfo.onMac("MSTrans chưa được dùng micro. Bật trong Cài đặt › MSTrans › Micro.")
+                .hasSuffix("Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Micro.")
+              && MacInfo.onMac("Chưa có key Soniox. Dán key trong Cài đặt › Soniox.").contains("Cài đặt MSTrans › Hội thoại")
+              && MacInfo.onMac("Giọng iPhone (miễn phí)") == "Giọng Mac (miễn phí)"
+              && MacInfo.onMac("Chưa nghe rõ bạn nói. Thử lại, nói gần điện thoại hơn.").hasSuffix("nói gần máy Mac hơn."),
+              "conversation: the Mac's wording")
+        let meeting = Meeting(started: Date(timeIntervalSince1970: 1_796_000_000), lines: [
+            Meeting.Line(at: Date(timeIntervalSince1970: 1_796_000_060), mine: false, language: "zh",
+                         text: "价格还是每公斤四十二块。", translation: "Giá vẫn 42 tệ một kg.", target: "vi", speaker: "1"),
+        ])
+        let file = MinutesFile.fileName(meeting)
+        check(file.hasPrefix("Biên bản ") && file.hasSuffix(".txt") && !file.contains("/") && !file.contains(":"),
+              "conversation: minutes file name \(file)")
+        check(meeting.transcript.contains("Người 1 · ") && meeting.transcript.contains("→ Giá vẫn 42 tệ một kg."),
+              "conversation: minutes text")
+        check(CostMeter.perHour(live: false, soniox: true, model: .luna, readAloud: false, openAIVoice: false) > 0, "conversation: cost per hour")
+        if #available(macOS 14.0, *) {
+            let blocks = ConversationModel.blocks(Screens.sampleMeeting())
+            check(blocks.count == 4 && blocks.first?.count == 2, "conversation: one speaker's sentences in one block (\(blocks.map(\.count)))")
+            check(Conversations.available, "conversation: available on macOS 14")
+        } else {
+            check(!Conversations.available, "conversation: not before macOS 14")
+        }
+        return results
+    }
+
+    private final class StandIn {
+        var replies: [String]
+        var bodies: [[String: Any]] = []
+        init(_ replies: [String]) { self.replies = replies }
+    }
+
+    @MainActor
+    private static func checkAccess() async -> [(Bool, String)] {
+        var results: [(Bool, String)] = []
+        func check(_ ok: Bool, _ name: String) { results.append((ok, name)) }
+        let suite = "mstrans-self-check-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return [(false, "access: test storage")] }
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let server = StandIn([
+            #"{"ok":true,"status":"verify"}"#,
+            #"{"ok":true,"status":"pending"}"#,
+            #"{"ok":true,"status":"approved","leaseDays":3,"keys":{"openai":" sk-self-check "}}"#,
+            #"{"ok":true,"status":"revoked"}"#,
+        ])
+        let access = Access(defaults: defaults, url: "https://script.google.com/macros/s/SELF-CHECK/exec", clock: { Date() }) { request in
+            let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
+            server.bodies.append(body)
+            guard !server.replies.isEmpty else { return (Data(), 500) }
+            return (Data(server.replies.removeFirst().utf8), 200)
+        }
+        check(access.configured && !access.active, "access: nothing until asked")
+        _ = await access.request(name: "Lan", email: "Lan@Example.com", platform: MacInfo.platform, app: MacInfo.appName)
+        let asked = server.bodies.first ?? [:]
+        check(access.state == .verify && access.email == "lan@example.com" && (asked["platform"] as? String)?.hasPrefix("macOS ") == true
+              && (asked["app"] as? String)?.hasPrefix("macOS ") == true, "access: asked from this Mac")
+        _ = await access.verify(code: "12 34 56")
+        check(access.state == .pending && !access.active && (server.bodies.last?["code"] as? String) == "123456", "access: code checked, waiting")
+        _ = await access.refresh(app: MacInfo.appName)
+        check(access.active && defaults.string(forKey: SharedStore.Key.ownerApiKey) == "sk-self-check", "access: approved with the owner's key")
+        _ = await access.refresh(app: MacInfo.appName)
+        check(!access.active && access.state == .revoked && defaults.string(forKey: SharedStore.Key.ownerApiKey) == nil,
+              "access: revoked stops at once and wipes the key")
+        return results
+    }
+}
+
+/// `MSTrans --screens <folder>`: pictures of the popup, each page of Cài đặt, Cửa sổ dịch, Xin quyền dùng and Hội thoại
+/// (light and dark) with sample
+/// text, to look at without a Mac. Nothing is translated or sent.
+@MainActor
+enum Screens {
+    static func capture(to folder: String) -> Never {
+        NSApplication.shared.finishLaunching()
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+
+        let outgoing = PopupModel()
+        outgoing.heading = "Tin của bạn → Tiếng Trung"
+        outgoing.text = "老板，我们今天下午4点前把更新后的报价单发给您。FOB价格保持12.5美元/公斤，最小订单2个集装箱。"
+        outgoing.meaning = "Sếp ơi, chiều nay trước 4 giờ bên em gửi anh bảng báo giá đã cập nhật. Giá FOB giữ 12,5 USD/kg, đơn tối thiểu 2 container."
+        outgoing.status = "Đã thay bản dịch vào ô chat · chưa gửi."
+        outgoing.canCopy = true
+        outgoing.canUndo = true
+        shoot(PopupView(model: outgoing), "popup-1-outgoing", in: folder, width: 440)
+
+        let pending = PopupModel()
+        pending.heading = "Tin của bạn → Tiếng Thái"
+        pending.text = "พี่ครับ ผมจะส่งใบเสนอราคาให้ก่อนบ่ายสี่โมงวันนี้นะครับ"
+        pending.meaning = ""
+        pending.busy = true
+        pending.status = "Đang thay vào ô chat…"
+        pending.canCopy = true
+        shoot(PopupView(model: pending), "popup-2-meaning-coming", in: folder, width: 440)
+
+        let incoming = PopupModel()
+        incoming.heading = "Tin đối tác → Tiếng Việt"
+        incoming.text = "Anh ơi, bên em đã nhận được hàng rồi ạ. Thứ 6 này anh gửi giúp em hoá đơn nhé."
+        incoming.status = "Bấm Sao chép nếu cần dán bản dịch."
+        incoming.canCopy = true
+        shoot(PopupView(model: incoming), "popup-3-incoming", in: folder, width: 440)
+
+        let blocked = PopupModel()
+        blocked.heading = "Soạn tin"
+        blocked.status = "MSTrans cần quyền Trợ năng để đọc tin đã bôi đen và thay bản dịch vào ô chat. Mở Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng, bật MSTrans, rồi bấm lại phím."
+        blocked.failed = true
+        blocked.showsAccessibility = true
+        shoot(PopupView(model: blocked), "popup-4-accessibility", in: folder, width: 440)
+
+        shoot(PopupView(model: outgoing), "popup-5-outgoing-dark", in: folder, width: 440, dark: true)
+
+        for page in SettingsPage.allCases {
+            shoot(SettingsView(navigation: SettingsNavigation(page: page)), "settings-\(page.rawValue)", in: folder, width: 840, height: 640)
+        }
+        shoot(SettingsView(navigation: SettingsNavigation(page: .translating)), "settings-translating-dark", in: folder,
+              width: 840, height: 640, dark: true)
+        shoot(TranslatorView(), "translator", in: folder, width: 580, height: 560)
+        shoot(AccessView(model: AccessModel()), "access", in: folder, width: 460, height: 420)
+        if #available(macOS 14.0, *) {
+            let host = ConversationHost()
+            shoot(ConversationWindowView(host: host, demo: []), "conversation-1-first-time", in: folder, width: 820, height: 720)
+            shoot(ConversationWindowView(host: host, demo: sampleMeeting()), "conversation-2-meeting", in: folder, width: 820, height: 720)
+            shoot(ConversationWindowView(host: host, demo: sampleMeeting()), "conversation-3-meeting-dark", in: folder,
+                  width: 820, height: 720, dark: true)
+        }
+        exit(0)
+    }
+
+    /// A short meeting with a Chinese supplier, for the pictures and the self-check: two speakers told apart,
+    /// the user's turn, a colleague speaking Vietnamese, the last sentence still being translated.
+    @available(macOS 14.0, *)
+    static func sampleMeeting() -> [ConversationModel.Entry] {
+        let start = Date(timeIntervalSince1970: 1_796_000_000)
+        func at(_ seconds: Double) -> Date { start.addingTimeInterval(seconds) }
+        return [
+            .init(id: UUID(), at: at(0), mine: false, language: "zh", text: "这批榴莲下周三能到凭祥吗？",
+                  translation: "Lô sầu riêng này thứ Tư tuần sau có về tới Bằng Tường không?", target: "vi", state: .done, speaker: "1"),
+            .init(id: UUID(), at: at(6), mine: false, language: "zh", text: "价格还是按上次的，每公斤四十二块。",
+                  translation: "Giá vẫn như lần trước, 42 tệ một kg.", target: "vi", state: .done, speaker: "1"),
+            .init(id: UUID(), at: at(20), mine: true, language: "vi", text: "Thứ Tư bên em giao được, nhưng anh giữ giá 40 tệ giúp em nhé.",
+                  translation: "周三我们可以交货，不过麻烦您把价格保持在每公斤40块。", target: "zh", state: .done),
+            .init(id: UUID(), at: at(31), mine: false, language: "zh", text: "四十块的话，数量要到两个柜。",
+                  translation: "Nếu 40 tệ thì số lượng phải đủ hai container.", target: "vi", state: .done, speaker: "2"),
+            .init(id: UUID(), at: at(44), mine: false, language: "vi", text: "Để chị báo lại anh Minh rồi chốt nhé.",
+                  translation: "", target: "zh", state: .done, speaker: "3"),
+        ]
+    }
+
+    private static func shoot<Content: View>(_ view: Content, _ name: String, in folder: String, width: CGFloat, height: CGFloat? = nil,
+                                             dark: Bool = false) {
+        let hosting = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height ?? 300),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.backgroundColor = MS.nsBg
+        window.contentView = hosting
+        if height == nil {
+            hosting.layoutSubtreeIfNeeded()
+            window.setContentSize(NSSize(width: width, height: hosting.fittingSize.height))
+        }
+        window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        window.orderFrontRegardless()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        hosting.layoutSubtreeIfNeeded()
+        hosting.display()
+        guard let picture = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { return }
+        hosting.cacheDisplay(in: hosting.bounds, to: picture)
+        if let png = picture.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
+            print("saved \(name) \(Int(hosting.bounds.width))x\(Int(hosting.bounds.height))")
+        }
+        window.orderOut(nil)
+    }
+}

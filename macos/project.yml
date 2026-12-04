@@ -1,0 +1,68 @@
+# XcodeGen spec for MSTrans on the Mac: `xcodegen generate` (in this folder) makes MSTransMac.xcodeproj.
+# A menu-bar app: ⌃⌥D translates the partner's selected message into Vietnamese, ⌃⌥S the user's own message
+# in the chat box into the partner's language and puts it back in the box. The translating core is the
+# iPhone's (../Shared: the same rules, models, meaning check and owner approval), so both stay alike.
+name: MSTransMac
+options:
+  bundleIdPrefix: com.mocsinh
+  deploymentTarget:
+    macOS: "12.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    MACOSX_DEPLOYMENT_TARGET: "12.0"
+    # The owner's access server (docs/HUONG-DAN-CAP-QUYEN.md): CI passes the MSTRANS_ACCESS_URL secret,
+    # kept out of this public repository. Empty: no approval asked.
+    MSTRANS_ACCESS_URL: ""
+    # Signed by the build itself (ad hoc), not with an Apple Developer ID: macOS asks once to open it.
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    DEAD_CODE_STRIPPING: YES
+  configs:
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: "-O"
+      SWIFT_COMPILATION_MODE: wholemodule
+      ONLY_ACTIVE_ARCH: NO
+
+targets:
+  MSTrans:
+    type: application
+    platform: macOS
+    sources:
+      - Sources
+      - Resources
+      - path: ../Shared
+        excludes:
+          - "Brand.swift"
+          - "Brand.xcassets"
+      # Hội thoại: the iPhone tab's model, sound and speech services (its iPhone screen is not used:
+      # the Mac's window is Sources/ConversationWindow.swift). macOS 14 and later.
+      - path: ../App/Conversation
+        excludes:
+          - "ConversationView.swift"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mocsinh.mstrans.mac
+        PRODUCT_NAME: MSTrans
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Support/Info.plist
+      properties:
+        CFBundleName: MSTrans
+        CFBundleDisplayName: MSTrans
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        LSApplicationCategoryType: public.app-category.productivity
+        # Only in the menu bar: no Dock icon, no menu of its own.
+        LSUIElement: true
+        NSHumanReadableCopyright: "MSTrans · Mộc Sinh"
+        NSMicrophoneUsageDescription: "MSTrans nghe cuộc họp, cuộc nói chuyện để dịch lời mọi người sang tiếng Việt, và nghe câu bạn nói khi bạn bấm Tôi nói để dịch sang tiếng đối tác."
+        MSTransAccessURL: $(MSTRANS_ACCESS_URL)
+    scheme: {}

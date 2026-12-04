@@ -1,0 +1,293 @@
+import AppKit
+import SwiftUI
+
+@main
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+    /// Kept here: NSApplication holds its delegate weakly.
+    static var shared: AppDelegate?
+
+    private var statusItem: NSStatusItem?
+    private var windows: [String: NSWindow] = [:]
+    private var readKeyFree = false
+    private var writeKeyFree = false
+    private var accessTimer: Timer?
+    private var refreshing = false
+    private var accessModel: AccessModel?
+    /// Hội thoại's meeting (a `ConversationHost`, macOS 14 and later), kept while MSTrans runs.
+    private var conversationHost: AnyObject?
+
+    static func main() {
+        let arguments = CommandLine.arguments
+        if arguments.contains("--self-check") { SelfCheck.runAndExit() }
+        let app = NSApplication.shared
+        if let index = arguments.firstIndex(of: "--screens"), index + 1 < arguments.count {
+            app.setActivationPolicy(.accessory)
+            Screens.capture(to: arguments[index + 1])
+        }
+        let delegate = AppDelegate()
+        shared = delegate
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        buildMainMenu()
+        buildStatusItem()
+        readKeyFree = HotKeys.shared.register(HotKeys.read, id: 1) { Translate.shared.read() }
+        writeKeyFree = HotKeys.shared.register(HotKeys.write, id: 2) { Translate.shared.write() }
+        if Conversations.available {
+            HotKeys.shared.register(HotKeys.conversation, id: 3) { AppDelegate.shared?.showConversation() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appActivated(_:)),
+                                                          name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        if let front = NSWorkspace.shared.frontmostApplication { ChatBox.wakeAccessibility(of: front) }
+        startAccess()
+        firstLook()
+    }
+
+    /// The first launch, or one that cannot translate yet: what is missing is asked for at once.
+    private func firstLook() {
+        if !ChatBox.trusted { ChatBox.askForTrust() }
+        let access = Access.shared
+        if access.configured && !access.active {
+            showAccess()
+        } else if SharedStore.apiKey == nil || !MacStore.launchedBefore {
+            showSettings()
+        }
+        MacStore.launchedBefore = true
+    }
+
+    @objc private func appActivated(_ notification: Notification) {
+        if let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+            ChatBox.wakeAccessibility(of: app)
+        }
+    }
+
+    // MARK: The owner's approval
+
+    private func startAccess() {
+        guard Access.shared.configured else { return }
+        accessTimer = Timer.scheduledTimer(withTimeInterval: 30 * 60, repeats: true) { _ in
+            Task { @MainActor in AppDelegate.shared?.refreshAccess() }
+        }
+        if Access.shared.asked { refreshAccess() }
+    }
+
+    /// Asks the owner's server again. No answer (no network): what was known stays. Revoked or refused:
+    /// MSTrans stops at once and shows why.
+    func refreshAccess() {
+        guard !refreshing, Access.shared.configured, Access.shared.asked else { return }
+        refreshing = true
+        let before = Access.shared.active
+        Task {
+            _ = await Access.shared.refresh(app: MacInfo.appName)
+            self.refreshing = false
+            self.accessModel?.redraw()
+            let access = Access.shared
+            if !access.active && (before || access.state != .approved) {
+                Translate.shared.popup.hide()
+                self.stopConversation()
+                NotificationCenter.default.post(name: .accessLost, object: nil)
+                self.showAccess()
+            }
+        }
+    }
+
+    // MARK: Menu bar
+
+    private func buildStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            let image = NSImage(systemSymbolName: "character.bubble", accessibilityDescription: "MSTrans")
+            image?.isTemplate = true
+            button.image = image
+            button.toolTip = "MSTrans"
+        }
+        let menu = NSMenu()
+        menu.delegate = self
+        item.menu = menu
+        statusItem = item
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        if let problem = problem {
+            let warning = NSMenuItem(title: "⚠︎ " + problem.text, action: problem.action, keyEquivalent: "")
+            warning.target = self
+            menu.addItem(warning)
+            menu.addItem(.separator())
+        }
+        let read = add(menu, "Đọc tin: dịch tin đã bôi đen", #selector(readMessage), key: HotKeys.read.character)
+        read.keyEquivalentModifierMask = [.control, .option]
+        let write = add(menu, "Soạn tin: dịch câu trong ô chat", #selector(writeMessage), key: HotKeys.write.character)
+        write.keyEquivalentModifierMask = [.control, .option]
+        menu.addItem(.separator())
+        add(menu, "Cửa sổ dịch…", #selector(openTranslator))
+        let conversation = add(menu, "Hội thoại…", #selector(openConversation), key: HotKeys.conversation.character)
+        conversation.keyEquivalentModifierMask = [.control, .option]
+        add(menu, "Cuộc mới (quên các tin đã nhớ)", #selector(newConversation))
+        add(menu, "Cài đặt…", #selector(openSettings), key: ",")
+        if Access.shared.configured { add(menu, "Quyền dùng MSTrans…", #selector(openAccess)) }
+        menu.addItem(.separator())
+        let state = NSMenuItem(title: "Chế độ dịch: \(SharedStore.model.label)", action: nil, keyEquivalent: "")
+        state.isEnabled = false
+        menu.addItem(state)
+        let version = NSMenuItem(title: "MSTrans \(MacInfo.version) (\(MacInfo.build))", action: nil, keyEquivalent: "")
+        version.isEnabled = false
+        menu.addItem(version)
+        add(menu, "Thoát MSTrans", #selector(quit), key: "q")
+    }
+
+    /// The first thing that keeps MSTrans from translating, for the top of the menu.
+    private var problem: (text: String, action: Selector)? {
+        let access = Access.shared
+        if access.configured && !access.active { return ("Chưa được cấp quyền dùng", #selector(openAccess)) }
+        if SharedStore.apiKey == nil { return ("Chưa có API key", #selector(openSettings)) }
+        if !ChatBox.trusted { return ("Chưa bật quyền Trợ năng cho MSTrans", #selector(openAccessibility)) }
+        if !readKeyFree { return ("\(HotKeys.read.label) đang bị app khác dùng", #selector(openSettings)) }
+        if !writeKeyFree { return ("\(HotKeys.write.label) đang bị app khác dùng", #selector(openSettings)) }
+        return nil
+    }
+
+    @discardableResult
+    private func add(_ menu: NSMenu, _ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        menu.addItem(item)
+        return item
+    }
+
+    @objc private func readMessage() { Translate.shared.read() }
+    @objc private func writeMessage() { Translate.shared.write() }
+    @objc private func openTranslator() { showTranslator() }
+    @objc private func openConversation() { showConversation() }
+    @objc private func openSettings() { showSettings() }
+    @objc private func openAccess() { showAccess() }
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    @objc private func openAccessibility() {
+        ChatBox.askForTrust()
+        ChatBox.openAccessibilitySettings()
+    }
+
+    @objc private func newConversation() {
+        SharedStore.clearContext()
+    }
+
+    /// An app only in the menu bar has no menu of its own, so ⌘C, ⌘V, ⌘A, ⌘Z would do nothing in its
+    /// text boxes (pasting the API key): this menu is never shown, its shortcuts work.
+    private func buildMainMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Thoát MSTrans", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        let editItem = NSMenuItem()
+        main.addItem(editItem)
+        let edit = NSMenu(title: "Sửa")
+        edit.addItem(withTitle: "Hoàn tác", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Làm lại", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cắt", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Sao chép", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Dán", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Chọn tất cả", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        let windowItem = NSMenuItem()
+        main.addItem(windowItem)
+        let windowMenu = NSMenu(title: "Cửa sổ")
+        windowMenu.addItem(withTitle: "Đóng", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowItem.submenu = windowMenu
+        NSApp.mainMenu = main
+    }
+
+    // MARK: Windows
+
+    func showSettings() {
+        show("settings", title: "Cài đặt MSTrans", size: NSSize(width: 840, height: 640)) { SettingsView() }
+    }
+
+    func showTranslator() {
+        show("translate", title: "Dịch", size: NSSize(width: 580, height: 560)) { TranslatorView() }
+    }
+
+    /// Hội thoại: the meeting stays when the window closes (listening stops), to come back to.
+    func showConversation() {
+        guard #available(macOS 14.0, *) else {
+            let alert = NSAlert()
+            alert.messageText = "Hội thoại cần macOS 14 (Sonoma) trở lên"
+            alert.informativeText = "Máy Mac này chạy macOS \(ProcessInfo.processInfo.operatingSystemVersionString). Đọc tin, Soạn tin và Cửa sổ dịch vẫn dùng được."
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+            return
+        }
+        let host = (conversationHost as? ConversationHost) ?? ConversationHost()
+        conversationHost = host
+        show("conversation", title: "Hội thoại", size: NSSize(width: 820, height: 720)) { ConversationWindowView(host: host) }
+        if let window = windows["conversation"] {
+            window.minSize = NSSize(width: 620, height: 520)
+            host.attach(to: window)
+        }
+    }
+
+    private func stopConversation() {
+        guard #available(macOS 14.0, *), let host = conversationHost as? ConversationHost else { return }
+        host.stop()
+    }
+
+    func showAccess() {
+        if windows["access"] != nil {
+            accessModel?.redraw()
+        }
+        show("access", title: "Xin quyền dùng MSTrans", size: NSSize(width: 460, height: 420)) { () -> AccessView in
+            let model = AccessModel()
+            model.granted = { [weak self] in self?.accessGranted() }
+            accessModel = model
+            return AccessView(model: model)
+        }
+    }
+
+    private func accessGranted() {
+        windows["access"]?.close()
+        if SharedStore.apiKey == nil { showSettings() }
+    }
+
+    private func show<Content: View>(_ name: String, title: String, size: NSSize, content: () -> Content) {
+        if let window = windows[name] {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        window.title = title
+        MSWindow.dress(window)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: content())
+        window.setContentSize(size)
+        window.delegate = self
+        window.center()
+        windows[name] = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              let name = windows.first(where: { $0.value === window })?.key else { return }
+        windows[name] = nil
+        if name == "access" {
+            accessModel?.stop()
+            accessModel = nil
+        }
+        if name == "conversation", #available(macOS 14.0, *), let host = conversationHost as? ConversationHost {
+            host.stop()
+            host.detach()
+        }
+    }
+}

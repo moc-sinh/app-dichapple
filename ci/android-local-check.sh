@@ -46,6 +46,9 @@ JAR="$W/app/libs/android-all.jar"
   echo "    }"
   echo "}"
 } > "$W/app/src/stub/vn/mocsinh/mstrans/R.kt"
+# The build's settings (Gradle makes BuildConfig): no access server, as without the secret.
+printf 'package vn.mocsinh.mstrans\nobject BuildConfig {\n    const val ACCESS_URL = ""\n}\n' \
+  > "$W/app/src/stub/vn/mocsinh/mstrans/BuildConfig.kt"
 cat > "$W/app/settings.gradle.kts" <<'EOF'
 rootProject.name = "appcheck"
 EOF

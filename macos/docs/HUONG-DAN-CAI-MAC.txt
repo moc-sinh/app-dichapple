@@ -1,0 +1,94 @@
+MSTrans cho Mac - hướng dẫn cài
+================================
+
+Cần: macOS 12 (Monterey) trở lên. Chạy được trên cả máy Mac chip Apple (M1, M2, M3, M4...) và máy Mac chip Intel.
+Riêng Hội thoại (nghe và dịch lời nói) cần macOS 14 (Sonoma) trở lên.
+
+MSTrans chỉ nằm trên thanh menu, góc trên bên phải màn hình (biểu tượng bong bóng chữ).
+Không có biểu tượng ở thanh Dock.
+
+Cài lần đầu
+-----------
+1. Bấm đúp tệp zip vừa tải để giải nén. Kéo MSTrans vào thư mục "Ứng dụng" (Applications).
+   Nên kéo vào Ứng dụng trước khi mở, để quyền Trợ năng ở bước 3 không bị mất.
+2. Mở MSTrans trong thư mục Ứng dụng.
+   - macOS sẽ báo không kiểm tra được MSTrans (vì bản này chưa đăng ký với Apple).
+     Bấm "Xong" (Done), KHÔNG bấm "Chuyển vào Thùng rác".
+   - Mở Cài đặt hệ thống -> Quyền riêng tư & Bảo mật, kéo xuống dưới cùng, cạnh dòng
+     nói về MSTrans bấm "Vẫn mở" (Open Anyway), nhập mật khẩu máy Mac, rồi bấm "Vẫn mở" lần nữa.
+   - Trên macOS 12, 13, 14 có cách nhanh hơn: giữ phím Control rồi bấm vào MSTrans -> "Mở" -> "Mở".
+   - Việc này chỉ cần làm một lần cho mỗi bản MSTrans mới.
+3. Bật quyền Trợ năng (cần để MSTrans đọc tin đã bôi đen và thay bản dịch vào ô chat):
+   - Khi MSTrans hỏi, bấm "Mở Cài đặt hệ thống".
+   - Trong Quyền riêng tư & Bảo mật -> Trợ năng, bật công tắc cạnh MSTrans.
+   - Nếu chưa thấy MSTrans trong danh sách: bấm dấu "+", chọn Ứng dụng -> MSTrans -> "Mở".
+4. MSTrans hỏi tên và email để xin quyền dùng:
+   - Nhập tên, email -> "Gửi mã xác minh".
+   - Mở email (xem cả mục Thư rác, Quảng cáo), lấy mã 6 số, nhập vào -> "Xác nhận".
+   - Chờ chủ app duyệt. Khi được duyệt, MSTrans tự mở khoá, không cần làm gì thêm.
+5. Nếu chủ app đã cấp sẵn key thì dùng được ngay. Nếu bạn dùng key OpenAI riêng:
+   bấm biểu tượng MSTrans trên thanh menu -> Cài đặt... -> Kết nối AI -> dán key -> "Lưu key"
+   -> "Thử dịch" để kiểm tra.
+
+Nếu macOS báo "MSTrans bị hỏng" (is damaged) và không có nút "Vẫn mở":
+mở ứng dụng Terminal, dán dòng dưới đây rồi bấm Return, sau đó mở lại MSTrans:
+
+    xattr -dr com.apple.quarantine /Applications/MSTrans.app
+
+Dùng hằng ngày
+--------------
+- Đọc tin: phím Control + Option + D (trên menu ghi là ⌃⌥D).
+  Bôi đen tin của đối tác trong Zalo, WhatsApp, WeChat, trình duyệt... rồi bấm phím
+  -> hiện bản dịch tiếng Việt ngay cạnh con trỏ chuột.
+- Soạn tin: phím Control + Option + S (⌃⌥S).
+  Gõ tiếng Việt trong ô chat (con trỏ vẫn ở trong ô) rồi bấm phím
+  -> MSTrans thay câu tiếng Việt bằng bản dịch, CHƯA gửi. Đọc lại rồi tự bấm gửi.
+  - Dòng "Nghĩa: ..." là bản dịch ngược sang tiếng Việt, để bạn kiểm tra ý trước khi gửi.
+  - Muốn lấy lại câu tiếng Việt: bấm "Hoàn tác" trên khung dịch.
+  - Nếu ứng dụng chat không cho MSTrans đọc ô chat: bôi đen câu tiếng Việt (Command + A)
+    rồi mới bấm Control + Option + S.
+  - Không muốn tự thay: Cài đặt... -> Khi dịch -> tắt "Dịch xong tự thay vào ô chat".
+    Khi đó khung dịch có nút "Thay vào ô chat" để bạn tự bấm.
+- Tiếng dịch ra mặc định là "Tự động theo đối tác": MSTrans nhìn tin đối tác vừa dịch
+  để chọn tiếng (Trung, Thái, Lào, Khmer, Anh...). Có thể chọn cố định trong Cài đặt... -> Khi dịch.
+- MSTrans nhớ các tin vừa dịch trong 45 phút để dịch đúng ngữ cảnh. Chuyển sang nói chuyện
+  với người khác thì bấm "Cuộc mới" trên menu MSTrans.
+- "Cửa sổ dịch..." trên menu: dán hoặc gõ một tin rồi bấm Command + Return, dùng cho những
+  chỗ phím tắt không đọc được.
+- Cài đặt... -> Về bạn: điền giới tính, cách xưng hô, công việc, thuật ngữ riêng
+  để bản dịch xưng hô và dùng từ đúng.
+- Cài đặt... -> Kết nối AI -> "Chế độ dịch": Chuẩn nhất (mặc định) hoặc Nhanh.
+- Cài đặt... -> "Mở MSTrans khi đăng nhập máy Mac" (macOS 13 trở lên): MSTrans tự chạy khi bật máy.
+
+Hội thoại (họp, nói chuyện trực tiếp; cần macOS 14 trở lên)
+--------------------------------------------------------
+- Mở: phím Control + Option + H (⌃⌥H), hoặc menu MSTrans -> "Hội thoại...".
+- Lần đầu bấm "Nghe", macOS hỏi quyền Micro -> bấm "Cho phép".
+  Lỡ bấm "Không cho phép": Cài đặt hệ thống -> Quyền riêng tư & Bảo mật -> Micro -> bật MSTrans
+  (trong cửa sổ Hội thoại có nút "Mở cài đặt Micro").
+- Chọn "Tiếng đối tác" (hoặc để Tự động), rồi bấm "Nghe" (Command + Return): lời mọi người hiện
+  thành chữ và được dịch sang tiếng Việt. Bấm "Dừng" để ngừng nghe.
+- Đến lượt bạn nói: giữ phím Space (hoặc giữ nút "Tôi nói") trong lúc nói, thả ra để dịch sang tiếng
+  đối tác. Chạm nhanh một lần thì nút giữ nguyên trạng thái nghe bạn; chạm lần nữa để thôi.
+- Nút ⋯ ở góc trên: cách dịch, đọc to bản dịch, chủ đề cuộc họp, cỡ chữ, tóm tắt, chép biên bản,
+  lưu biên bản thành tệp, cuộc họp mới, cuộc họp đã lưu.
+- Bấm đúp một câu để hiện chữ to cho đối tác đọc. Bấm chuột phải để đọc lại hoặc chép câu.
+- Cuộc họp được lưu trên máy Mac này. Key Soniox / Google (nếu dùng): Cài đặt... -> Hội thoại;
+  chủ app có thể cấp sẵn.
+
+Nâng cấp lên bản mới
+--------------------
+1. Bấm biểu tượng MSTrans trên thanh menu -> "Thoát MSTrans".
+2. Kéo MSTrans mới vào thư mục Ứng dụng -> chọn "Thay thế".
+3. Mở MSTrans mới (làm lại bước 2 ở trên nếu macOS hỏi).
+4. Bật lại quyền Trợ năng: mỗi bản mới, macOS coi là một ứng dụng khác, nên công tắc cũ
+   có thể vẫn bật mà phím tắt không chạy. Vào Quyền riêng tư & Bảo mật -> Trợ năng,
+   chọn MSTrans, bấm dấu "-" để xoá, rồi bấm "+" thêm lại MSTrans và bật công tắc.
+5. Lần đầu dùng Hội thoại sau khi nâng cấp, macOS có thể hỏi lại quyền Micro: bấm "Cho phép".
+Cài đặt, key, quyền dùng, thuật ngữ riêng và các cuộc họp đã lưu được giữ nguyên.
+
+Nếu phím tắt không chạy
+-----------------------
+- Trên menu MSTrans, dòng đầu có dấu ⚠︎ sẽ nói thiếu gì (quyền dùng, key, quyền Trợ năng,
+  hoặc phím tắt đang bị ứng dụng khác dùng). Bấm vào dòng đó để sửa.
+- Vừa nâng cấp: làm bước 4 ở phần "Nâng cấp lên bản mới".

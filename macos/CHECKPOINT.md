@@ -1,0 +1,79 @@
+# MSTrans cho Mac — Checkpoint 05/12/2026
+
+## Là gì
+
+App nằm trên thanh menu, dùng chung lõi dịch với iPhone (`../Shared`: luật dịch, chế độ dịch Sol/Luna, Nghĩa,
+Lào/Khmer, Tự động theo đối tác, quyền dùng của chủ app). Mã riêng của Mac ở `Sources/`:
+
+| Tệp | Việc |
+|---|---|
+| `AppDelegate.swift` | Biểu tượng thanh menu, menu, phím tắt, cửa sổ, kiểm tra quyền dùng 30 phút một lần. |
+| `HotKeys.swift` | ⌃⌥D Đọc tin, ⌃⌥S Soạn tin (phím Carbon, không cần quyền Trợ năng để nghe phím). |
+| `ChatBox.swift` | Đọc tin đã bôi đen / cả ô chat bằng Trợ năng (Accessibility), không đọc được thì ⌘C; thay bản dịch bằng ⌘A ⌘V rồi đọc lại để kiểm. Không bao giờ gửi. |
+| `Translate.swift` | Hai phím: dịch, thay vào ô chat, Nghĩa, Hoàn tác, Sao chép, Thay vào ô chat (khi tắt tự thay). |
+| `Popup.swift` | Khung dịch cạnh con trỏ chuột, không lấy bàn phím khỏi ứng dụng chat. |
+| `SettingsView.swift` | Cài đặt: Kết nối AI, Khi dịch, Về bạn, Phím tắt và quyền Trợ năng, Quyền dùng. Cùng khoá lưu với iPhone. |
+| `TranslatorView.swift` | Cửa sổ dịch: dán/gõ một tin, dịch hai chiều. |
+| `AccessView.swift` | Xin quyền dùng (tên, email, mã 6 số, chờ duyệt), chữ giống điện thoại. |
+| `ConversationWindow.swift` | Hội thoại (macOS 14+): nghe, dịch lời nói, Tôi nói, đọc to, tóm tắt, cuộc họp đã lưu. |
+| `Theme.swift` | Bộ giao diện Quiet Luxury: màu (sáng/tối), chữ, thẻ, nút, ô nhập, nút chọn, nhãn trạng thái. |
+| `MacInfo.swift` | Phiên bản, tên máy gửi cho chủ app ("macOS 15.1.0 · Mac14,2"), cài đặt riêng của Mac, mở khi đăng nhập. |
+| `SelfCheck.swift` | `--self-check` (không gọi OpenAI, máy chủ quyền dùng giả) và `--screens <thư mục>` (ảnh giao diện, chữ mẫu). |
+
+`Shared/SharedStore.swift`: trên Mac, cài đặt lưu trong `UserDefaults.standard` (không có bàn phím để chia sẻ App Group).
+
+## Dựng
+
+`.github/workflows/macos.yml`, trên máy Mac Intel của GitHub:
+
+1. Bài thử lõi như bản iPhone (`Tests/Language`, `Tests/Stream`, `Tests/Access`).
+2. `xcodegen generate` trong `macos/`, rồi `xcodebuild` Release cho cả chip Apple và Intel, ký ad hoc (không có Developer ID).
+3. Kiểm app: hai kiến trúc, chữ ký, `LSUIElement`, đường link quyền dùng có trong app (không in ra).
+4. `--self-check`, `--screens` (tải về ở mục Artifacts: `MSTrans-macos-screens`).
+5. Zip bằng `ditto` kèm `docs/HUONG-DAN-CAI-MAC.txt`, SHA-256, bản nháp `test-macos-<phiên bản>-<số lượt dựng>` trong Releases.
+
+Phiên bản: `MARKETING_VERSION` trong `project.yml`; số bản = số lượt dựng.
+
+## Đã kiểm (lượt dựng đầu, 04/12/2026)
+
+- Biên dịch đạt ngay lần đầu, không có cảnh báo nào từ `Sources/` hay `Shared/`.
+- App 3,1 MB, chạy được trên cả chip Apple (arm64) và Intel (x86_64); chữ ký ad hoc hợp lệ; đường link quyền dùng có trong app.
+- `--self-check` trên máy Mac của GitHub (macOS 15.7): 26/26 (câu lệnh dịch, Lào/Khmer, giọng văn, chế độ dịch, khuôn trả lời, đọc dần câu trả lời, nhận biết ngôn ngữ, Tự động theo đối tác, chữ "máy Mac này", phím tắt, quyền dùng với máy chủ giả: xin, nhập mã, chờ, được duyệt kèm key, bị thu hồi).
+- Ảnh `--screens`: khung dịch (tin gửi đi có Nghĩa và Hoàn tác; Nghĩa đang kiểm tra; tin đến; thiếu quyền Trợ năng), Cài đặt, Cửa sổ dịch, Xin quyền dùng: hiển thị đúng, chữ tiếng Việt và chữ Trung/Thái đủ dấu.
+- Bản nháp đầu: `test-macos-1.0.0-1`.
+
+## Chưa kiểm
+
+- Chạy trên máy Mac thật: quyền Trợ năng, phím tắt, đọc và thay chữ trong Zalo, WhatsApp, WeChat, trình duyệt.
+- Dịch thật bằng key OpenAI; luồng duyệt thật với máy chủ của chủ app.
+- Không có Developer ID nên macOS hỏi một lần khi mở (Quyền riêng tư & Bảo mật → Vẫn mở), và sau mỗi bản mới phải bật lại quyền Trợ năng.
+
+## Hội thoại và giao diện Quiet Luxury (05/12/2026, đã viết, chờ GitHub dựng thử)
+
+Minh hỏi "Chức năng dịch hội thoại đâu", rồi muốn giao diện "thật tinh gọn, đẹp mắt", theo bộ "Vietnam Quiet Luxury"
+của Mộc Sinh (`moc-sinh/dnminh`, `src/web/ui/tokens.css`).
+
+- **Giao diện** (`Theme.swift`): nền giấy sữa, thẻ trắng viền mảnh, xanh ngọc (#1F5A43) chỉ cho một nút chính mỗi màn,
+  màu chỉ để báo trạng thái và luôn kèm chữ, chữ có chân (New York) chỉ cho tiêu đề trang. Sáng và tối.
+  Áp cho khung dịch, Cửa sổ dịch, Xin quyền dùng, Cài đặt (thanh bên: Kết nối AI, Khi dịch, Về bạn, Hội thoại,
+  Phím tắt và quyền, Quyền dùng). `--self-check` kiểm độ tương phản AA (4.5:1) của 10 cặp màu ở cả hai chế độ.
+- **Hội thoại** (`ConversationWindow.swift`, macOS 14 trở lên, ⌃⌥H hoặc menu "Hội thoại…"): dùng lại lõi iPhone
+  `App/Conversation/` (trừ `ConversationView.swift`). Nghe (⌘↩), Tôi nói (giữ nút hoặc phím Space, chạm nhanh để
+  giữ), tiếng đối tác, menu ⋯ (cách dịch, đọc to, chủ đề, thuật ngữ, cỡ chữ, tóm tắt, chép / lưu biên bản, cuộc họp
+  đã lưu), hiện to, đọc lại. Micro bị chặn: nút mở Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Micro.
+  Đóng cửa sổ hoặc mất quyền dùng thì dừng nghe. Key Soniox / Google ở Cài đặt › Hội thoại.
+- `MacInfo.onMac` đổi chữ iPhone sang Mac; `project.yml` 1.1.0, thêm `NSMicrophoneUsageDescription` (chữ của iPhone).
+- `macos.yml` chạy thêm `Tests/Conversation`; `--screens` chụp thêm Hội thoại (lần đầu, cuộc họp mẫu sáng/tối) và
+  Cài đặt từng trang.
+- Hướng dẫn cài (`docs/HUONG-DAN-CAI-MAC.txt`) có mục Hội thoại.
+
+**Chưa kiểm:** chưa biên dịch lần nào (máy này không có Swift; GitHub dựng khi đẩy lên). Chưa chạy trên máy Mac thật:
+micro, nhận giọng, đọc to, phím Space.
+
+## Tiếp theo
+
+1. Đẩy lên GitHub, sửa lỗi biên dịch nếu có, xem ảnh `--screens`.
+2. **Mã mời** thay cho gõ Gmail + mã 6 số (Minh chọn ngày 05/12/2026): chủ app tạo mã trong Google Sheet, người dùng
+   dán mã là mở khoá; giữ cách xin bằng email làm đường phụ. Cả bốn app và `server/MSTransAccess.gs`. Chờ Minh duyệt
+   bản mô tả trước khi làm.
+3. Hội thoại cho Windows (chuyển từ mã Android/iPhone sang C#).

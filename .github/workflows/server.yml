@@ -1,0 +1,22 @@
+name: Access server
+
+# The owner's access server (server/MSTransAccess.gs, pasted into his Google Sheet's Apps Script):
+# its tests run against stand-ins for Google's services (server/test/access-test.js).
+on:
+  push:
+    paths:
+      - "server/**"
+      - ".github/workflows/server.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Server tests
+        run: node server/test/access-test.js

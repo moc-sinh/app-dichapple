@@ -134,6 +134,33 @@ class ConversationSonioxTest {
     }
 
     @Test
+    fun laoAndKhmerAreNotHeardBySoniox() = runBlocking {
+        val settings = Settings(MemoryStore()).apply {
+            apiKey = "sk-test"
+            sonioxKey = "soniox-test"
+        }
+        val services = ConversationServices(
+            transcribe = { _, _, _ -> SpeechServices.Transcript("", null) },
+            translate = { _, text, target, _, _, _ -> Translation(text, null, target) },
+            speak = { _, _, _, _, _ -> ByteArray(0) },
+            warmUp = {},
+        )
+        val folder = Files.createTempDirectory("meetings").toFile()
+        val model = ConversationModel(settings, MemoryStore(), FakeAudio(), MeetingStore(folder), this, services)
+        model.engine = ConversationModel.Engine.SONIOX
+        for (code in listOf("lo", "km")) {
+            model.partnerCode = code
+            assertFalse(model.sonioxHearsPartner, code)
+            model.start()
+            assertFalse(model.running, "$code: not started")
+            assertTrue(model.problem!!.contains("Soniox chưa nghe được ${Language.named(code)!!.name}") &&
+                model.problem!!.contains("Chính xác"), "$code: ${model.problem}")
+        }
+        model.partnerCode = "th"
+        assertTrue(model.sonioxHearsPartner, "Thai is heard")
+    }
+
+    @Test
     fun meetingOfSeveralPeople() = runBlocking {
         val server = MockWebServer()
         val stand = Stand()

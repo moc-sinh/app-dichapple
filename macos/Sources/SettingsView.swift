@@ -1,0 +1,534 @@
+import AppKit
+import AVFoundation
+import Combine
+import SwiftUI
+
+/// The pages of Cài đặt, in the menu on the left.
+enum SettingsPage: String, CaseIterable, Identifiable {
+    case ai, translating, you, conversation, keys, access
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .ai: return "Kết nối AI"
+        case .translating: return "Khi dịch"
+        case .you: return "Về bạn"
+        case .conversation: return "Hội thoại"
+        case .keys: return "Phím tắt và quyền"
+        case .access: return "Quyền dùng"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .ai: return "bolt.horizontal"
+        case .translating: return "character.bubble"
+        case .you: return "person"
+        case .conversation: return "waveform"
+        case .keys: return "command"
+        case .access: return "checkmark.shield"
+        }
+    }
+}
+
+/// Which page Cài đặt shows; other windows open it at a page ("Mở Cài đặt › Hội thoại").
+final class SettingsNavigation: ObservableObject {
+    static let shared = SettingsNavigation()
+    @Published var page = SettingsPage.ai
+
+    init(page: SettingsPage = .ai) { self.page = page }
+}
+
+/// Cài đặt: the iPhone's settings (same names, same storage keys) and what only the Mac has, one page at a time.
+struct SettingsView: View {
+    @ObservedObject var navigation: SettingsNavigation
+
+    @AppStorage(SharedStore.Key.model, store: SharedStore.defaults) private var model = TranslationModel.sol.rawValue
+    @AppStorage(SharedStore.Key.targetCode, store: SharedStore.defaults) private var targetCode = Language.autoCode
+    @AppStorage(SharedStore.Key.tone, store: SharedStore.defaults) private var tone = Tone.polite.rawValue
+    @AppStorage(SharedStore.Key.checkMeaning, store: SharedStore.defaults) private var checkMeaning = true
+    @AppStorage(SharedStore.Key.gender, store: SharedStore.defaults) private var gender = 0
+    @AppStorage(SharedStore.Key.addressing, store: SharedStore.defaults) private var addressing = ""
+    @AppStorage(SharedStore.Key.profile, store: SharedStore.defaults) private var profile = ""
+    @AppStorage(SharedStore.Key.glossary, store: SharedStore.defaults) private var glossary = ""
+    @AppStorage(SharedStore.Key.sonioxKey, store: SharedStore.defaults) private var sonioxKey = ""
+    @AppStorage(SharedStore.Key.googleKey, store: SharedStore.defaults) private var googleKey = ""
+    @AppStorage(MacStore.Key.autoReplace, store: SharedStore.defaults) private var autoReplace = true
+
+    @State private var keyText = ""
+    @State private var keyNote = ""
+    @State private var keyState = KeyState.current
+    @State private var testing = false
+    @State private var testResult = ""
+    @State private var testFailed = false
+    @State private var trusted = ChatBox.trusted
+    @State private var microphone = MicrophoneState.current
+    @State private var launchAtLogin = LoginItem.enabled
+    @State private var loginNote = ""
+    @State private var contextNote = ""
+
+    private let refresh = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+
+    init(navigation: SettingsNavigation = .shared) {
+        self.navigation = navigation
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    MSPageTitle(title: navigation.page.title)
+                    page
+                }
+                .padding(.horizontal, 30)
+                .padding(.vertical, 26)
+                .frame(maxWidth: 680, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(MS.bg)
+        }
+        .frame(minWidth: 780, minHeight: 560)
+        .background(MS.bg)
+        .msControls()
+        .onReceive(refresh) { _ in
+            trusted = ChatBox.trusted
+            keyState = KeyState.current
+            microphone = MicrophoneState.current
+        }
+    }
+
+    // MARK: The menu
+
+    private var pages: [SettingsPage] {
+        SettingsPage.allCases.filter { $0 != .access || Access.shared.configured }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("MSTrans").font(MS.title(17)).foregroundColor(MS.ink)
+                    Text("Cài đặt").font(.system(size: 11)).foregroundColor(MS.muted)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 14)
+            .padding(.bottom, 16)
+            ForEach(pages) { item in sidebarItem(item) }
+            Spacer(minLength: 12)
+            Text("Bản \(MacInfo.version) (\(MacInfo.build))")
+                .font(.system(size: 11))
+                .foregroundColor(MS.muted)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 14)
+        }
+        .padding(.horizontal, 10)
+        .frame(width: 210)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(MS.surface2)
+        .overlay(alignment: .trailing) { Rectangle().fill(MS.line).frame(width: 1) }
+    }
+
+    private func sidebarItem(_ item: SettingsPage) -> some View {
+        let chosen = item == navigation.page
+        return Button {
+            navigation.page = item
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: item.symbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 18)
+                Text(item.title)
+                    .font(.system(size: 13, weight: chosen ? .semibold : .regular))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if needsAttention(item) {
+                    Circle().fill(MS.accent).frame(width: 7, height: 7)
+                        .accessibilityLabel("Cần làm")
+                }
+            }
+            .foregroundColor(chosen ? MS.brandInk : MS.ink2)
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(RoundedRectangle(cornerRadius: MS.radiusSM, style: .continuous).fill(chosen ? MS.brandSoft : Color.clear))
+            .overlay(alignment: .leading) {
+                if chosen {
+                    RoundedRectangle(cornerRadius: 1.5).fill(MS.gold).frame(width: 3, height: 16)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    /// What keeps MSTrans from translating, marked in the menu like the web's count of waiting work.
+    private func needsAttention(_ item: SettingsPage) -> Bool {
+        switch item {
+        case .ai: return keyState == .missing
+        case .keys: return !trusted
+        case .access: return Access.shared.configured && !Access.shared.active
+        default: return false
+        }
+    }
+
+    @ViewBuilder private var page: some View {
+        switch navigation.page {
+        case .ai: connection
+        case .translating: translating
+        case .you: aboutYou
+        case .conversation: conversation
+        case .keys: keysAndPermission
+        case .access: access
+        }
+    }
+
+    // MARK: Kết nối AI
+
+    private enum KeyState {
+        case own, owner, missing
+
+        static var current: KeyState {
+            if MacStore.hasOwnKey { return .own }
+            if MacStore.hasOwnerKey { return .owner }
+            return .missing
+        }
+    }
+
+    private var connection: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            MSSection(title: "Chế độ dịch") {
+                MSSegmented(selection: $model, options: TranslationModel.allCases.map { ($0.rawValue, $0.label) })
+                    .frame(maxWidth: 360)
+                    .onChange(of: model) { _ in SharedStore.clearIncomingCache() }
+                hint("Chuẩn nhất: GPT-6.1 Sol, sát nghĩa nhất, khoảng 0,003 USD một tin. Nhanh: GPT-6 Luna, nhanh hơn và rẻ hơn khoảng 20 lần.")
+            }
+            MSSection(title: "OpenAI API key") {
+                HStack(spacing: 8) {
+                    switch keyState {
+                    case .own: MSChip(text: "Key của bạn", tone: .fine)
+                    case .owner: MSChip(text: "Key do chủ app cấp", tone: .fine)
+                    case .missing: MSChip(text: "Chưa có key", tone: .problem)
+                    }
+                    Spacer()
+                    if keyState == .own {
+                        Button("Xoá key của bạn") {
+                            SharedStore.apiKey = nil
+                            keyState = KeyState.current
+                            keyNote = "Đã xoá key của bạn."
+                        }
+                        .buttonStyle(MSButtonStyle(kind: .danger, height: 28))
+                    }
+                }
+                HStack(spacing: 8) {
+                    SecureField(keyState == .missing ? "Dán key bắt đầu bằng sk-" : "Dán key khác để thay", text: $keyText)
+                        .modifier(MSField())
+                        .onSubmit { saveKey() }
+                    Button("Lưu key") { saveKey() }
+                        .buttonStyle(MSButtonStyle(kind: keyState == .missing ? .primary : .secondary))
+                        .disabled(keyText.isBlank)
+                    Button(testing ? "Đang thử…" : "Thử dịch") { test() }
+                        .buttonStyle(MSButtonStyle(kind: .secondary))
+                        .disabled(testing || keyState == .missing)
+                }
+                hint(keyNote.isEmpty ? keyHint : keyNote)
+                if !testResult.isEmpty {
+                    MSNote(text: testResult, tone: testFailed ? .problem : .fine)
+                }
+            }
+        }
+    }
+
+    private var keyHint: String {
+        switch keyState {
+        case .own: return "Lưu trên máy Mac này, chỉ gửi tới OpenAI."
+        case .owner: return "Chủ app cấp kèm quyền dùng, không hiển thị. Không cần dán key."
+        case .missing: return "Lấy key ở platform.openai.com › API keys."
+        }
+    }
+
+    private func saveKey() {
+        let key = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        SharedStore.apiKey = key
+        keyText = ""
+        keyState = KeyState.current
+        keyNote = key.hasPrefix("sk-") ? "Đã lưu key. Bấm Thử dịch để kiểm tra." : "Đã lưu, nhưng key OpenAI thường bắt đầu bằng sk-. Bấm Thử dịch để kiểm tra."
+    }
+
+    private func test() {
+        guard let key = SharedStore.apiKey else { return }
+        testing = true
+        testResult = ""
+        let chosen = TranslationModel(rawValue: model) ?? .sol
+        Task {
+            do {
+                let result = try await Translator(apiKey: key, model: chosen)
+                    .translate("Bên em gửi báo giá trước 4 giờ chiều nay nhé.", to: Language.named("en") ?? Language.all[0], checkMeaning: true)
+                testFailed = false
+                testResult = "Dịch được (\(chosen.label)): \(result.text)" + (result.meaning.map { "\nNghĩa: \($0)" } ?? "")
+            } catch {
+                testFailed = true
+                testResult = MacInfo.onMac(error.localizedDescription)
+            }
+            testing = false
+        }
+    }
+
+    // MARK: Khi dịch
+
+    private var translating: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            MSSection(title: "Tin của bạn") {
+                MSRow(title: "Dịch sang", detail: "Tự động: theo tiếng đối tác vừa viết (tin bạn dịch bằng Đọc tin).") {
+                    Picker("Dịch sang", selection: $targetCode) {
+                        Text("Tự động theo đối tác").tag(Language.autoCode)
+                        Divider()
+                        ForEach(Language.all, id: \.code) { language in
+                            Text("\(MacInfo.title(language.name)) · \(language.label)").tag(language.code)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                MSDivider()
+                MSRow(title: "Giọng văn") {
+                    MSSegmented(selection: $tone, options: Tone.allCases.map { ($0.rawValue, $0.label) })
+                        .frame(width: 300)
+                        .onChange(of: tone) { _ in SharedStore.clearIncomingCache() }
+                }
+                MSDivider()
+                MSRow(title: "Kiểm tra nghĩa", detail: "Dòng Nghĩa (dịch ngược sang tiếng Việt) dưới bản dịch tin bạn gửi.") {
+                    Toggle("Kiểm tra nghĩa", isOn: $checkMeaning).labelsHidden().toggleStyle(.switch)
+                }
+                MSDivider()
+                MSRow(title: "Tự thay vào ô chat", detail: "Không bao giờ tự gửi. Tắt: bản dịch được chép sẵn, bấm Thay vào ô chat hoặc ⌘V.") {
+                    Toggle("Tự thay vào ô chat", isOn: $autoReplace).labelsHidden().toggleStyle(.switch)
+                }
+            }
+            MSSection(title: "Ngữ cảnh") {
+                MSRow(title: "Cuộc mới",
+                      detail: contextNote.isEmpty ? "MSTrans nhớ tin đã dịch trong 45 phút để xưng hô đúng. Sang người khác thì bấm Quên." : contextNote) {
+                    Button("Quên các tin đã nhớ") {
+                        SharedStore.clearContext()
+                        contextNote = "Đã quên. Tin dịch tiếp theo không kèm tin cũ."
+                    }
+                    .buttonStyle(MSButtonStyle(kind: .secondary))
+                }
+            }
+        }
+    }
+
+    // MARK: Về bạn
+
+    private var aboutYou: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            MSSection(title: "Xưng hô") {
+                MSRow(title: "Giới tính", detail: "Cho tiểu từ lịch sự đúng (tiếng Thái, Nhật, Hàn…).") {
+                    MSSegmented(selection: $gender, options: [(0, "Không nêu"), (1, "Nam"), (2, "Nữ")])
+                        .frame(width: 250)
+                        .onChange(of: gender) { _ in SharedStore.clearIncomingCache() }
+                }
+                MSDivider()
+                field("Xưng hô", "Ví dụ: tôi xưng em, gọi đối tác là anh", text: $addressing)
+                field("Công việc của bạn", "Ví dụ: Lan, phụ trách mua hàng, nhập hoa quả từ Trung Quốc", text: $profile)
+            }
+            MSSection(title: "Thuật ngữ riêng") {
+                hint("Mỗi dòng một thuật ngữ, luôn dịch như vậy: 主轴 = trục chính. Một từ thì giữ nguyên, ví dụ FOB.")
+                MSEditor(text: $glossary, minHeight: 130)
+                    .onChange(of: glossary) { _ in SharedStore.clearIncomingCache() }
+            }
+        }
+    }
+
+    private func field(_ title: String, _ placeholder: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.system(size: 13, weight: .medium)).foregroundColor(MS.ink)
+            TextField(placeholder, text: text)
+                .modifier(MSField())
+                .onChange(of: text.wrappedValue) { _ in SharedStore.clearIncomingCache() }
+        }
+    }
+
+    // MARK: Hội thoại
+
+    private var conversation: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            if !Conversations.available {
+                MSNote(text: "Hội thoại cần macOS 14 (Sonoma) trở lên. Các phím Đọc tin, Soạn tin vẫn chạy trên máy này.", tone: .attention)
+            }
+            MSSection(title: "Micro") {
+                MSRow(title: "Quyền dùng micro", detail: microphone.detail) {
+                    HStack(spacing: 8) {
+                        MSChip(text: microphone.chip, tone: microphone.tone)
+                        if microphone == .denied {
+                            Button("Mở cài đặt Micro") { MacInfo.openMicrophoneSettings() }
+                                .buttonStyle(MSButtonStyle(kind: .primary))
+                        }
+                    }
+                }
+            }
+            MSSection(title: "Soniox") {
+                keyField("Key Soniox", text: $sonioxKey, owner: SharedStore.Key.ownerSonioxKey)
+                hint("Cho Cách dịch Soniox: chữ và bản dịch chạy ngay khi mọi người đang nói, khoảng 0,2 USD mỗi giờ. Key chỉ lưu trên máy Mac này.")
+                link("Lấy key ở console.soniox.com", "https://console.soniox.com")
+            }
+            MSSection(title: "Giọng Google") {
+                keyField("Key Google Cloud", text: $googleKey, owner: SharedStore.Key.ownerGoogleKey)
+                hint("Giọng Aoede (nữ), Charon (nam): tiếng Việt tự nhiên. Miễn phí 1 triệu ký tự mỗi tháng (khoảng 20 giờ đọc), dự án Google cần gắn thanh toán.")
+                link("Bật Cloud Text-to-Speech API và tạo key", "https://console.cloud.google.com/apis/library/texttospeech.googleapis.com")
+            }
+            if Conversations.available {
+                Button("Mở cửa sổ Hội thoại") { AppDelegate.shared?.showConversation() }
+                    .buttonStyle(MSButtonStyle(kind: .secondary))
+            }
+        }
+    }
+
+    private func keyField(_ placeholder: String, text: Binding<String>, owner: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SecureField(placeholder, text: text).modifier(MSField())
+            if text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && SharedStore.ownerGave(owner) {
+                MSChip(text: "Đang dùng key do chủ app cấp", tone: .fine)
+            }
+        }
+    }
+
+    private func link(_ title: String, _ address: String) -> some View {
+        Button(title + " ↗") {
+            if let url = URL(string: address) { NSWorkspace.shared.open(url) }
+        }
+        .buttonStyle(MSButtonStyle(kind: .quiet, height: 26))
+        .padding(.leading, -8)
+    }
+
+    // MARK: Phím tắt và quyền
+
+    private var keysAndPermission: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            MSSection(title: "Phím tắt") {
+                MSRow(title: "Đọc tin", detail: "Bôi đen tin của đối tác rồi bấm: bản dịch tiếng Việt hiện cạnh con trỏ chuột.") {
+                    KeyCap(text: HotKeys.read.label)
+                }
+                MSDivider()
+                MSRow(title: "Soạn tin", detail: "Gõ tiếng Việt trong ô chat rồi bấm: bản dịch thay vào ô (chưa gửi), kèm Nghĩa và Hoàn tác.") {
+                    KeyCap(text: HotKeys.write.label)
+                }
+                if Conversations.available {
+                    MSDivider()
+                    MSRow(title: "Hội thoại", detail: "Mở cửa sổ Hội thoại từ bất kỳ app nào. Trong cửa sổ: giữ Space để nói, ⌘↩ để bắt đầu hoặc dừng nghe.") {
+                        KeyCap(text: HotKeys.conversation.label)
+                    }
+                }
+            }
+            MSSection(title: "Trợ năng") {
+                MSRow(title: "Quyền Trợ năng",
+                      detail: "Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Trợ năng › bật MSTrans. Sau mỗi bản mới, nếu phím không chạy: xoá MSTrans khỏi danh sách (nút −) rồi bật lại.") {
+                    if trusted {
+                        MSChip(text: "Đã bật", tone: .fine)
+                    } else {
+                        Button("Mở cài đặt") {
+                            ChatBox.askForTrust()
+                            ChatBox.openAccessibilitySettings()
+                        }
+                        .buttonStyle(MSButtonStyle(kind: .primary))
+                    }
+                }
+            }
+            if LoginItem.available {
+                MSSection(title: "Khởi động") {
+                    MSRow(title: "Mở khi đăng nhập máy Mac", detail: loginNote.isEmpty ? nil : loginNote) {
+                        Toggle("Mở khi đăng nhập", isOn: Binding(get: { launchAtLogin }, set: { on in
+                            if let problem = LoginItem.set(on) { loginNote = problem }
+                            launchAtLogin = LoginItem.enabled
+                        }))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Quyền dùng
+
+    private var access: some View {
+        MSSection(title: "Chủ app cấp quyền") {
+            MSRow(title: Access.shared.active ? "Được dùng" : "Chưa được dùng",
+                  detail: Access.shared.active ? (Access.shared.email.isEmpty ? nil : Access.shared.email) : MacInfo.lockedMessage) {
+                HStack(spacing: 8) {
+                    MSChip(text: Access.shared.active ? "Đã duyệt" : "Bị khoá", tone: Access.shared.active ? .fine : .problem)
+                    Button("Mở") { AppDelegate.shared?.showAccess() }
+                        .buttonStyle(MSButtonStyle(kind: .secondary))
+                }
+            }
+        }
+    }
+
+    // MARK: Pieces
+
+    private func hint(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundColor(MS.muted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A shortcut as printed on a key.
+struct KeyCap: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 13, weight: .semibold, design: .rounded))
+            .foregroundColor(MS.ink)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: MS.radiusSM, style: .continuous).fill(MS.surface2))
+            .overlay(RoundedRectangle(cornerRadius: MS.radiusSM, style: .continuous).strokeBorder(MS.line, lineWidth: 1))
+    }
+}
+
+/// Whether macOS lets MSTrans use the microphone (Hội thoại).
+enum MicrophoneState: Equatable {
+    case allowed, denied, notAsked
+
+    static var current: MicrophoneState {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return .allowed
+        case .notDetermined: return .notAsked
+        default: return .denied
+        }
+    }
+
+    var chip: String {
+        switch self {
+        case .allowed: return "Đã cho phép"
+        case .denied: return "Bị chặn"
+        case .notAsked: return "Chưa hỏi"
+        }
+    }
+
+    var tone: MSTone {
+        switch self {
+        case .allowed: return .fine
+        case .denied: return .problem
+        case .notAsked: return .quiet
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .allowed: return "Hội thoại nghe được mọi người trong phòng."
+        case .denied: return "Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Micro › bật MSTrans."
+        case .notAsked: return "macOS hỏi lần đầu bạn bấm Nghe trong cửa sổ Hội thoại."
+        }
+    }
+}

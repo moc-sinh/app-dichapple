@@ -2,6 +2,7 @@ import AVFoundation
 
 /// The iPhone's own voices: free, made on the phone, and turned into 24 kHz mono PCM16 like
 /// OpenAI's, so they are queued, played and kept out of the microphone the same way.
+@available(macOS 14.0, *)
 enum AppleVoice {
     enum Failure: LocalizedError {
         case noVoice(String)

@@ -4,6 +4,44 @@
 `claude/funny-gates-s6pl2c` (PR #1 nháp vào `claude/stoic-hopper-f60iid`) của repo `moc-sinh/app-dichapple`.
 Không có thay đổi nào chưa commit. Lịch sử trò chuyện không sang được tài khoản khác: file này là bàn giao.
 
+> **03/12/2026, nhánh `claude/iphone-update-f3f86f`:** iPhone 1.18.0 và Android 1.8.0. Gồm tiếng Lào và Khmer, Luna
+> dịch tin gửi đi sát nghĩa hơn, chủ app cấp quyền dùng app (`docs/HUONG-DAN-CAP-QUYEN.md`), và nút ↻ trên thanh
+> Dịch của bàn phím (đọc lại ô khi gõ không ra tiếng Việt, hay gặp trên trình duyệt). Xem `docs/BAN-GIAO-IPHONE.md`.
+>
+> **Điểm dừng 03/12/2026, 18:00 UTC:** PR nháp https://github.com/moc-sinh/app-dichapple/pull/4 (nhánh trên vào
+> `mstrans/auto-screen-translate`), đầu nhánh `2cda9c2`. CI xanh hết (iOS build + keyboard-smoke, Android, máy chủ cấp
+> quyền), không xung đột, chưa merge.
+> - IPA iPhone 1.18.0: artifact `MSTrans-ipa` của lượt iOS 47158687536 (artifact 15754600371).
+> - APK Android 1.8.0 (versionCode 20): Release nháp `test-android-1.8.0-20`, phải đăng nhập GitHub mới tải được.
+>   Đã kiểm tra: apksigner v2 hợp lệ, cùng chứng chỉ với 1.6.0 (`ff13e1b4…`), resources.arsc không nén và căn 4 byte,
+>   SHA-256 `b156db02…0a8b52`.
+> - **Còn dở:** Minh cài APK trên Xiaomi Android 14 báo "gói không hợp lệ". File trên GitHub đúng, nghi máy tải về trang
+>   lỗi của GitHub (chưa đăng nhập, mở link trong Zalo) thay vì APK. Chờ Minh báo dung lượng file tải về, hoặc đồng ý
+>   mở công khai Release (prerelease, không phải latest).
+> - Chưa làm: thử trên máy thật; Minh chưa tạo máy chủ cấp quyền và secret `MSTRANS_ACCESS_URL` (chưa có thì app chạy như cũ).
+>
+> **Bàn giao 04/12/2026** (Minh chuyển sang Claude trên máy tính):
+> 1. **Máy chủ cấp quyền:** đang hướng dẫn Minh Phần A của `docs/HUONG-DAN-CAP-QUYEN.md`, từng đoạn một, chờ Minh
+>    báo "xong 1" (A1–A2: tạo Sheet, mở Apps Script). Đã khuyên làm bằng Gmail cá nhân (Workspace công ty hay chặn
+>    "Bất kỳ ai", mục D2), email công ty của Minh chỉ điền ở ô **Email nhận yêu cầu duyệt** trong Sheet, không đưa vào
+>    repo. Tiếp theo: A3 dán `server/MSTransAccess.gs`, A4 chạy `setup`, A5 triển khai Ứng dụng web (Tôi / Bất kỳ ai),
+>    A6 chép URL, A7 điền email; Phần B: Minh thêm secret `MSTRANS_ACCESS_URL`, rồi chạy lại workflow Android
+>    (`workflow_dispatch`) và iOS (`-f testflight=false`) để có bản có khoá.
+> 2. **APK trên Xiaomi Android 14 báo "gói không hợp lệ":** Minh nói đang có bản "1.7.17" số 27. GitHub không có bản
+>    Android nào như vậy (chỉ 1.2.0–1.6.0 công khai, 1.7.0 số 15–18, 1.8.0 số 19–20). Nếu máy có versionCode 27, Android
+>    từ chối số 20. Chờ Minh xem Cài đặt › Ứng dụng › MSTrans › Phiên bản. Hướng xử lý: gỡ app rồi cài (mất key), hoặc
+>    đổi `versionCode` trong `android/app/build.gradle.kts` thành `run_number + 100` (lưu ý nhánh giao hàng vẫn đánh số
+>    cũ cho tới khi merge).
+>
+> **Đã xong 04/12/2026, 10:30 (giờ VN):**
+> - Máy chủ cấp quyền chạy: Sheet "MSTrans – Quyền dùng" trong Gmail cá nhân của Minh, Ứng dụng web (Tôi / Bất kỳ ai),
+>   email duyệt là email công ty (chỉ trong Sheet). Secret `MSTRANS_ACCESS_URL` đã thêm.
+> - Xiaomi thật ra có 1.8.0 **số 31** (dựng trên máy tính, cài qua USB lúc 01:39), cùng khoá `ff13e1b4…`, không có từ điển
+>   lớn. `android.yml` nay đánh số `run_number + 100` (commit `6bc2cd5`): bản 1.8.0 **số 122** (Release nháp
+>   `test-android-1.8.0-122`) đã cài đè qua USB, giữ dữ liệu; xin quyền, mã 6 số, email duyệt, Duyệt: đều chạy trên máy thật.
+> - IPA iPhone 1.18.0 có khoá: artifact `MSTrans-ipa` của lượt iOS 47256077917 (artifact 15805541696), CI xanh.
+> - Chưa thử: thu hồi rồi cấp lại; iPhone thật. Minh gửi APK 122 cho một người dùng khác.
+>
 > **Việc đang làm từ 25/11/2026:** Android 1.7.0 tự động dịch màn hình (Taobao, 1688…) trên nhánh riêng
 > `mstrans/auto-screen-translate`. Bàn giao riêng ở `docs/CHECKPOINT-DICH-MAN-HINH.md` (đọc file đó trước).
 > 26/11/2026, 00:45: đã có mã và test của tính năng (bản 1.7.0, build và lint được trên máy Windows có SDK), cài đè

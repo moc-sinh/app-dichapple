@@ -1,0 +1,201 @@
+name: macOS
+
+# Every push that touches the Mac app or the translating core it shares with the iPhone, on a Mac: the core's
+# tests, MSTrans.app for both Apple-silicon and Intel Macs, the app's own self-check (no OpenAI request, no
+# request to the owner's server), pictures of its windows (sample text only), then a DRAFT release with the zip
+# and its SHA-256: not public, only people with write access to the repository see it. Nothing is published for
+# everyone from here until the owner says so.
+on:
+  push:
+    paths:
+      - "macos/**"
+      - "Shared/**"
+      - "App/Conversation/**"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # An Intel Mac, as for the iPhone build (GitHub's Apple-silicon Macs were short). It builds for both kinds.
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      # The same tests the iPhone build runs on the shared core: language detection and "Tự động theo đối tác",
+      # the streamed answer, the owner's approval against a scripted server.
+      - name: Core tests
+        run: |
+          swiftc -O Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/LanguageDetector.swift \
+            Tests/Language/main.swift -o language-tests
+          ./language-tests
+          swiftc -O Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/Translator.swift \
+            Tests/Stream/main.swift -o stream-tests
+          ./stream-tests
+          swiftc -O Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/Access.swift \
+            Tests/Access/main.swift -o access-tests
+          ./access-tests
+
+      # Hội thoại's parts that need no microphone, as the iPhone build tests them: sentence cutting, phantom
+      # text, echo, live translation events, the speech services' forms.
+      - name: Conversation tests
+        run: |
+          swiftc -O Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/LanguageDetector.swift \
+            Shared/Translator.swift App/Conversation/PCM.swift App/Conversation/SpeechSegmenter.swift \
+            App/Conversation/TranscriptFilter.swift App/Conversation/LiveTranslation.swift App/Conversation/SonioxTranslation.swift \
+            App/Conversation/SpeechServices.swift App/Conversation/GoogleVoice.swift App/Conversation/ConversationCost.swift \
+            App/Conversation/Trade.swift Tests/Conversation/main.swift -o conversation-tests
+          ./conversation-tests
+
+      - name: Generate project
+        working-directory: macos
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      # The build number is the run number, shown in the menu as "MSTrans 1.0.0 (12)".
+      - name: Build MSTrans.app (Apple silicon and Intel)
+        working-directory: macos
+        env:
+          # The owner's access server (docs/HUONG-DAN-CAP-QUYEN.md); empty: no approval asked.
+          MSTRANS_ACCESS_URL: ${{ secrets.MSTRANS_ACCESS_URL }}
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild -project MSTransMac.xcodeproj -scheme MSTrans -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath build/dd \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} MSTRANS_ACCESS_URL="$MSTRANS_ACCESS_URL" \
+            build 2>&1 | tee build/xcodebuild.log | tail -30
+          echo "Warnings:"
+          grep -E ": warning: " build/xcodebuild.log | grep -E "/(macos/Sources|Shared)/" | sed "s|$GITHUB_WORKSPACE/||" | sort -u | head -60 \
+            > build/warnings.txt || true
+          cat build/warnings.txt
+          sed 's/^/::warning::/' build/warnings.txt
+
+      # A failed build: its errors on the run's page, readable without the whole log.
+      - name: Show compile errors
+        if: failure()
+        working-directory: macos
+        run: |
+          [ -f build/xcodebuild.log ] || exit 0
+          grep -E ": error: |error: " build/xcodebuild.log | sed "s|$GITHUB_WORKSPACE/||" | sort -u | head -60 > build/errors.txt || true
+          cat build/errors.txt
+          sed 's/^/::error::/' build/errors.txt
+
+      - name: Check the app
+        working-directory: macos
+        env:
+          HAS_ACCESS_URL: ${{ secrets.MSTRANS_ACCESS_URL != '' }}
+        run: |
+          APP=build/dd/Build/Products/Release/MSTrans.app
+          ARCHS=$(lipo -archs "$APP/Contents/MacOS/MSTrans")
+          echo "Architectures: $ARCHS"
+          [[ "$ARCHS" == *arm64* && "$ARCHS" == *x86_64* ]] || { echo "::error::Not built for both Apple silicon and Intel: $ARCHS"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          plutil -lint "$APP/Contents/Info.plist"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")
+          [ "$(/usr/libexec/PlistBuddy -c "Print :LSUIElement" "$APP/Contents/Info.plist")" = "true" ] || { echo "::error::LSUIElement missing"; exit 1; }
+          echo "MSTrans $VERSION ($BUILD)"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "MSTRANS_BUILD=$BUILD" >> "$GITHUB_ENV"
+          # The access address is checked, never printed.
+          URL=$(/usr/libexec/PlistBuddy -c "Print :MSTransAccessURL" "$APP/Contents/Info.plist" 2>/dev/null || true)
+          if [ "$HAS_ACCESS_URL" = "true" ]; then
+            [[ "$URL" == https://script.google.com/* ]] || { echo "::error::The owner's access address is not in the app"; exit 1; }
+            echo "Access address: built in"
+          else
+            echo "::warning::No MSTRANS_ACCESS_URL secret: this build asks nobody's approval"
+          fi
+          du -sh "$APP"
+
+      - name: Self-check
+        working-directory: macos
+        env:
+          HAS_ACCESS_URL: ${{ secrets.MSTRANS_ACCESS_URL != '' }}
+        run: |
+          APP=build/dd/Build/Products/Release/MSTrans.app
+          "$APP/Contents/MacOS/MSTrans" --self-check > build/self-check.log 2>&1 &
+          PID=$!
+          ( sleep 120; kill -9 $PID 2>/dev/null ) &
+          GUARD=$!
+          set +e
+          wait $PID
+          CODE=$?
+          set -e
+          kill $GUARD 2>/dev/null || true
+          cat build/self-check.log
+          grep "^FAIL " build/self-check.log | sed 's/^/::error::/' || true
+          [ $CODE -eq 0 ] || { echo "::error::Self-check failed (exit $CODE)"; exit 1; }
+          grep -q " passed, 0 failed" build/self-check.log || { echo "::error::Self-check did not finish"; exit 1; }
+          if [ "$HAS_ACCESS_URL" = "true" ]; then
+            grep -q "^ACCESS_BUILT_IN=yes" build/self-check.log || { echo "::error::The app does not see the owner's access address"; exit 1; }
+          fi
+
+      # Pictures of the popup, each page of Cài đặt, Cửa sổ dịch, Xin quyền dùng and Hội thoại (light and dark),
+      # to look at without a Mac.
+      - name: Screens
+        working-directory: macos
+        continue-on-error: true
+        run: |
+          APP=build/dd/Build/Products/Release/MSTrans.app
+          mkdir -p build/screens
+          "$APP/Contents/MacOS/MSTrans" --screens "$PWD/build/screens" &
+          PID=$!
+          ( sleep 90; kill -9 $PID 2>/dev/null ) &
+          GUARD=$!
+          set +e
+          wait $PID
+          CODE=$?
+          set -e
+          kill $GUARD 2>/dev/null || true
+          ls -l build/screens
+          [ $CODE -eq 0 ] || echo "::warning::Screens ended with $CODE"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MSTrans-macos-screens
+          path: macos/build/screens
+          retention-days: 30
+          if-no-files-found: ignore
+
+      # ditto keeps the app's signature whole inside the zip (a plain zip can break it: "MSTrans is damaged").
+      - name: Package
+        working-directory: macos
+        run: |
+          NAME="MSTrans-$VERSION-macOS"
+          mkdir -p "pkg/$NAME"
+          ditto build/dd/Build/Products/Release/MSTrans.app "pkg/$NAME/MSTrans.app"
+          cp docs/HUONG-DAN-CAI-MAC.txt "pkg/$NAME/HUONG-DAN-CAI-MAC.txt"
+          codesign --verify --deep --strict "pkg/$NAME/MSTrans.app"
+          ditto -c -k --sequesterRsrc --keepParent "pkg/$NAME" "$NAME.zip"
+          SHA=$(shasum -a 256 "$NAME.zip" | cut -d' ' -f1)
+          echo "$SHA  $NAME.zip" > "$NAME.zip.sha256"
+          echo "ZIP=$NAME.zip" >> "$GITHUB_ENV"
+          echo "::notice title=macOS zip::$NAME.zip sha256 $SHA ($(stat -f%z "$NAME.zip") bytes)"
+
+      - name: Keep the test build private (draft release)
+        working-directory: macos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="test-macos-$VERSION-$MSTRANS_BUILD"
+          gh release create "$TAG" "$ZIP" "$ZIP.sha256" --draft --prerelease --target "$GITHUB_SHA" \
+            --title "Thử nghiệm MSTrans macOS $VERSION (bản $MSTRANS_BUILD)" \
+            --notes "Bản thử nghiệm, không công khai, từ ${GITHUB_SHA:0:7} (nhánh $GITHUB_REF_NAME). Giải nén rồi kéo MSTrans vào thư mục Applications; xem HUONG-DAN-CAI-MAC.txt."
+          echo "::notice title=Draft release::$TAG"
