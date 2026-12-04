@@ -21,11 +21,13 @@ rồi chép MSTrans.exe mới đè lên tệp cũ. Cài đặt, phím tắt, t�
 
 Dùng hằng ngày
 --------------
-- Đọc tin: bôi đen tin của đối tác trong Zalo/WhatsApp rồi bấm phím Đọc tin
+- Đọc tin (mặc định Ctrl+Alt+T): bôi đen tin của đối tác trong Zalo/WhatsApp rồi bấm phím
   -> hiện bản dịch tiếng Việt.
-- Soạn tin: gõ tiếng Việt trong ô chat rồi bấm phím Soạn tin
-  -> MSTrans dịch và thay vào ô chat (chưa gửi). Bên dưới có dòng "Nghĩa: ..."
-  là bản dịch ngược để bạn kiểm tra ý. Muốn lấy lại câu tiếng Việt: bấm "Hoàn tác".
+- Soạn tin (mặc định Ctrl+Alt+N): gõ tiếng Việt trong ô chat rồi bấm phím
+  -> hiện bản dịch, bấm "Thay vào ô chat" để thay câu tiếng Việt bằng bản dịch (chưa gửi).
+  Muốn tự thay luôn: Cài đặt -> Dịch -> bật "Dịch xong tự thay vào ô chat".
+  Dòng "Nghĩa: ..." là bản dịch ngược để bạn kiểm tra ý trước khi gửi.
+  Đã thay mà muốn lấy lại câu tiếng Việt: bấm "Hoàn tác".
 - Tiếng dịch ra mặc định là "Tự động theo đối tác": MSTrans nhìn tin đối tác gửi
   để chọn tiếng (Trung, Thái, Lào, Khmer, Anh...). Có thể chọn cố định trong Cài đặt.
 - Cài đặt -> Dịch -> "Về bạn": điền giới tính, cách xưng hô, công việc

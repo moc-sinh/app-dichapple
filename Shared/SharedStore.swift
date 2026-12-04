@@ -10,7 +10,13 @@ struct ChatLine: Codable, Equatable {
 
 /// Settings and context shared by the app and the keyboard (App Group).
 enum SharedStore {
+    #if os(macOS)
+    /// The Mac app has no keyboard to share with: its own preferences (an App Group outside the
+    /// sandbox would make macOS ask the user about "data from other apps").
+    static let defaults = UserDefaults.standard
+    #else
     static let defaults = UserDefaults(suiteName: Config.appGroup) ?? .standard
+    #endif
 
     enum Key {
         static let apiKey = "apiKey"
