@@ -49,6 +49,17 @@ final class Translate {
         task = Task { await self.runWrite(id) }
     }
 
+    /// Revocation/quit invalidates partial and final callbacks as well as the network task.
+    func cancel() {
+        task?.cancel()
+        task = nil
+        job = UUID()
+        pending = nil
+        undoable = nil
+        shown = ""
+        popup.hide()
+    }
+
     private func begin() -> UUID {
         task?.cancel()
         job = UUID()
@@ -61,7 +72,7 @@ final class Translate {
 
     private func runRead(_ id: UUID) async {
         guard let key = ready("Đọc tin") else { return }
-        guard let capture = await ChatBox.captureSelection() else {
+        guard let capture = await ChatBox.captureSelection(isCurrent: { id == self.job }) else {
             guard id == job else { return }
             say("Đọc tin", "Bôi đen tin của đối tác rồi bấm \(HotKeys.read.label): MSTrans dịch tin đó sang tiếng Việt.")
             return
@@ -115,7 +126,7 @@ final class Translate {
 
     private func runWrite(_ id: UUID) async {
         guard let key = ready("Soạn tin") else { return }
-        guard let capture = await ChatBox.captureDraft() else {
+        guard let capture = await ChatBox.captureDraft(isCurrent: { id == self.job }) else {
             guard id == job else { return }
             say("Soạn tin", "Bấm vào ô soạn tin có câu tiếng Việt (hoặc bôi đen câu cần dịch) rồi bấm \(HotKeys.write.label).")
             return
@@ -183,14 +194,14 @@ final class Translate {
         if MacStore.autoReplace {
             model.status = "Đang thay vào ô chat…"
             popup.update()
-            let result = await ChatBox.replace(state.capture, with: translation)
+            let result = await ChatBox.replace(state.capture, with: translation, isCurrent: { id == self.job })
             guard id == job else { return }
             replaced(result, state.capture, translation)
         } else {
             ChatBox.copy(translation)
-            pending = (state.capture, translation)
-            model.canApply = true
-            model.status = "Đã chép bản dịch · bấm Thay vào ô chat, hoặc ⌘V để dán."
+            pending = state.capture.canReplace ? (state.capture, translation) : nil
+            model.canApply = state.capture.canReplace
+            model.status = state.capture.canReplace ? "Đã chép bản dịch · bấm Thay vào ô chat, hoặc ⌘V để dán." : "Đã chép bản dịch · chọn đúng ô chat rồi ⌘V để dán."
             popup.update(keepOpen: 45)
         }
     }
@@ -209,11 +220,9 @@ final class Translate {
                 model.canUndo = true
             }
         case .changed:
-            ChatBox.copy(translation)
-            model.status = "Ô chat đã khác lúc bấm dịch nên MSTrans không thay. Bản dịch đã chép: ⌘V để dán."
+            model.status = "Ô chat đã khác lúc bấm dịch nên MSTrans không thay. Bấm Sao chép để tự dán vào đúng ô."
         case .focusChanged:
-            ChatBox.copy(translation)
-            model.status = "Bạn đã chuyển sang ô hoặc cửa sổ khác nên MSTrans không thay. Bản dịch đã chép: ⌘V để dán."
+            model.status = "Không xác nhận được đúng ô chat ban đầu nên MSTrans không thay. Bấm Sao chép để tự dán vào đúng ô."
         }
         popup.update(keepOpen: 30)
     }
@@ -238,7 +247,7 @@ final class Translate {
         popup.update()
         let id = job
         Task {
-            let result = await ChatBox.replace(capture, with: translation)
+            let result = await ChatBox.replace(capture, with: translation, isCurrent: { id == self.job })
             guard id == self.job else { return }
             self.replaced(result, capture, translation)
         }
@@ -264,7 +273,7 @@ final class Translate {
         task = Task {
             let box = ChatCapture(pid: capture.pid, appName: capture.appName, element: capture.element, text: translation,
                                   origin: .box, readable: capture.readable)
-            let result = await ChatBox.replace(box, with: original)
+            let result = await ChatBox.replace(box, with: original, isCurrent: { id == self.job })
             guard id == self.job else { return }
             model.busy = false
             switch result {

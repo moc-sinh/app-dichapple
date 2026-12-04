@@ -1,3 +1,15 @@
+# Codex tiếp tục — Windows và Mac 05/12/2026
+
+- Nguồn hiện tại: `D:/Claude/worktrees/mstrans-windows-conversation`, nhánh `codex/mstrans-windows-conversation`. Giữ nguyên worktree checkpoint ban đầu.
+- Mac đã có mã mời (dán cả tin nhắn được), email là cách dự phòng. Có kiểm tra phản hồi quyền cũ không ghi đè lần mở khoá mới.
+- Đã giới hạn/tuần tự hoá hàng đợi âm thanh, cập nhật giao thức Soniox/OpenAI, thêm hủy thật khi mất quyền và giữ phần chữ cuối khi dừng.
+- Có chặn mở mic sau khi đã đóng hộp quyền; chặn kết quả muộn; báo lỗi lưu biên bản; không để tóm tắt cũ tạo lại/xóa đè dữ liệu mới. Phím dịch không tự dán khi không xác nhận đúng ô chat/clipboard.
+- Mac build6 (3429b7f) đã qua CI universal arm64+x86_64, chữ ký ad-hoc, 54 tự kiểm, 252 kiểm tra Hội thoại, 5 giao thức, 116 quyền, 1320 streaming. Các sửa vòng đời bổ sung sau build6 đang được kiểm chứng ở lượt cuối.
+- Đo offline build6: xử lý180giây âm thanh tổng hợp trong0,074giây;20.000 gói phụ đề trong0,204giây. Đây là đo bộ xử lý tại máy, không phải độ trễ dịch qua mạng/API.
+- Trạng thái CI, gói cuối, SHA và nghiệm thu: `D:/Claude/MSTrans-macOS/2026-12-05/VERIFICATION.md`. Luôn xem báo cáo này trước khi cài; các mục Chưa làm cũ bên dưới đã được cập nhật bằng mục hiện tại.
+- Chưa nghiệm thu thiết bị Mac thật, micro/loa/chat thật hay API có tính phí. Chưa ký Developer ID/notarize; chưa triển khai Apps Script thật.
+
+---
 # MSTrans cho Mac — Checkpoint 05/12/2026
 
 ## Là gì

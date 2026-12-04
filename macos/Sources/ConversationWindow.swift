@@ -68,12 +68,12 @@ final class ConversationHost {
     private var monitor: Any?
 
     init() {
-        model = ConversationModel()
+        model = ConversationModel(hasAccess: { Conversations.allowed })
         press = TalkPress()
     }
 
     /// Dịch liền cannot speak every language: Tôi nói waits for Chính xác then.
-    var canTalk: Bool { !(model.engine == .live && !model.liveSpeaksPartner) }
+    var canTalk: Bool { !model.finishingCapture && !(model.engine == .live && !model.liveSpeaksPartner) }
 
     /// Space held down in the Hội thoại window is Tôi nói (not while typing in one of its boxes).
     func attach(to window: NSWindow) {
@@ -112,13 +112,18 @@ final class ConversationHost {
             AppDelegate.shared?.showAccess()
             return
         }
-        Task { await model.start() }
+        model.requestStart()
     }
 
-    /// The window closed or MSTrans lost its approval.
+    /// Closing the window preserves the last spoken words for the minutes.
     func stop() {
         press.reset()
-        if model.running || model.starting || model.talking { model.stop() }
+        model.stop()
+    }
+
+    func abort() {
+        press.reset()
+        model.abort()
     }
 
     func detach() {
@@ -184,7 +189,10 @@ struct ConversationWindowView: View {
         .onChange(of: model.talking) { _, talking in
             if !talking, !model.starting { host.press.reset() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .accessLost)) { _ in host.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: .accessLost)) { _ in host.abort() }
+        .onReceive(NotificationCenter.default.publisher(for: MeetingStore.failureNotification)) { notification in
+            if let message = notification.userInfo?["message"] as? String { model.problem = message }
+        }
     }
 
     private var entries: [ConversationModel.Entry] { demo ?? model.entries }
@@ -220,7 +228,7 @@ struct ConversationWindowView: View {
             Picker("Cách dịch", selection: $model.engine) {
                 ForEach(ConversationModel.Engine.allCases) { Text($0.title).tag($0) }
             }
-            .disabled(model.running || model.starting)
+            .disabled(model.running || model.starting || model.finishingCapture)
             Picker("Dịch lời đối phương", selection: $model.quality) {
                 ForEach(ConversationModel.Quality.allCases) { Text($0.title).tag($0) }
             }
@@ -508,7 +516,7 @@ private struct ListenControl: View {
 
     var body: some View {
         Button {
-            if model.running { model.stop() } else { listen() }
+            if model.running || model.starting { model.stop() } else { listen() }
         } label: {
             HStack(spacing: 10) {
                 ZStack {
@@ -525,7 +533,7 @@ private struct ListenControl: View {
                 }
                 .frame(width: 28, height: 28)
                 .animation(.easeOut(duration: 0.1), value: model.level)
-                Text(model.running ? "Dừng" : "Nghe")
+                Text(model.running || model.starting ? "Dừng" : model.finishingCapture ? "Đang chốt câu…" : "Nghe")
                     .font(.system(size: 15, weight: .semibold))
             }
             .foregroundColor(model.running ? MS.dangerInk : MS.onBrand)
@@ -537,9 +545,10 @@ private struct ListenControl: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(model.finishingCapture)
         .keyboardShortcut(.return, modifiers: .command)
-        .help(model.running ? "Dừng nghe (⌘↩)" : "Bắt đầu nghe (⌘↩)")
-        .accessibilityLabel(model.running ? "Dừng nghe" : "Bắt đầu nghe")
+        .help(model.running || model.starting ? "Dừng nghe (⌘↩)" : "Bắt đầu nghe (⌘↩)")
+        .accessibilityLabel(model.running || model.starting ? "Dừng nghe" : "Bắt đầu nghe")
     }
 }
 
@@ -947,6 +956,8 @@ private struct MeetingDetail: View {
     @State private var summarizing = false
     @State private var problem: String?
     @State private var confirming = false
+    @State private var summaryTask: Task<Void, Never>?
+    @State private var summaryJob = UUID()
 
     var body: some View {
         ScrollView {
@@ -975,7 +986,7 @@ private struct MeetingDetail: View {
                             Text("Đang tóm tắt…").font(.system(size: 13)).foregroundColor(MS.muted)
                         }
                     } else {
-                        Button("Tóm tắt cuộc họp này") { Task { await summarize() } }
+                        Button("Tóm tắt cuộc họp này") { beginSummary() }
                             .buttonStyle(MSButtonStyle(kind: .primary))
                     }
                     if let problem { MSNote(text: MacInfo.onMac(problem), tone: .problem) }
@@ -1018,6 +1029,7 @@ private struct MeetingDetail: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .confirmationDialog("Xoá cuộc họp này?", isPresented: $confirming) {
             Button("Xoá", role: .destructive) {
+                cancelSummary()
                 MeetingStore.delete(meeting)
                 deleted(meeting)
             }
@@ -1025,21 +1037,41 @@ private struct MeetingDetail: View {
         } message: {
             Text("Biên bản và tóm tắt bị xoá khỏi máy Mac này, không lấy lại được.")
         }
+        .onDisappear { cancelSummary() }
+        .onReceive(NotificationCenter.default.publisher(for: .accessLost)) { _ in cancelSummary() }
     }
 
-    private func summarize() async {
+    private func cancelSummary() {
+        summaryJob = UUID()
+        summaryTask?.cancel()
+        summaryTask = nil
+        summarizing = false
+    }
+
+    private func beginSummary() {
+        guard !summarizing, Conversations.allowed else { return }
+        summaryJob = UUID()
+        let id = summaryJob
+        summaryTask = Task { await summarize(id) }
+    }
+
+    private func summarize(_ id: UUID) async {
+        guard id == summaryJob, Conversations.allowed else { return }
         summarizing = true
         problem = nil
-        defer { summarizing = false }
+        let snapshot = meeting
+        defer { if id == summaryJob { summarizing = false } }
         do {
-            let summary = try await ConversationModel.summarize(meeting)
+            let summary = try await ConversationModel.summarize(snapshot)
+            guard id == summaryJob, !Task.isCancelled, Conversations.allowed, meeting.id == snapshot.id else { return }
             meeting.summary = summary.text
             var cost = meeting.cost ?? CostMeter()
             cost.used(summary.usage, by: summary.model)
             meeting.cost = cost
-            MeetingStore.save(meeting)
+            MeetingStore.saveExisting(meeting, replacing: snapshot)
             changed(meeting)
         } catch {
+            guard id == summaryJob, !Task.isCancelled, Conversations.allowed else { return }
             problem = error.localizedDescription
         }
     }

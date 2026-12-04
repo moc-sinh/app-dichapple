@@ -363,7 +363,19 @@ final class ConversationModel {
     private(set) var meeting = Meeting()
 
     @ObservationIgnored var services = ConversationServices.openAI
-    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let hasAccess: @MainActor () -> Bool
+    @ObservationIgnored private let permission: @MainActor () async -> Bool
+    @ObservationIgnored private let personalKey: @MainActor () -> String?
+    @ObservationIgnored private let openAudio: @MainActor (AudioIO, Bool) throws -> Void
+    @ObservationIgnored private let liveSession: @MainActor (String, String) -> LiveSession
+    @ObservationIgnored private let saveMeeting: @MainActor (Meeting) -> Void
+    @ObservationIgnored private var startGeneration = 0
+    @ObservationIgnored private var workGeneration = 0
+    @ObservationIgnored private var summaryJob: Task<(text: String, usage: TokenUsage?, model: TranslationModel), Error>?
+    @ObservationIgnored private var jobs: [UUID: Task<Void, Never>] = [:]
+    private(set) var closingCapture = false
+    var finishingCapture: Bool { closingCapture || draining }
     @ObservationIgnored private let audio = AudioIO()
     @ObservationIgnored private var listener: Listener?
     @ObservationIgnored private var apiKey: String?
@@ -544,8 +556,19 @@ final class ConversationModel {
     /// Soniox's translation shows again instead of GPT's once it reaches this far past it (ms).
     private static let aheadMargin = 1_500
 
-    init() {
-        let defaults = UserDefaults.standard
+    init(defaults: UserDefaults = .standard, hasAccess: @escaping @MainActor () -> Bool = { true },
+         permission: @escaping @MainActor () async -> Bool = { await AudioIO.requestPermission() },
+         personalKey: @escaping @MainActor () -> String? = { SharedStore.apiKey },
+         liveSession: @escaping @MainActor (String, String) -> LiveSession = { LiveSession(apiKey: $0, language: $1) },
+         saveMeeting: @escaping @MainActor (Meeting) -> Void = { MeetingStore.save($0) },
+         openAudio: @escaping @MainActor (AudioIO, Bool) throws -> Void = { try $0.start(echoCancelling: $1) }) {
+        self.defaults = defaults
+        self.hasAccess = hasAccess
+        self.permission = permission
+        self.personalKey = personalKey
+        self.openAudio = openAudio
+        self.liveSession = liveSession
+        self.saveMeeting = saveMeeting
         readAloud = defaults.object(forKey: Keys.readAloud) as? Bool ?? false
         engine = Engine(rawValue: defaults.string(forKey: Keys.engine) ?? "") ?? .accurate
         partnerCode = defaults.string(forKey: Keys.partner) ?? Language.autoCode
@@ -559,7 +582,10 @@ final class ConversationModel {
         trade = defaults.object(forKey: Keys.trade) as? Bool ?? true
         topic = defaults.string(forKey: Keys.topic) ?? ""
         if !topic.isEmpty { meeting.topic = topic }
-        audio.onInterruption = { [weak self] began in self?.interrupted = began }
+        audio.onInterruption = { [weak self] began in
+            guard let self, self.running else { return }
+            self.interrupted = began
+        }
         if defaults.bool(forKey: "conversationDemo") { fillDemo() }
     }
 
@@ -583,8 +609,10 @@ final class ConversationModel {
     // MARK: Start and stop
 
     func start() async {
-        guard !running, !starting else { return }
-        endDrain()
+        guard !running, !starting, !closingCapture, !draining, hasAccess(), !Task.isCancelled else { return }
+        startGeneration += 1
+        let attempt = startGeneration
+        let generation = workGeneration
         problem = nil
         // Soniox hears and translates by itself: the OpenAI key is only for its voices and summaries.
         let key: String
@@ -597,18 +625,20 @@ final class ConversationModel {
                 problem = sonioxCannotHear
                 return
             }
-            key = SharedStore.apiKey ?? ""
+            key = personalKey() ?? ""
             if key.isEmpty, Self.isOpenAIVoice(voice) { voice = Self.iPhoneVoice }
         } else {
-            guard let openAIKey = SharedStore.apiKey else {
+            guard let openAIKey = personalKey() else {
                 problem = TranslateError.noKey.errorDescription
                 return
             }
             key = openAIKey
         }
         starting = true
-        defer { starting = false }
-        guard await AudioIO.requestPermission() else {
+        defer { if attempt == startGeneration { starting = false } }
+        let granted = await permission()
+        guard attempt == startGeneration, valid(generation), !Task.isCancelled else { return }
+        guard granted else {
             micDenied = true
             problem = "MSTrans chưa được dùng micro. Bật trong Cài đặt › MSTrans › Micro."
             return
@@ -617,14 +647,26 @@ final class ConversationModel {
         apiKey = key
         if !key.isEmpty { services.warmUp() }
         let listener = Listener(silence: silence, streams: engine.streams)
-        listener.onUtterance = { [weak self] utterance in self?.heard(utterance) }
-        listener.onMine = { [weak self] samples, first, last in self?.said(samples, first: first, last: last) }
-        listener.onLevel = { [weak self] level, speaking in self?.heard(level: level, speaking: speaking) }
-        listener.onChunk = { [weak self] data, speech, audible in self?.stream(data, speech: speech, audible: audible) }
+        listener.onUtterance = { [weak self] utterance in
+            guard let self, self.acceptsAudio(generation: generation, attempt: attempt) else { return }
+            self.heard(utterance)
+        }
+        listener.onMine = { [weak self] samples, first, last in
+            guard let self, self.acceptsAudio(generation: generation, attempt: attempt) else { return }
+            self.said(samples, first: first, last: last)
+        }
+        listener.onLevel = { [weak self] level, speaking in
+            guard let self, self.acceptsAudio(generation: generation, attempt: attempt) else { return }
+            self.heard(level: level, speaking: speaking)
+        }
+        listener.onChunk = { [weak self] data, speech, audible in
+            guard let self, self.acceptsAudio(generation: generation, attempt: attempt) else { return }
+            self.stream(data, speech: speech, audible: audible)
+        }
         self.listener = listener
         audio.onSamples = Listener.sink(listener)
         do {
-            try audio.start(echoCancelling: echoCancelling)
+            try openAudio(audio, echoCancelling)
         } catch {
             problem = error.localizedDescription
             self.listener = nil
@@ -647,43 +689,136 @@ final class ConversationModel {
     /// that does not work is told at once rather than at the first sentence.
     private func warmUpGoogle() {
         guard GoogleVoice.name(of: voice) != nil, let googleKey = SharedStore.googleKey else { return }
-        Task { [weak self] in
-            guard let failure = await GoogleVoice(apiKey: googleKey).warmUp() else { return }
+        let generation = workGeneration
+        perform { [weak self] in
+            guard let failure = await GoogleVoice(apiKey: googleKey).warmUp(), self?.valid(generation) == true else { return }
             self?.problem = failure.errorDescription
         }
     }
 
+    /// A queued button action is invalid once the window closes, even before its task first runs.
+    func requestStart() {
+        let attempt = startGeneration
+        Task { if attempt == startGeneration { await start() } }
+    }
+
+    private func acceptsAudio(generation: Int, attempt: Int) -> Bool {
+        guard generation == workGeneration, attempt == startGeneration else { return false }
+        if !hasAccess() { abort(); return false }
+        return true
+    }
+
+    private func valid(_ generation: Int) -> Bool {
+        guard generation == workGeneration else { return false }
+        guard hasAccess() else { abort(); return false }
+        return !Task.isCancelled
+    }
+
+    private func perform(_ action: @escaping @MainActor () async -> Void) {
+        let id = UUID()
+        let generation = workGeneration
+        jobs[id] = Task {
+            defer { jobs[id] = nil }
+            guard valid(generation) else { return }
+            await action()
+        }
+    }
+
     func stop() {
-        guard running else { return }
+        aloneTask?.cancel()
+        audio.stopAlone()
+        if !running {
+            if !closingCapture && !draining { startGeneration += 1 }
+            starting = false
+            wantsToTalk = false
+            return
+        }
         if talking { talk(false) }
         wantsToTalk = false
         running = false
         level = 0
         hearsSpeech = false
         stopSpeaking()
-        audio.stop()
-        // Soniox is sent the last of the sound, then asked to settle all it heard.
-        draining = engine == .soniox && (sonioxToVietnamese != nil || sonioxToPartner != nil)
-        // After the sound already queued: the sentence being said still goes in.
+        if audio.running { audio.stop() }
+        // Keep the listener and sessions through their last queued frames on the main actor.
+        closingCapture = true
+        let generation = workGeneration
+        let stoppedEngine = engine
+        draining = stoppedEngine == .soniox && (sonioxToVietnamese != nil || sonioxToPartner != nil)
         if let listener {
-            let soniox = draining
             audio.queue.async {
                 listener.flush()
-                if soniox { DispatchQueue.main.async { [weak self] in self?.drainSoniox() } }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.valid(generation) else { return }
+                    self.finishCapture(stoppedEngine)
+                }
             }
-        } else if draining {
-            drainSoniox()
-        }
-        closeLive()
-        endLiveCaptions(all: true)
-        if !draining {
-            for current in captions.values { finishCaption(current.id) }
-            captions = [:]
-        }
+        } else { finishCapture(stoppedEngine) }
         billLive()
         Self.keepAwake(false)
-        MeetingStore.save(meeting)
+        saveMeeting(meeting)
         log(nil, "Dừng")
+    }
+
+    private func finishCapture(_ stoppedEngine: Engine) {
+        listener = nil
+        if stoppedEngine == .live, liveToVietnamese != nil || liveToPartner != nil {
+            liveToVietnamese?.close()
+            liveToPartner?.close()
+            // The adapters bound their graceful close and deliver .closed on timeout too.
+            return
+        }
+        closingCapture = false
+        if draining { drainSoniox() }
+    }
+
+    /// Access was revoked or the app is quitting. Delayed provider and permission replies are discarded.
+    func abort() {
+        startGeneration += 1
+        workGeneration += 1
+        starting = false
+        wantsToTalk = false
+        talking = false
+        running = false
+        closingCapture = false
+        draining = false
+        drainTask?.cancel()
+        drainTask = nil
+        summaryJob?.cancel()
+        summaryJob = nil
+        for job in jobs.values { job.cancel() }
+        jobs.removeAll()
+        for state in ahead.values { state.task?.cancel() }
+        ahead.removeAll()
+        waiting.removeAll()
+        inFlight = 0
+        unrecognised.removeAll()
+        heardTimes.removeAll()
+        aloneTask?.cancel()
+        audio.stopAlone()
+        stopSpeaking()
+        if audio.running { audio.stop() }
+        listener = nil
+        liveToVietnamese?.cancel()
+        liveToPartner?.cancel()
+        sonioxToVietnamese?.cancel()
+        sonioxToPartner?.cancel()
+        liveToVietnamese = nil
+        liveToPartner = nil
+        sonioxToVietnamese = nil
+        sonioxToPartner = nil
+        liveCaptions.removeAll()
+        liveEntries.removeAll()
+        transcripts.removeAll()
+        trails.removeAll()
+        captions.removeAll()
+        entries.removeAll { $0.state == .hearing || $0.state == .recognizing || $0.state == .translating }
+        level = 0
+        hearsSpeech = false
+        summarizing = false
+        apiKey = nil
+        Self.keepAwake(false)
+        billLive()
     }
 
     /// The screen stays on while listening (the phone lies on the table); the Mac neither sleeps nor
@@ -711,13 +846,13 @@ final class ConversationModel {
 
     /// A new meeting can start once listening has stopped and the last sentences (and a summary
     /// being written) are in this one.
-    var canStartNewMeeting: Bool { !running && !draining && !summarizing && !settling && !entries.isEmpty }
+    var canStartNewMeeting: Bool { !running && !starting && !closingCapture && !draining && !summarizing && !settling && !entries.isEmpty }
 
     /// The meeting so far goes to the saved ones; the next starts empty.
     func newMeeting() {
-        guard !running, !draining, !summarizing, !settling else { return }
+        guard !running, !starting, !closingCapture, !draining, !summarizing, !settling else { return }
         billLive()
-        MeetingStore.save(meeting)
+        saveMeeting(meeting)
         meeting = Meeting()
         meeting.topic = topic.isEmpty ? nil : topic
         entries = []
@@ -745,9 +880,10 @@ final class ConversationModel {
 
     /// The button went down (true) or up. Pressed before listening started, listening starts.
     func talk(_ down: Bool) {
+        guard !down || (hasAccess() && !finishingCapture && (engine != .live || liveSpeaksPartner)) else { return }
         wantsToTalk = down
         guard running else {
-            if down { Task { await start() } }
+            if down { requestStart() }
             return
         }
         guard talking != down else { return }
@@ -842,8 +978,10 @@ final class ConversationModel {
         while inFlight < Self.parallel, !waiting.isEmpty {
             let next = waiting.removeFirst()
             inFlight += 1
-            Task {
+            let generation = workGeneration
+            perform {
                 await self.recognise(next.id, next.samples)
+                guard self.valid(generation) else { return }
                 self.inFlight -= 1
                 self.pump()
             }
@@ -851,17 +989,21 @@ final class ConversationModel {
     }
 
     private func recognise(_ id: UUID, _ samples: [Int16]) async {
-        guard let apiKey else { return }
+        let generation = workGeneration
+        guard valid(generation), let apiKey else { return }
         let seconds = Double(samples.count) / Double(PCM.rate)
         let wav = await Task.detached(priority: .userInitiated) { PCM.wav(samples) }.value
+        guard valid(generation) else { return }
         let transcript: SpeechServices.Transcript
         let began = Date()
         do {
             transcript = try await services.transcribe(apiKey, wav, recognitionPrompt())
+            guard valid(generation) else { return }
             log(id, "nhận \(SpeedLog.seconds(Date().timeIntervalSince(began))) · câu dài \(SpeedLog.seconds(seconds))")
         } catch is CancellationError {
             return remove(id)
         } catch {
+            guard valid(generation) else { return }
             unrecognised[id] = samples
             return update(id) { $0.state = .failed(error.localizedDescription) }
         }
@@ -885,7 +1027,8 @@ final class ConversationModel {
     }
 
     private func translate(_ id: UUID) async {
-        guard let apiKey, let entry = entries.first(where: { $0.id == id }) else { return }
+        let generation = workGeneration
+        guard valid(generation), let apiKey, let entry = entries.first(where: { $0.id == id }) else { return }
         // A Vietnamese speaker in the room: shown as they said it.
         if !entry.mine, entry.isVietnamese {
             update(id) {
@@ -906,6 +1049,7 @@ final class ConversationModel {
         let began = Date()
         do {
             let result = try await gptTranslation(of: entry, into: target, model: model, key: apiKey)
+            guard valid(generation) else { return }
             charge { $0.used(result.usage, by: model) }
             log(id, "GPT \(Self.name(of: model)) \(SpeedLog.seconds(Date().timeIntervalSince(began)))")
             let translation = result.text
@@ -922,20 +1066,20 @@ final class ConversationModel {
     }
 
     func retry(_ id: UUID) {
-        guard let entry = entries.first(where: { $0.id == id }), case .failed = entry.state else { return }
-        if apiKey == nil { apiKey = SharedStore.apiKey }
+        guard hasAccess(), let entry = entries.first(where: { $0.id == id }), case .failed = entry.state else { return }
+        if apiKey == nil { apiKey = personalKey() }
         if let samples = unrecognised[id] {
             update(id) { $0.state = .recognizing }
-            Task { await recognise(id, samples) }
+            perform { await self.recognise(id, samples) }
         } else if !entry.text.isEmpty {
-            Task { await translate(id) }
+            perform { await self.translate(id) }
         }
     }
 
     /// Reads a translation aloud again: at once, in Chỉ chữ too, and after listening has stopped.
     func repeatAloud(_ id: UUID) {
-        guard let entry = entries.first(where: { $0.id == id }), !entry.translation.isEmpty else { return }
-        if apiKey == nil { apiKey = SharedStore.apiKey }
+        guard hasAccess(), let entry = entries.first(where: { $0.id == id }), !entry.translation.isEmpty else { return }
+        if apiKey == nil { apiKey = personalKey() }
         let language = Self.language(code: entry.target)
         if running {
             say(entry.translation, mine: entry.mine, language: language, requested: true)
@@ -989,10 +1133,12 @@ final class ConversationModel {
     /// GPT's translation of `entry`, asked a second time alongside when the first answer is slow:
     /// whichever comes first is taken and the other cancelled. It fails only once both have.
     private func gptTranslation(of entry: Entry, into target: Language, model: TranslationModel, key: String) async throws -> Translation {
+        guard !Task.isCancelled, hasAccess() else { throw CancellationError() }
         let translate = services.translate
         let text = entry.text
         let context = spokenContext(for: entry)
         let patience = model == .luna ? Self.lunaPatience : Self.solPatience
+        let generation = workGeneration
         let (answers, sink) = AsyncStream.makeStream(of: GPTAnswer.self)
         var asks: [Task<Void, Never>] = []
         func ask() {
@@ -1000,6 +1146,7 @@ final class ConversationModel {
             let spare = !asks.isEmpty
             asks.append(Task {
                 do {
+                    guard valid(generation) else { throw CancellationError() }
                     sink.yield(.translated(try await translate(key, text, target, context, model, spare)))
                 } catch {
                     sink.yield(.failed(error))
@@ -1018,6 +1165,8 @@ final class ConversationModel {
         }
         var failures = 0
         for await answer in answers {
+            try Task.checkCancellation()
+            guard hasAccess() else { throw CancellationError() }
             switch answer {
             case .slow:
                 guard asks.count == 1 else { continue }
@@ -1055,7 +1204,7 @@ final class ConversationModel {
         let index = meeting.lines.lastIndex { $0.at <= line.at }.map { $0 + 1 } ?? 0
         meeting.lines.insert(line, at: index)
         billLive()
-        MeetingStore.save(meeting)
+        saveMeeting(meeting)
     }
 
     /// Into the meeting's cost (kept with it).
@@ -1104,7 +1253,7 @@ final class ConversationModel {
     /// the others', in Vietnamese. `requested`: Đọc lại, read at once (after what is being read),
     /// even in Chỉ chữ and without waiting for the room to pause.
     private func say(_ text: String, mine: Bool, language: Language, requested: Bool = false, entry id: UUID? = nil) {
-        guard let apiKey, running else { return }
+        guard hasAccess(), let apiKey, running else { return }
         // Counted at once, not once queued: the others' sentence that waits for it must not go first meanwhile.
         if mine, !requested { mineQueued += 1 }
         let generation = speechGeneration
@@ -1177,14 +1326,14 @@ final class ConversationModel {
         let sound = voiceTask(text, voice: voice, language: language, apiKey: apiKey ?? "")
         aloneTask = Task { [weak self] in
             let result = await sound.whole()
-            guard let self, !Task.isCancelled, !self.running else { return }
+            guard let self, !Task.isCancelled, self.hasAccess(), !self.running else { return }
             switch result {
             case .success(let pcm):
                 self.audio.playAlone(pcm) {}
             case .failure(let error):
-                if !(error is CancellationError) { self.problem = Self.voiceProblem(error) }
+                if !(error is CancellationError), self.hasAccess() { self.problem = Self.voiceProblem(error) }
             }
-            MeetingStore.save(self.meeting)
+            self.saveMeeting(self.meeting)
         }
     }
 
@@ -1195,12 +1344,14 @@ final class ConversationModel {
         if let cached = voiceCache.get(key) { return VoiceStream(made: cached) }
         let sound = VoiceStream()
         let speak = services.speak
-        Task { [weak self] in
+        let generation = workGeneration
+        perform { [weak self] in
             do {
                 let pcm = try await speak(apiKey, text, voice, language) { sound.append($0) }
+                guard let self, self.valid(generation) else { return sound.finish(nil, failure: CancellationError()) }
                 sound.finish(pcm)
-                self?.voiceCache.put(key, pcm)
-                if Self.isOpenAIVoice(voice) { self?.charge { $0.voiced(seconds: PCM.seconds(pcm)) } }
+                self.voiceCache.put(key, pcm)
+                if Self.isOpenAIVoice(voice) { self.charge { $0.voiced(seconds: PCM.seconds(pcm)) } }
             } catch {
                 sound.finish(nil, failure: error)
             }
@@ -1221,7 +1372,7 @@ final class ConversationModel {
     private func play(_ sound: VoiceStream, text: String, generation: Int, mine: Bool, requested: Bool, ready: Date,
                       serial: Int, mineBefore: Int, entry id: UUID?) async {
         // Never over the user: a translation ready while they speak waits until they let go.
-        while talking, running { try? await Task.sleep(nanoseconds: 100_000_000) }
+        while talking, running, generation == speechGeneration { try? await Task.sleep(nanoseconds: 100_000_000) }
         // The user's words go first (the partners wait for them): the others' sentence waits while the
         // user's are still being translated, and stays on the screen unread once one of them is queued.
         if serial > 0 {
@@ -1292,8 +1443,9 @@ final class ConversationModel {
             next = sound.sound(after: played)
         }
         // Until the last part has been heard (or playback was stopped).
-        let heardBy = Date().addingTimeInterval(PCM.seconds(Data(count: played)) + 2)
+        let heardBy = Date().addingTimeInterval(Double(played) / Double(PCM.rate * 2) + 2)
         while playing > 0, Date() < heardBy { try? await Task.sleep(nanoseconds: 20_000_000) }
+        guard generation == speechGeneration else { return }
         if heard { echo.stopped(at: Self.now) }
         endAloud(mine: mine)
         if let error = next.failure, !(error is CancellationError), generation == speechGeneration {
@@ -1306,6 +1458,12 @@ final class ConversationModel {
         speechGeneration += 1
         speechChain = nil
         audio.stopPlayback()
+        playingMine = 0
+        playingAloud = 0
+        speaking = false
+        speakingMine = false
+        echo.stopped(at: Self.now)
+        if engine == .accurate, let listener { audio.queue.async { listener.unmute() } }
     }
 
     /// The microphone hears the phone's speaker. Chính xác listens to nobody meanwhile (it would
@@ -1321,8 +1479,10 @@ final class ConversationModel {
 
     private func endAloud(mine: Bool) {
         // The room's echo dies down a moment after the voice.
+        let generation = speechGeneration
         Task {
             try? await Task.sleep(nanoseconds: 400_000_000)
+            guard generation == speechGeneration else { return }
             playingAloud = max(0, playingAloud - 1)
             if mine { playingMine = max(0, playingMine - 1) }
             speakingMine = playingMine > 0
@@ -1346,9 +1506,10 @@ final class ConversationModel {
 
     private func makeSession(_ code: String) -> LiveSession? {
         guard let apiKey else { return nil }
-        let session = LiveSession(apiKey: apiKey, language: code)
+        let session = liveSession(apiKey, code)
+        let generation = workGeneration
         session.onEvent = { [weak self, weak session] event in
-            guard let self, let session else { return }
+            guard let self, self.valid(generation), let session else { return }
             self.live(event, from: session)
         }
         session.open()
@@ -1365,14 +1526,6 @@ final class ConversationModel {
         if let current = liveToPartner, current.language == code, current.isOpen { return }
         liveToPartner?.close()
         liveToPartner = makeSession(code)
-    }
-
-    private func closeLive() {
-        liveToVietnamese?.close()
-        liveToPartner?.close()
-        liveToVietnamese = nil
-        liveToPartner = nil
-        if !draining { closeSoniox() }
     }
 
     private func closeSoniox() {
@@ -1417,7 +1570,7 @@ final class ConversationModel {
         captions = [:]
         closeSoniox()
         billLive()
-        MeetingStore.save(meeting)
+        saveMeeting(meeting)
     }
 
     /// Apple's echo cancelling, which keeps the phone's voice out of what the microphone hears, but
@@ -1447,7 +1600,7 @@ final class ConversationModel {
     /// pause, a partner answering while the user speaks, are never lost, and Soniox hears for itself
     /// where a sentence ends.
     private func stream(_ data: Data, speech: Bool, audible: Bool) {
-        guard running || draining, engine.streams else { return }
+        guard running || draining || closingCapture, engine.streams else { return }
         let silent = Data(count: data.count)
         let mine = talking || Date() < mineTailUntil
         if mine {
@@ -1512,6 +1665,7 @@ final class ConversationModel {
         case .target(let delta):
             liveTarget(delta, fromOthers: fromOthers)
         case .audio(let pcm):
+            guard running else { return }
             if fromOthers {
                 // Đọc to only, never over the user, and not a Vietnamese speaker's words again.
                 guard readAloud, !talking, !othersSpeakVietnamese else { return }
@@ -1527,13 +1681,22 @@ final class ConversationModel {
                 }
                 audio.setRate(backlog > 4 ? 1.35 : backlog > 2 ? 1.2 : 1)
                 beginAloud(mine: false)
-                audio.play(pcm) { [weak self] in self?.endAloud(mine: false) }
+                let generation = speechGeneration
+                audio.play(pcm) { [weak self] in
+                    guard let self, self.speechGeneration == generation else { return }
+                    self.endAloud(mine: false)
+                }
             } else {
                 audio.setRate(1)
                 beginAloud(mine: true)
-                audio.play(pcm) { [weak self] in self?.endAloud(mine: true) }
+                let generation = speechGeneration
+                audio.play(pcm) { [weak self] in
+                    guard let self, self.speechGeneration == generation else { return }
+                    self.endAloud(mine: true)
+                }
             }
         case .failed(let code, let message):
+            guard running else { return }
             if code.contains("api_key") || code.contains("auth") || message.localizedCaseInsensitiveContains("api key") {
                 problem = "API key không dùng được cho Dịch liền. Kiểm tra lại trong Cài đặt."
                 stop()
@@ -1546,6 +1709,12 @@ final class ConversationModel {
                 problem = message.isEmpty ? "Dịch liền gặp lỗi (\(code))." : message
             }
         case .closed:
+            if closingCapture && !running {
+                if fromOthers { liveToVietnamese = nil } else { liveToPartner = nil }
+                endLiveCaptions(all: true, sides: [fromOthers])
+                if liveToVietnamese == nil && liveToPartner == nil { closingCapture = false }
+                return
+            }
             guard running, engine == .live else { return }
             // Dropped (network, a time limit): opened again, a few times. Let go of at once, so
             // a second word of it closing (the server's, then the socket's) opens nothing more.
@@ -1559,9 +1728,10 @@ final class ConversationModel {
                 problem = "Không nối lại được Dịch liền. Kiểm tra mạng rồi bấm nút tròn để nghe lại."
                 return stop()
             }
-            Task {
+            let attempt = startGeneration
+            perform {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard self.running, self.engine == .live else { return }
+                guard !Task.isCancelled, self.startGeneration == attempt, self.running, self.engine == .live else { return }
                 if fromOthers {
                     if self.liveToVietnamese == nil { self.liveToVietnamese = self.makeSession(Language.vietnamese.code) }
                 } else {
@@ -1654,7 +1824,7 @@ final class ConversationModel {
         if language == Language.vietnamese.code { return finishCaption(id) }
         update(id) { $0.state = .translating }
         noteSpoken(language, text: text)
-        Task { await self.translateAgain(id, target: .vietnamese, speaks: false) }
+        perform { await self.translateAgain(id, target: .vietnamese, speaks: false) }
     }
 
     /// Captions whose live translation is all in: the user's are kept now.
@@ -1719,8 +1889,9 @@ final class ConversationModel {
         let session = SonioxSession(apiKey: key, target: target, hints: hints, glossary: SharedStore.glossary,
                                     extra: trade ? Trade.pairs(for: room ? partner : target) : [], speakers: room,
                                     about: sonioxAbout)
+        let generation = workGeneration
         session.onEvent = { [weak self, weak session] event in
-            guard let self, let session else { return }
+            guard let self, self.valid(generation), let session else { return }
             self.soniox(event, from: session)
         }
         sonioxSent[room] = 0
@@ -1860,9 +2031,10 @@ final class ConversationModel {
                 return stop()
             }
             let delay = Self.reconnectDelays[liveRetries - 1]
-            Task {
+            let attempt = startGeneration
+            perform {
                 if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
-                guard self.running, self.engine == .soniox else { return }
+                guard !Task.isCancelled, self.startGeneration == attempt, self.running, self.engine == .soniox else { return }
                 if fromOthers {
                     if self.sonioxToVietnamese == nil { self.sonioxToVietnamese = self.makeSoniox(target: Language.vietnamese.code) }
                 } else {
@@ -2119,7 +2291,7 @@ final class ConversationModel {
         }
         if fromOthers { noteSpoken(language, text: sentence.text) }
         sonioxEntries[fromOthers, default: [:]][sentence.number] = id
-        Task {
+        perform {
             await self.translateAgain(id, target: target, speaks: true)
             // Soniox's pieces still coming for it go on to it (not to the next sentence), unseen.
             if self.sonioxEntries[fromOthers]?[sentence.number] == id { self.sonioxEntries[fromOthers]?[sentence.number] = nil }
@@ -2139,11 +2311,13 @@ final class ConversationModel {
     /// meeting's latest sentences: what is shown and kept, and read aloud when `speaks` (the user's
     /// always, the others' with Đọc to). When it fails, the live translation stays.
     private func translateAgain(_ id: UUID, target: Language, speaks: Bool) async {
-        guard let apiKey, let entry = entries.first(where: { $0.id == id }) else { return }
+        let generation = workGeneration
+        guard valid(generation), let apiKey, let entry = entries.first(where: { $0.id == id }) else { return }
         // What the partners hear is the user's own words: the app's translation model.
         let model = entry.mine ? SharedStore.model : quality.model
         let began = Date()
         if let early = await aheadTranslation(of: entry, model: model) {
+            guard valid(generation) else { return }
             // GPT translated exactly these words while they were being said.
             update(id) {
                 $0.translation = early
@@ -2153,7 +2327,9 @@ final class ConversationModel {
         } else {
             for attempt in 1...2 {
                 do {
+                    guard valid(generation) else { return }
                     let result = try await gptTranslation(of: entry, into: target, model: model, key: apiKey)
+                    guard valid(generation) else { return }
                     charge { $0.used(result.usage, by: model) }
                     let translation = result.text
                     update(id) {
@@ -2272,15 +2448,23 @@ final class ConversationModel {
     }
 
     func summarizeCurrent() async {
-        guard !meeting.lines.isEmpty, !summarizing else { return }
+        let generation = workGeneration
+        guard valid(generation), !meeting.lines.isEmpty, !summarizing else { return }
         summarizing = true
-        defer { summarizing = false }
+        let snapshot = meeting
+        let request = Task { try await Self.summarize(snapshot) }
+        summaryJob = request
+        defer {
+            if generation == workGeneration { summarizing = false; summaryJob = nil }
+        }
         do {
-            let summary = try await Self.summarize(meeting)
+            let summary = try await request.value
+            guard valid(generation), meeting.id == snapshot.id, meeting.lines.count == snapshot.lines.count, meeting.topic == snapshot.topic else { return }
             meeting.summary = summary.text
             charge { $0.used(summary.usage, by: summary.model) }
-            MeetingStore.save(meeting)
+            saveMeeting(meeting)
         } catch {
+            guard valid(generation) else { return }
             problem = error.localizedDescription
         }
     }

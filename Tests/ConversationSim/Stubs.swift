@@ -79,7 +79,8 @@ final class SonioxSession {
     func open() { isOpen = true }
     func send(audio pcm: Data) { sent += PCM.seconds(pcm) }
     func finalize() { finalized += 1 }
-    func close() { isOpen = false }
+    func cancel() { onEvent = nil; isOpen = false }
+    func close() { guard isOpen else { return }; isOpen = false; onEvent?(.closed) }
     /// The test speaks for Soniox.
     func say(_ tokens: [SonioxToken]) { onEvent?(.tokens(tokens)) }
 }
@@ -98,5 +99,6 @@ final class LiveSession {
     init(apiKey: String, language: String) { self.language = language; LiveSession.all.append(self) }
     func open() { isOpen = true }
     func send(audio pcm: Data) { sent += PCM.seconds(pcm) }
-    func close() { isOpen = false }
+    func cancel() { onEvent = nil; isOpen = false }
+    func close() { guard isOpen else { return }; isOpen = false; onEvent?(.closed) }
 }

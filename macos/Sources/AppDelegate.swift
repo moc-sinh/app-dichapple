@@ -12,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var readKeyFree = false
     private var writeKeyFree = false
     private var accessTimer: Timer?
+    private var expiryTimer: Timer?
+    private var accessWasActive = false
     private var refreshing = false
     private var accessModel: AccessModel?
     /// Hội thoại's meeting (a `ConversationHost`, macOS 14 and later), kept while MSTrans runs.
@@ -69,6 +71,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func startAccess() {
         guard Access.shared.configured else { return }
+        accessWasActive = Access.shared.active
+        expiryTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+            Task { @MainActor in
+                guard let app = AppDelegate.shared else { return }
+                let active = Access.shared.active
+                let expired = app.accessWasActive && !active
+                app.accessWasActive = active
+                if expired { app.accessLost() }
+            }
+        }
         accessTimer = Timer.scheduledTimer(withTimeInterval: 30 * 60, repeats: true) { _ in
             Task { @MainActor in AppDelegate.shared?.refreshAccess() }
         }
@@ -80,19 +92,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     func refreshAccess() {
         guard !refreshing, Access.shared.configured, Access.shared.asked else { return }
         refreshing = true
-        let before = Access.shared.active
         Task {
             _ = await Access.shared.refresh(app: MacInfo.appName)
             self.refreshing = false
             self.accessModel?.redraw()
             let access = Access.shared
-            if !access.active && (before || access.state != .approved) {
-                Translate.shared.popup.hide()
-                self.stopConversation()
-                NotificationCenter.default.post(name: .accessLost, object: nil)
-                self.showAccess()
+            if !access.active {
+                self.accessLost()
             }
         }
+    }
+
+    private func accessLost() {
+        accessWasActive = false
+        Translate.shared.cancel()
+        stopConversation()
+        NotificationCenter.default.post(name: .accessLost, object: nil)
+        showAccess()
     }
 
     // MARK: Menu bar
@@ -236,7 +252,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func stopConversation() {
         guard #available(macOS 14.0, *), let host = conversationHost as? ConversationHost else { return }
-        host.stop()
+        host.abort()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        accessTimer?.invalidate()
+        expiryTimer?.invalidate()
+        accessModel?.stop()
+        Translate.shared.cancel()
+        stopConversation()
+        MeetingStore.flush()
     }
 
     func showAccess() {
@@ -252,6 +277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     private func accessGranted() {
+        accessWasActive = Access.shared.active
         windows["access"]?.close()
         if SharedStore.apiKey == nil { showSettings() }
     }

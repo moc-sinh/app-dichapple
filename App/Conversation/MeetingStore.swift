@@ -94,6 +94,7 @@ enum MeetingStore {
     }
 
     private static let queue = DispatchQueue(label: "MSTrans.meetings", qos: .utility)
+    static func flush() { queue.sync { } }
     static let failureNotification = Notification.Name("MSTransMeetingStorageFailed")
 
     private static func failed() {
@@ -120,6 +121,27 @@ enum MeetingStore {
     static func remove(_ meeting: Meeting, from directory: URL) throws {
         let url = directory.appendingPathComponent("\(meeting.id.uuidString).json")
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
+
+    @discardableResult
+    static func writeExisting(_ meeting: Meeting, to directory: URL, replacing expected: Meeting? = nil) throws -> Bool {
+        let url = directory.appendingPathComponent("\(meeting.id.uuidString).json")
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        if let expected {
+            let current = try JSONDecoder().decode(Meeting.self, from: Data(contentsOf: url))
+            guard current == expected else { return false }
+        }
+        try write(meeting, to: directory)
+        return true
+    }
+
+    /// A late summary must never recreate a meeting the user has deleted from this queue.
+    static func saveExisting(_ meeting: Meeting, replacing expected: Meeting) {
+        queue.async {
+            guard let folder else { return failed() }
+            guard !Access.shared.configured || Access.shared.active else { return }
+            do { try writeExisting(meeting, to: folder, replacing: expected) } catch { failed() }
+        }
     }
 
     /// Written off the main thread, in order.

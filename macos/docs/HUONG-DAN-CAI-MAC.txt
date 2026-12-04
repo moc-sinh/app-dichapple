@@ -22,7 +22,9 @@ Cài lần đầu
    - Khi MSTrans hỏi, bấm "Mở Cài đặt hệ thống".
    - Trong Quyền riêng tư & Bảo mật -> Trợ năng, bật công tắc cạnh MSTrans.
    - Nếu chưa thấy MSTrans trong danh sách: bấm dấu "+", chọn Ứng dụng -> MSTrans -> "Mở".
-4. MSTrans hỏi tên và email để xin quyền dùng:
+4. MSTrans hiện Mở khoá MSTrans:
+   - Có mã mời: dán mã (hoặc cả tin nhắn chủ app gửi) -> Mở khoá. Mã đúng sẽ dùng được ngay.
+   - Chưa có mã: chọn Chưa có mã? Xin quyền bằng email để dùng các bước dưới đây.
    - Nhập tên, email -> "Gửi mã xác minh".
    - Mở email (xem cả mục Thư rác, Quảng cáo), lấy mã 6 số, nhập vào -> "Xác nhận".
    - Chờ chủ app duyệt. Khi được duyệt, MSTrans tự mở khoá, không cần làm gì thêm.
@@ -92,3 +94,15 @@ Nếu phím tắt không chạy
 - Trên menu MSTrans, dòng đầu có dấu ⚠︎ sẽ nói thiếu gì (quyền dùng, key, quyền Trợ năng,
   hoặc phím tắt đang bị ứng dụng khác dùng). Bấm vào dòng đó để sửa.
 - Vừa nâng cấp: làm bước 4 ở phần "Nâng cấp lên bản mới".
+
+Bản thử 05/12/2026
+-----------------
+- Mã mời dùng cùng máy chủ của Windows. Máy chủ cũ báo chưa nhận mã mời thì chủ app cập nhật
+  Apps Script theo Phần E trong HUONG-DAN-CAP-QUYEN.md, giữ nguyên đường link triển khai.
+- Hủy/đóng trong lúc xin quyền mic không tự bật mic sau đó; mất quyền dùng sẽ hủy các câu còn chờ.
+- Hàng đợi truyền âm thanh có giới hạn khi mạng chậm; thông báo kết nối lại thay vì giữ thêm âm thanh mãi.
+- Biên bản nằm trong Application Support/MSTrans/Meetings. Khi lỗi lưu đĩa, chép hoặc xuất tệp ngay
+  để giữ nội dung, rồi kiểm tra dung lượng và quyền ghi.
+- Chi phí trong Hội thoại là ước tính; phụ đề gốc của Dịch liền và Google có thể có phí riêng.
+- Bản dựng có chữ ký ad-hoc, chưa ký Developer ID/notarize. Chưa nghiệm thu micro/loa, ứng dụng chat
+  hay dịch trả phí trên máy Mac thật. Kiểm thử giả và runner GitHub không thay thế bước này.

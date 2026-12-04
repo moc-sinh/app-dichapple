@@ -27,7 +27,7 @@ grep -v '^import UIKit$' "$C/ConversationModel.swift" > "$W/ConversationModel.sw
 python3 "$D/cut.py" "$C/SonioxTranslation.swift" "$W/SonioxTranslation.swift" "final class SonioxSession"
 python3 "$D/cut.py" "$C/LiveTranslation.swift" "$W/LiveTranslation.swift" "final class LiveSession"
 swiftc -O -parse-as-library "$R/Shared/Config.swift" "$R/Shared/SharedStore.swift" "$R/Shared/History.swift" \
-  "$D/LanguageDetectorStub.swift" "$W/Translator.swift" "$C/PCM.swift" "$C/SpeechSegmenter.swift" "$C/TranscriptFilter.swift" \
+  "$D/LanguageDetectorStub.swift" "$R/Shared/Access.swift" "$W/Translator.swift" "$C/PCM.swift" "$C/SpeechSegmenter.swift" "$C/TranscriptFilter.swift" \
   "$W/LiveTranslation.swift" "$W/SonioxTranslation.swift" "$C/SpeechServices.swift" "$C/GoogleVoice.swift" \
   "$C/ConversationCost.swift" "$C/SpeedLog.swift" "$C/MeetingStore.swift" "$C/Trade.swift" "$W/ConversationModel.swift" \
   "$D/Stubs.swift" "$D/main.swift" -o "$W/simulation" > "$W/sim.log" 2>&1 || { grep error "$W/sim.log"; exit 1; }

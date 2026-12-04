@@ -73,6 +73,10 @@ enum SelfCheck {
         // Hội thoại.
         for (ok, name) in checkConversation() { check(ok, name) }
         for (ok, name) in MacMeetingChecks.run() { check(ok, name) }
+        for (ok, name) in await MacInteractionChecks.run() { check(ok, name) }
+        if #available(macOS 14.0, *) {
+            for (ok, name) in await MacConversationChecks.run() { check(ok, name) }
+        }
 
         // The owner's approval against a stand-in server.
         for (ok, name) in await checkAccess() { check(ok, name) }

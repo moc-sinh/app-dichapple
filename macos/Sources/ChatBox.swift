@@ -14,6 +14,8 @@ struct ChatCapture {
     let origin: Origin
     /// Read through Accessibility (so it can be read again to check it); false when copied with ⌘C.
     let readable: Bool
+
+    var canReplace: Bool { readable && element != nil }
 }
 
 enum ReplaceResult {
@@ -56,19 +58,21 @@ enum ChatBox {
     // MARK: Reading
 
     /// Đọc tin: the text selected in the app in front.
-    static func captureSelection() async -> ChatCapture? {
+    static func captureSelection(isCurrent: () -> Bool = { true }) async -> ChatCapture? {
+        guard !Task.isCancelled, isCurrent() else { return nil }
         guard let app = frontApp() else { return nil }
         let pid = app.processIdentifier
         let element = focusedElement(pid: pid)
         if let element, let selected = string(element, kAXSelectedTextAttribute), !selected.isBlank {
             return ChatCapture(pid: pid, appName: app.localizedName ?? "", element: element, text: selected, origin: .selection, readable: true)
         }
-        guard let copied = await copySelection(), !copied.isBlank else { return nil }
+        guard let copied = await copySelection(pid: pid, element: element, isCurrent: isCurrent), !copied.isBlank else { return nil }
         return ChatCapture(pid: pid, appName: app.localizedName ?? "", element: element, text: copied, origin: .selection, readable: false)
     }
 
     /// Soạn tin: the selection if there is one, else the whole message in the chat box being written in.
-    static func captureDraft() async -> ChatCapture? {
+    static func captureDraft(isCurrent: () -> Bool = { true }) async -> ChatCapture? {
+        guard !Task.isCancelled, isCurrent() else { return nil }
         guard let app = frontApp() else { return nil }
         let pid = app.processIdentifier
         let element = focusedElement(pid: pid)
@@ -82,21 +86,21 @@ enum ChatBox {
         }
         // An app that hides its text from Accessibility: only what the user selected, copied. Never ⌘A
         // there: outside a chat box it would select (and translate) the whole conversation.
-        guard let copied = await copySelection(), !copied.isBlank else { return nil }
+        guard let copied = await copySelection(pid: pid, element: element, isCurrent: isCurrent), !copied.isBlank else { return nil }
         return ChatCapture(pid: pid, appName: app.localizedName ?? "", element: element, text: copied, origin: .selection, readable: false)
     }
 
     /// The box can still take the translation: same app, same box, same text as when it was read.
     static func stillThere(_ capture: ChatCapture) -> ReplaceResult? {
+        guard capture.canReplace else { return .focusChanged }
         guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == capture.pid else { return .focusChanged }
-        guard let element = capture.element else { return nil }
+        guard let element = capture.element else { return .focusChanged }
         guard let now = focusedElement(pid: capture.pid), CFEqual(now, element) else { return .focusChanged }
-        guard capture.readable else { return nil }
         switch capture.origin {
         case .box:
-            if let value = boxText(element), value.comparable != capture.text.comparable { return .changed }
+            guard let value = boxText(element), value.comparable == capture.text.comparable else { return .changed }
         case .selection:
-            if let selected = string(element, kAXSelectedTextAttribute), selected.comparable != capture.text.comparable { return .changed }
+            guard let selected = string(element, kAXSelectedTextAttribute), selected.comparable == capture.text.comparable else { return .changed }
         }
         return nil
     }
@@ -105,16 +109,27 @@ enum ChatBox {
 
     /// Puts `text` where `capture` was: over the selection, or in place of the whole box. The pasteboard
     /// keeps `text` afterwards (as after Sao chép), so ⌘V pastes it again if the app lost it.
-    static func replace(_ capture: ChatCapture, with text: String) async -> ReplaceResult {
+    static func replace(_ capture: ChatCapture, with text: String, isCurrent: () -> Bool = { true }) async -> ReplaceResult {
+        func allowed() -> Bool { !Task.isCancelled && isCurrent() && (!Access.shared.configured || Access.shared.active) }
+        guard allowed() else { return .focusChanged }
         if let refused = stillThere(capture) { return refused }
         await waitForKeysUp()
+        guard allowed() else { return .focusChanged }
         if let refused = stillThere(capture) { return refused }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+        let translationChange = pasteboard.changeCount
         if capture.origin == .box {
             press(kVK_ANSI_A)
             try? await Task.sleep(nanoseconds: 80_000_000)
+        }
+        guard allowed() else { return .focusChanged }
+        if let refused = stillThere(capture) { return refused }
+        guard pasteboard.changeCount == translationChange else { return .changed }
+        if capture.origin == .box {
+            guard let element = capture.element, let selected = string(element, kAXSelectedTextAttribute),
+                  selected.comparable == capture.text.comparable else { return .changed }
         }
         press(kVK_ANSI_V)
         guard capture.readable, let element = capture.element else { return .unverified }
@@ -183,6 +198,7 @@ enum ChatBox {
     /// The shortcut's ⌃⌥ may still be held: a ⌘C sent now would arrive as ⌃⌥⌘C.
     static func waitForKeysUp() async {
         for _ in 0..<40 {
+            if Task.isCancelled { return }
             let flags = CGEventSource.flagsState(.combinedSessionState)
             if flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty { return }
             try? await Task.sleep(nanoseconds: 25_000_000)
@@ -200,17 +216,29 @@ enum ChatBox {
     }
 
     /// ⌘C, then what it copied; the pasteboard is given back as it was.
-    private static func copySelection() async -> String? {
+    private static func copySelection(pid: pid_t, element: AXUIElement?, isCurrent: () -> Bool) async -> String? {
+        func current() -> Bool {
+            guard !Task.isCancelled, isCurrent(), !Access.shared.configured || Access.shared.active,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  let element, let focused = focusedElement(pid: pid) else { return false }
+            return CFEqual(element, focused)
+        }
+        guard current() else { return nil }
         await waitForKeysUp()
+        guard current() else { return nil }
         let pasteboard = NSPasteboard.general
         let saved = PasteboardSnapshot.take()
         let before = pasteboard.changeCount
         press(kVK_ANSI_C)
         for _ in 0..<30 {
             try? await Task.sleep(nanoseconds: 25_000_000)
+            guard current() else { return nil }
             if pasteboard.changeCount != before {
-                // Some apps write the pasteboard in two steps.
+                let ownedChange = pasteboard.changeCount
+                guard ownedChange == before + 1 else { return nil }
                 try? await Task.sleep(nanoseconds: 40_000_000)
+                // A second copy or a changed selection cannot be attributed to this job.
+                guard current(), pasteboard.changeCount == ownedChange else { return nil }
                 let copied = pasteboard.string(forType: .string)
                 saved.restore()
                 return copied

@@ -15,9 +15,24 @@ final class TranslatorModel: ObservableObject {
     private var task: Task<Void, Never>?
     private var job = UUID()
 
+    func cancel() {
+        task?.cancel()
+        task = nil
+        job = UUID()
+        busy = false
+        result = ""
+        meaning = nil
+        note = nil
+        copied = false
+    }
+
     func run() {
         let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        guard text.count <= 6000 else {
+            error = "Nội dung quá dài. Chia thành các đoạn tối đa 6.000 ký tự rồi dịch."
+            return
+        }
         let access = Access.shared
         if access.configured && !access.active {
             error = MacInfo.lockedMessage
@@ -164,5 +179,10 @@ struct TranslatorView: View {
         .frame(minWidth: 500, minHeight: 460, alignment: .topLeading)
         .background(MS.bg)
         .msControls()
+        .onReceive(NotificationCenter.default.publisher(for: .accessLost)) { _ in model.cancel() }
+        .onDisappear { model.cancel() }
+        .onChange(of: model.source) { _ in model.cancel() }
+        .onChange(of: model.outgoing) { _ in model.cancel() }
+        .onChange(of: model.targetCode) { _ in model.cancel() }
     }
 }

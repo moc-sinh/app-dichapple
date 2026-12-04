@@ -3,7 +3,7 @@ import SwiftUI
 /// The Hội thoại tab: what the others say comes up as Vietnamese text, read aloud too with Đọc to;
 /// the Tôi nói button turns the user's Vietnamese into the partners' language, read aloud.
 struct ConversationView: View {
-    @State private var model = ConversationModel()
+    @State private var model = ConversationModel(hasAccess: { !Access.shared.configured || Access.shared.active })
     @State private var pressedAt: Date?
     /// A tap (not a hold) started the user's turn: the next tap ends it.
     @State private var latched = false
@@ -47,7 +47,7 @@ struct ConversationView: View {
                 if !talking, !model.starting { latched = false }
             }
             // The owner took the iPhone back (see `RootView`): the microphone stops before the tab goes.
-            .onReceive(NotificationCenter.default.publisher(for: .accessLost)) { _ in model.stop() }
+            .onReceive(NotificationCenter.default.publisher(for: .accessLost)) { _ in model.abort() }
         }
     }
 

@@ -13,8 +13,19 @@ enum MacMeetingChecks {
             try MeetingStore.write(meeting, to: folder)
             let read = try MeetingStore.read(from: folder)
             checks.append((read.count == 1 && read[0] == meeting, "meeting: atomic bilingual JSON roundtrip"))
+            var extended = meeting
+            extended.lines.append(.init(at: Date(), mine: true, language: "vi", text: "Gửi ngày mai", translation: "Tomorrow", target: "en"))
+            try MeetingStore.write(extended, to: folder)
+            var summarized = meeting
+            summarized.summary = "Old snapshot"
+            let staleSaved = try MeetingStore.writeExisting(summarized, to: folder, replacing: meeting)
+            let preserved = try MeetingStore.read(from: folder)
+            checks.append((!staleSaved && preserved.first?.lines.count == 2, "meeting: stale summary preserves newly captured lines"))
             try MeetingStore.remove(meeting, from: folder)
             checks.append((try MeetingStore.read(from: folder).isEmpty, "meeting: delete persists"))
+            let recreated = try MeetingStore.writeExisting(meeting, to: folder)
+            let afterSummary = try MeetingStore.read(from: folder)
+            checks.append((!recreated && afterSummary.isEmpty, "meeting: late summary never recreates a deleted meeting"))
             let blocked = folder.appendingPathComponent("file-instead-of-folder")
             try Data("keep".utf8).write(to: blocked)
             do { try MeetingStore.write(meeting, to: blocked); checks.append((false, "meeting: write failure is observable")) }
