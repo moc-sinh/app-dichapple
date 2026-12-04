@@ -127,6 +127,7 @@ final class ConversationHost {
     }
 }
 
+@available(macOS 14.0, *)
 private enum ConversationSheet: Identifiable {
     case summary, saved, topic
     case enlarged(ConversationModel.Entry)
