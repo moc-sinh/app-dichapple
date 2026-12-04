@@ -29,9 +29,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # .NET 8, as on the computers that built MSTrans before (windows/global.json); the machine's newer one is not used.
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "8.0.x"
+          global-json-file: windows/global.json
 
       - name: Core tests
         run: |
