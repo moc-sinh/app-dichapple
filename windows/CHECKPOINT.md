@@ -1,3 +1,21 @@
+# MSTrans 1.12 — Checkpoint 04/12/2026
+
+## Trạng thái
+
+- **Mã Windows nay nằm trong kho `moc-sinh/app-dichapple`, thư mục `windows/`**, cùng kho với iPhone, Android và bản Mac (`macos/`). Dựng và kiểm trên GitHub bằng `.github/workflows/windows.yml`; mỗi lần dựng để lại một bản nháp `test-windows-<phiên bản>-<số lượt dựng>` trong Releases (không công khai).
+- **1.12.0 lấy theo bản iPhone/Android:**
+  - Luật dịch của điện thoại (`TranslationRules.cs`): cách nói của chat tiếng Việt (ai là anh/em, nhé/ạ, chưa, 2tr5, thứ 6…), văn phong theo ngôn ngữ đích, tiếng Lào và Khmer, giọng văn (Lịch sự / Trang trọng / Thân mật), "Về bạn" (giới tính, xưng hô, công việc, thuật ngữ riêng).
+  - Chế độ dịch: Chuẩn nhất (GPT-6.1 Sol, suy nghĩ `low`) hoặc Nhanh (GPT-6 Luna); câu trả lời theo khuôn JSON, nhận dần (streaming).
+  - Dòng "Nghĩa" (dịch ngược) dưới bản dịch tin gửi đi; "Hoàn tác" trả lại câu tiếng Việt vào ô chat.
+  - "Tự động theo đối tác": dịch sang tiếng đối tác đang viết.
+  - Khoá quyền dùng của chủ app (cùng máy chủ Google Sheet với điện thoại, `AccessService.cs`), cửa sổ Xin quyền dùng; key do chủ app cấp kèm quyền.
+- **Đã kiểm:**
+  - `tests/core`: 78/78 (cài đặt, câu lệnh, khuôn trả lời, streaming, key của chủ app, quyền dùng với máy chủ giả).
+  - `--self-check` trên Windows của GitHub: 19/19 (OCR chỉ cảnh báo); đường link máy chủ quyền dùng có trong EXE (`accessConfigured`).
+  - Ảnh màn hình `tools/preview` (popup Nghĩa/Hoàn tác, Cài đặt, ba màn xin quyền): hiển thị đúng.
+- **Chưa kiểm:** dịch thật bằng key OpenAI; Zalo/WhatsApp thật; luồng duyệt thật với máy chủ của chủ app.
+- `tests/ctx` (hỏng từ 1.9.x) đã thay bằng `tests/core`.
+
 # MSTrans 1.11 — Checkpoint 02/11/2026
 
 ## Trạng thái

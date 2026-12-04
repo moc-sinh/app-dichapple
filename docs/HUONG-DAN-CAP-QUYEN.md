@@ -1,6 +1,6 @@
 # Cấp quyền dùng MSTrans
 
-Khi bật tính năng này, MSTrans (iPhone và Android) chỉ chạy trên máy được chủ app đồng ý:
+Khi bật tính năng này, MSTrans (iPhone, Android, Windows và Mac) chỉ chạy trên máy được chủ app đồng ý:
 
 1. Người dùng mở app, nhập **tên** và **email** của họ.
 2. App gửi một **mã 6 số** tới email đó. Họ nhập mã vào app, để chứng minh email là của họ.
@@ -9,7 +9,7 @@ Khi bật tính năng này, MSTrans (iPhone và Android) chỉ chạy trên máy
 
 “Máy chủ” là một Google Sheet trong tài khoản Google của chủ app. Danh sách người dùng nằm trong Sheet đó, chỉ chủ app mở được. Không cần thuê máy chủ, không tốn tiền.
 
-Chưa làm các bước dưới đây thì app chạy như cũ: Android hỏi mã kích hoạt, iPhone không khoá.
+Chưa làm các bước dưới đây thì app chạy như cũ: Android hỏi mã kích hoạt; iPhone, Windows và Mac không khoá.
 
 ---
 
@@ -57,6 +57,10 @@ Chưa làm các bước dưới đây thì app chạy như cũ: Android hỏi m�
 
 - **Android:** vào tab **Actions › Android › Run workflow**.
 - **iPhone:** vào tab **Actions › iOS › Run workflow**. Nếu chỉ cần file IPA, bỏ chọn **Upload to TestFlight**.
+- **Windows:** vào tab **Actions › Windows › Run workflow**. Bản dựng xong nằm trong mục **Releases** dưới dạng bản nháp (chỉ người có quyền vào kho mới thấy).
+- **Mac:** vào tab **Actions › macOS › Run workflow**. Bản dựng xong cũng nằm trong **Releases**, dạng bản nháp.
+
+Bản Windows và Mac dựng trên GitHub tự kiểm tra rằng đường link đã nằm trong app (không in đường link ra nhật ký).
 
 **B3.** Thử trên máy của anh trước:
 
@@ -71,6 +75,7 @@ Máy của anh cũng cần được duyệt như mọi máy khác.
 
 - Trên Android, mã kích hoạt cũ không dùng nữa. Mọi máy, kể cả máy đã kích hoạt, phải xin quyền một lần sau khi cập nhật.
 - Trên iPhone cũng vậy: mọi máy phải xin quyền một lần.
+- Windows và Mac: mỗi máy tính xin quyền riêng, như một máy điện thoại. Chủ app thấy trong email duyệt dòng “Windows …” hoặc “macOS …” để biết máy nào đang xin.
 
 ## Phần C. Dùng hằng ngày
 
