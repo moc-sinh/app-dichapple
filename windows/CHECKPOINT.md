@@ -8,7 +8,8 @@
   - Chế độ dịch: Chuẩn nhất (GPT-6.1 Sol, suy nghĩ `low`) hoặc Nhanh (GPT-6 Luna); câu trả lời theo khuôn JSON, nhận dần (streaming).
   - Dòng "Nghĩa" (dịch ngược) dưới bản dịch tin gửi đi; "Hoàn tác" trả lại câu tiếng Việt vào ô chat.
   - "Tự động theo đối tác": dịch sang tiếng đối tác đang viết.
-  - Khoá quyền dùng của chủ app (cùng máy chủ Google Sheet với điện thoại, `AccessService.cs`), cửa sổ Xin quyền dùng; key do chủ app cấp kèm quyền.
+  - Khoá quyền dùng của chủ app (cùng máy chủ Google Sheet với điện thoại, `AccessService.cs`), cửa sổ Mở khoá MSTrans; key do chủ app cấp kèm quyền.
+  - Mã mời (05/12/2026): ô "Mã mời" là màn đầu, xin bằng email nằm sau link nhỏ. Máy chủ: menu MSTrans › Tạo mã mời…, trang "Mã mời", việc `redeem`. Bản thiết kế `docs/superpowers/specs/2026-12-05-ma-moi-design.md`. Chủ app phải dán `server/MSTransAccess.gs` mới và triển khai "Phiên bản mới". iPhone, Android, Mac chưa làm.
 - **Giao diện "Vietnam Quiet Luxury" của Mộc Sinh (05/12/2026)**, như bản Mac (`moc-sinh/dnminh`, `tokens.css`):
   - `App.xaml`: nền giấy sữa #F7F4EE, thẻ trắng viền mảnh, chữ mực #1F1E1B, xanh ngọc #1F5A43 chỉ cho nút chính (chữ trắng),
     nút phụ trắng viền mảnh, nút đỏ cho "Xóa API key", ô nhập và ô chọn bo góc (viền xanh khi đang gõ), ô tích xanh ngọc,

@@ -9,8 +9,9 @@ Cần: Windows 10 hoặc 11 (64-bit). Không cần cài thêm gì khác.
    - Nếu Windows hiện "Windows protected your PC" / "Windows đã bảo vệ PC của bạn":
      bấm "More info" (Thông tin thêm) -> "Run anyway" (Vẫn chạy).
      Lý do: bản này chưa ký số nên Windows chưa biết nhà phát hành.
-3. Lần đầu mở, MSTrans hỏi tên và email để xin quyền dùng:
-   - Nhập tên, email -> "Gửi mã xác minh".
+3. Lần đầu mở, MSTrans hiện "Mở khoá MSTrans".
+   - Có mã mời của chủ app (dạng MS-7K3P-Q9XD): dán vào ô "Mã mời" -> "Mở khoá". Dùng được ngay.
+   - Chưa có mã: bấm "Chưa có mã? Xin quyền bằng email", nhập tên, email -> "Gửi mã xác minh".
    - Mở email, lấy mã 6 số, nhập vào -> "Xác nhận".
    - Chờ chủ app duyệt. Khi được duyệt, MSTrans tự mở khoá, không cần làm gì thêm.
 4. Nếu chủ app đã cấp sẵn key thì dùng được ngay. Nếu bạn dùng key OpenAI riêng:

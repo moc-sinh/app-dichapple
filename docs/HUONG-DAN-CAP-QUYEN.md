@@ -2,6 +2,11 @@
 
 Khi bật tính năng này, MSTrans (iPhone, Android, Windows và Mac) chỉ chạy trên máy được chủ app đồng ý:
 
+Có hai cách vào:
+
+- **Mã mời (nhanh, Phần E):** chủ app tạo mã trong Sheet, gửi qua Zalo; người dùng dán mã vào app là dùng được ngay. Hiện mới có ở bản Windows; iPhone, Android và Mac làm sau.
+- **Xin bằng email:**
+
 1. Người dùng mở app, nhập **tên** và **email** của họ.
 2. App gửi một **mã 6 số** tới email đó. Họ nhập mã vào app, để chứng minh email là của họ.
 3. Chủ app nhận email **“MSTrans: … xin quyền dùng app”**, bấm **Xem và duyệt**, rồi bấm **Duyệt** hoặc **Từ chối**.
@@ -64,12 +69,14 @@ Bản Windows và Mac dựng trên GitHub tự kiểm tra rằng đường link 
 
 **B3.** Thử trên máy của anh trước:
 
-1. Cài bản mới. App hiện màn **Xin quyền dùng MSTrans**.
-2. Nhập tên và email, rồi nhập mã nhận được.
+1. Cài bản mới. App hiện màn **Mở khoá MSTrans** (bản chưa có mã mời thì hiện **Xin quyền dùng MSTrans**).
+2. Bấm **Chưa có mã? Xin quyền bằng email**, nhập tên và email, rồi nhập mã nhận được.
 3. Anh nhận email duyệt: bấm **Xem và duyệt**, rồi bấm **Duyệt**.
 4. App tự mở trong khoảng 15 giây.
 
 Máy của anh cũng cần được duyệt như mọi máy khác.
+
+Có mã mời rồi thì ở B3 bạn cũng có thể tự tạo một mã cho máy mình (Phần E) thay vì nhập email.
 
 **Lưu ý khi cập nhật:**
 
@@ -135,4 +142,26 @@ Máy đó ngừng dịch ở lần kiểm tra kế tiếp:
 
 Mã này chỉ nằm trong bảng tạm 2 phút, và bàn phím xoá nó khỏi bảng tạm ngay sau khi dán.
 
-**D7. Người khác biết đường link máy chủ thì sao?** Họ chỉ gửi được yêu cầu xin quyền như mọi người, và yêu cầu đó vẫn chờ anh duyệt. Mỗi máy có mã bí mật riêng, nên không ai giả làm máy đã được duyệt được. Đường link vẫn được giữ ngoài mã nguồn để bớt yêu cầu rác.
+**D7. Người khác biết đường link máy chủ thì sao?** Họ chỉ gửi được yêu cầu xin quyền như mọi người, và yêu cầu đó vẫn chờ anh duyệt. Đoán mã mời thì bị chặn: mã 8 ký tự (hơn một nghìn tỉ khả năng), mỗi máy chỉ thử 10 lần một giờ. Chỉ bạn (chủ Sheet) tạo được mã. Mỗi máy có mã bí mật riêng, nên không ai giả làm máy đã được duyệt được. Đường link vẫn được giữ ngoài mã nguồn để bớt yêu cầu rác.
+
+## Phần E. Mời bằng mã (không cần Gmail)
+
+Người bạn đã quen (nhân viên kho, người nhà) không cần gõ email và chờ duyệt: bạn gửi cho họ một **mã mời**, họ dán vào app là dùng được ngay.
+
+**Một lần: cập nhật máy chủ.** Nếu máy chủ đã tạo từ trước, dán mã mới của [`server/MSTransAccess.gs`](../server/MSTransAccess.gs) vào Apps Script (đè lên mã cũ), bấm **Lưu**, rồi triển khai **Phiên bản mới** như mục D3 (giữ nguyên đường link). Sau đó **tải lại trang Sheet** để thấy menu **MSTrans**. Lần đầu bấm menu, Google có thể hỏi quyền như bước A4.
+
+**Tạo mã.**
+
+1. Trong Sheet MSTrans, bấm menu **MSTrans › Tạo mã mời…**.
+2. Gõ **Tên người được mời** (ví dụ “Lan – kho”) và **Số máy được dùng** (mặc định 1; người dùng cả điện thoại lẫn máy tính thì chọn 2).
+3. Bấm **Tạo mã**, rồi **Chép tin nhắn** và gửi qua Zalo.
+
+Người nhận mở MSTrans, dán mã (dán cả tin nhắn cũng được) vào ô **Mã mời**, bấm **Mở khoá**. Máy đó hiện trong trang **Thiết bị** với trạng thái **Đã duyệt**, tên đúng như bạn đã gõ, và bạn nhận email “… vừa mở khoá app bằng mã mời” kèm nút **Thu hồi**.
+
+**Quản lý mã** ở trang **Mã mời** (mỗi mã một dòng):
+
+- **Huỷ mã:** xoá cả dòng. Máy đã mở bằng mã đó vẫn dùng được; muốn khoá thì thu hồi ở trang **Thiết bị**.
+- **Gia hạn:** mã chưa dùng hết hạn sau 7 ngày; sửa ô **Hết hạn** để cho thêm ngày.
+- **Thêm máy:** tăng ô **Số máy**.
+
+Mời lại người đã bị thu hồi: tạo mã mới cho họ. Mã cũ không mở lại được máy đã thu hồi.

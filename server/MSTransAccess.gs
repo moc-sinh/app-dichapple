@@ -12,6 +12,9 @@
  * 3. The app asks for its status now and then (`status`): approved, it works for a few days without
  *    asking again; revoked, refused or deleted from the Sheet, it stops at once.
  *
+ * Or, quicker, an invite code (`redeem`): the owner makes one in the Sheet (MSTrans › Tạo mã mời…),
+ * sends it by Zalo, and the phone that types it is approved at once, under the name the owner gave.
+ *
  * Each phone has its own random id and secret (only the secret's hash is kept here): knowing this
  * web app's address is not enough to pass for a phone. Functions ending in "_" cannot be called
  * from a page (google.script.run); the others are this web app's doors and check what they are given.
@@ -19,6 +22,7 @@
 
 var DEVICES = 'Thiết bị';
 var SETTINGS = 'Cài đặt';
+var INVITES = 'Mã mời';
 
 var STATUS = {
   verify: 'Chờ xác minh email',
@@ -49,6 +53,17 @@ var SETTING = {
 var CODE_MINUTES = 15;
 var CODE_TRIES = 5;
 
+/** The Mã mời sheet's columns. The owner deletes a row to cancel a code, or changes Số máy / Hết hạn. */
+var ICOL = {name: 1, code: 2, devices: 3, used: 4, until: 5, made: 6, message: 7};
+var INVITE_HEADERS = ['Tên', 'Mã mời', 'Số máy', 'Đã dùng', 'Hết hạn', 'Ngày tạo', 'Tin nhắn gửi'];
+/** No 0/O, no 1/I: 32 letters and digits, 8 of them (about a million million codes). */
+var INVITE_LETTERS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+var INVITE_DAYS = 7;
+var INVITE_MAX_DEVICES = 20;
+/** Guesses: per phone an hour, and wrong codes for the whole server (CacheService keeps 6 hours at most). */
+var REDEEM_PER_HOUR = 10;
+var WRONG_CODES = 300;
+
 // The web app's doors
 
 function doPost(e) {
@@ -63,6 +78,7 @@ function doPost(e) {
     if (body.action === 'request') return json_(request_(body));
     if (body.action === 'verify') return json_(verify_(body));
     if (body.action === 'status') return json_(status_(body));
+    if (body.action === 'redeem') return json_(redeem_(body));
     return json_({ok: false, error: 'bad_request'});
   } catch (err) {
     console.error(err && err.stack || err);
@@ -104,6 +120,47 @@ function setup() {
   });
   // Asks for the permission to send email now, while the owner is at the editor.
   MailApp.getRemainingDailyQuota();
+}
+
+/** The Sheet opened: the MSTrans menu (a simple trigger, nothing else done here). */
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('MSTrans').addItem('Tạo mã mời…', 'showInviteDialog').addToUi();
+}
+
+/** MSTrans › Tạo mã mời…: only inside the Sheet (getUi throws anywhere else). */
+function showInviteDialog() {
+  var ui = SpreadsheetApp.getUi();
+  ui.showModalDialog(HtmlService.createHtmlOutput(inviteDialogHtml_()).setWidth(440).setHeight(420), 'Tạo mã mời');
+}
+
+/**
+ * The dialog's button (google.script.run): a new code for `name`, good for `devices` phones. The review
+ * page of the public web app could call it too, so it runs only for the script's owner himself: a
+ * visitor of the web app is nobody (an empty active user), another editor of the Sheet is someone else.
+ */
+function createInvite(name, devices) {
+  var me = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
+  var active = String(Session.getActiveUser().getEmail() || '').toLowerCase();
+  if (!active || active !== me) throw new Error('Chỉ chủ app tạo được mã mời, từ Sheet MSTrans.');
+  name = text_(name, 60);
+  if (!name) throw new Error('Nhập tên người được mời.');
+  var count = Number(devices);
+  if (!(count >= 1 && count <= INVITE_MAX_DEVICES && Math.round(count) === count)) {
+    throw new Error('Số máy từ 1 đến ' + INVITE_MAX_DEVICES + '.');
+  }
+  return withLock_(function () {
+    var sheet = invitesSheet_();
+    var taken = {};
+    invites_(sheet).forEach(function (i) { taken[i.code] = true; });
+    var code;
+    do { code = newInvite_(); } while (taken[code]);
+    var until = new Date(Date.now() + INVITE_DAYS * 86400000);
+    var day = Utilities.formatDate(until, SpreadsheetApp.getActive().getSpreadsheetTimeZone(), 'dd/MM/yyyy');
+    var message = 'Chào ' + name + ', đây là mã mở khoá MSTrans của bạn: ' + code + '\n' +
+      'Mở app MSTrans, dán mã vào ô Mã mời rồi bấm Mở khoá. Mã dùng được đến ' + day + '.';
+    sheet.appendRow([cell_(name), code, count, 0, until, new Date(), message]);
+    return {code: code, name: name, devices: count, until: day, message: message};
+  });
 }
 
 /** The owner changed Trạng thái in the Sheet: the date of the decision is noted. */
@@ -222,6 +279,68 @@ function status_(b) {
   return reply_(record);
 }
 
+/**
+ * An invite code typed in the app: the phone is approved at once, under the invite's name. The same
+ * phone again with the same code uses nothing more; a phone revoked or refused is let in by a new code
+ * (the owner invited it again).
+ */
+function redeem_(b) {
+  var device = deviceId_(b.device), secret = secret_(b.secret);
+  if (!device || !secret) return {ok: false, error: 'bad_request'};
+  var code = inviteCode_(b.code);
+  if (!code) return {ok: false, error: 'bad_code'};
+  if (!allow_('redeem:' + device, REDEEM_PER_HOUR, 3600) || hits_('redeem:wrong') >= WRONG_CODES) {
+    return {ok: false, error: 'too_many_codes'};
+  }
+  return withLock_(function () {
+    var invites = invitesSheet_();
+    var invite = invites_(invites).filter(function (i) { return i.code === code; })[0];
+    if (!invite) {
+      allow_('redeem:wrong', WRONG_CODES, 86400);
+      return {ok: false, error: 'unknown_code'};
+    }
+    if (invite.until && new Date(invite.until).getTime() < Date.now()) return {ok: false, error: 'invite_expired'};
+    var sheet = devicesSheet_();
+    var row = findRow_(sheet, device);
+    var hash = sha256_(secret);
+    if (row) {
+      var record = read_(sheet, row);
+      if (record.secretHash !== hash) return {ok: false, error: 'not_yours'};
+      if (stateOf_(record.status) === 'approved' && String(record.note).indexOf(code) >= 0) return reply_(record);
+    }
+    if (invite.used >= invite.devices) return {ok: false, error: 'invite_used_up', devices: invite.devices};
+    if (!row) {
+      var fresh = new Array(COLUMNS).fill('');
+      fresh[COL.device - 1] = device;
+      fresh[COL.secretHash - 1] = hash;
+      sheet.appendRow(fresh);
+      row = findRow_(sheet, device);
+    }
+    var token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+    var platform = text_(b.platform, 80);
+    sheet.getRange(row, COL.name).setValue(cell_(invite.name));
+    sheet.getRange(row, COL.status).setValue(STATUS.approved);
+    sheet.getRange(row, COL.phone).setValue(cell_(platform));
+    sheet.getRange(row, COL.asked).setValue(new Date());
+    sheet.getRange(row, COL.decided).setValue(new Date());
+    sheet.getRange(row, COL.app).setValue(cell_(text_(b.app, 20)));
+    sheet.getRange(row, COL.note).setValue('Mã mời ' + code);
+    sheet.getRange(row, COL.codeHash).setValue('');
+    sheet.getRange(row, COL.codeUntil).setValue('');
+    sheet.getRange(row, COL.tries).setValue('');
+    sheet.getRange(row, COL.token).setValue(token);
+    invites.getRange(invite.row, ICOL.used).setValue(invite.used + 1);
+    var approved = read_(sheet, row);
+    try {
+      tellOwnerInvite_(approved, device, token);
+    } catch (err) {
+      // Out of email for the day: the phone is in all the same.
+      console.error(err && err.stack || err);
+    }
+    return reply_(approved);
+  });
+}
+
 /** What the app is told about its phone; the keys only to an approved one. */
 function reply_(record) {
   var state = stateOf_(record.status);
@@ -261,6 +380,58 @@ function tellOwner_(record, device, token) {
     htmlBody: html,
     name: 'MSTrans',
   });
+}
+
+/** "Lan vừa mở khoá": who, on which device, and a button to take it back. */
+function tellOwnerInvite_(record, device, token) {
+  var owner = String(settings_()[SETTING.owner] || '').trim() || Session.getEffectiveUser().getEmail();
+  if (!owner || MailApp.getRemainingDailyQuota() < 1) return;
+  var link = ScriptApp.getService().getUrl() + '?review=' + encodeURIComponent(device) + '&t=' + token;
+  var html = '<p><b>' + esc_(record.name) + '</b> vừa mở khoá MSTrans bằng mã mời, trên <b>' + esc_(record.phone) +
+    '</b>.</p><p><a href="' + esc_(link) + '" style="display:inline-block;padding:10px 18px;background:#ffffff;color:#9B3426;' +
+    'border:1px solid #E4DED2;border-radius:8px;text-decoration:none">Thu hồi</a></p>' +
+    '<p style="color:#6B655B">Không cần làm gì nếu đúng là người bạn đã mời.</p>';
+  MailApp.sendEmail({
+    to: owner,
+    subject: 'MSTrans: ' + record.name + ' vừa mở khoá app bằng mã mời',
+    body: record.name + ' vừa mở khoá MSTrans bằng mã mời, trên ' + record.phone + '.\n\nThu hồi: ' + link +
+      '\n\nKhông cần làm gì nếu đúng là người bạn đã mời.',
+    htmlBody: html,
+    name: 'MSTrans',
+  });
+}
+
+/** The Tạo mã mời dialog, in MSTrans's quiet colors: a name, how many devices, then the code to send. */
+function inviteDialogHtml_() {
+  return '<style>' +
+    'body{margin:0;padding:18px 20px;background:#F7F4EE;color:#1F1E1B;font:14px/1.45 "Segoe UI",-apple-system,Roboto,sans-serif}' +
+    'label{display:block;margin:12px 0 5px;font-size:12px;font-weight:600;color:#6B655B}' +
+    'input,textarea{box-sizing:border-box;width:100%;padding:9px 11px;border:1px solid #BFBAB3;border-radius:8px;background:#fff;' +
+    'color:#1F1E1B;font:inherit}input:focus,textarea:focus{outline:none;border-color:#1F5A43}' +
+    'button{margin-top:16px;padding:9px 18px;border-radius:10px;font:600 13px inherit;cursor:pointer;border:1px solid #E4DED2;' +
+    'background:#fff;color:#1F1E1B}button.main{background:#1F5A43;border-color:#1F5A43;color:#fff}button.main:hover{background:#194B38}' +
+    'button:disabled{opacity:.45;cursor:default}.code{margin:6px 0 2px;font:600 26px/1.2 Consolas,"Cascadia Mono",monospace;' +
+    'letter-spacing:.06em;color:#1F5A43}.note{color:#6B655B;font-size:12.5px}.err{margin-top:12px;padding:8px 10px;border-radius:8px;' +
+    'background:#F6E4DF;color:#9B3426;display:none}textarea{height:92px;resize:none}</style>' +
+    '<div id="ask"><div class="note">Người được mời dán mã vào app là dùng được ngay, không cần Gmail.</div>' +
+    '<label for="name">Tên người được mời</label><input id="name" maxlength="60" placeholder="Vd: Lan – kho" autofocus>' +
+    '<label for="devices">Số máy được dùng</label><input id="devices" type="number" min="1" max="' + INVITE_MAX_DEVICES +
+    '" value="1">' +
+    '<button class="main" id="make" onclick="make()">Tạo mã</button><div class="err" id="err"></div></div>' +
+    '<div id="done" style="display:none"><div class="note">Mã mời của <b id="who"></b></div><div class="code" id="code"></div>' +
+    '<div class="note" id="until"></div><label for="msg">Tin nhắn gửi qua Zalo</label><textarea id="msg" readonly></textarea>' +
+    '<button class="main" id="copy" onclick="copy()">Chép tin nhắn</button> ' +
+    '<button onclick="google.script.host.close()">Đóng</button></div>' +
+    '<script>function $(i){return document.getElementById(i)}' +
+    'function make(){var b=$("make");b.disabled=true;$("err").style.display="none";' +
+    'google.script.run.withSuccessHandler(function(r){$("ask").style.display="none";$("done").style.display="block";' +
+    '$("who").textContent=r.name;$("code").textContent=r.code;$("until").textContent="Dùng được cho "+r.devices+' +
+    '" máy, đến "+r.until+". Đã ghi vào sheet Mã mời: xoá dòng là huỷ mã.";$("msg").value=r.message;})' +
+    '.withFailureHandler(function(e){b.disabled=false;$("err").textContent=e.message;$("err").style.display="block";})' +
+    '.createInvite($("name").value,Number($("devices").value));}' +
+    'function copy(){var t=$("msg");t.select();var ok=false;try{ok=document.execCommand("copy")}catch(e){}' +
+    '$("copy").textContent=ok?"Đã chép":"Bấm Ctrl+C để chép";}' +
+    '$("name").addEventListener("keydown",function(e){if(e.key==="Enter")make()});</script>';
 }
 
 // The review page
@@ -312,6 +483,33 @@ function devicesSheet_() {
   sheet.getRange(2, COL.status, sheet.getMaxRows() - 1, 1).setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(statuses, true).setAllowInvalid(false).build());
   return sheet;
+}
+
+function invitesSheet_() {
+  var book = SpreadsheetApp.getActive();
+  var sheet = book.getSheetByName(INVITES);
+  if (sheet) return sheet;
+  sheet = book.insertSheet(INVITES);
+  sheet.getRange(1, 1, 1, INVITE_HEADERS.length).setValues([INVITE_HEADERS]).setFontWeight('bold');
+  sheet.setFrozenRows(1);
+  return sheet;
+}
+
+/** The codes in the Mã mời sheet, read loosely (cells the owner may have typed in). */
+function invites_(sheet) {
+  var last = sheet.getLastRow();
+  if (last < 2) return [];
+  return sheet.getRange(2, 1, last - 1, INVITE_HEADERS.length).getValues().map(function (v, i) {
+    var devices = Math.round(Number(v[ICOL.devices - 1]));
+    return {
+      row: i + 2,
+      name: String(v[ICOL.name - 1]),
+      code: inviteCode_(v[ICOL.code - 1]),
+      devices: devices >= 1 ? devices : 1,
+      used: Math.max(0, Math.round(Number(v[ICOL.used - 1])) || 0),
+      until: v[ICOL.until - 1] || null,
+    };
+  }).filter(function (i) { return i.code; });
 }
 
 function settingsSheet_() {
@@ -424,6 +622,32 @@ function same_(a, b) {
   var d = 0;
   for (var i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
+}
+
+/** How many times `key` has counted, without counting it. */
+function hits_(key) {
+  return Number(CacheService.getScriptCache().get('n:' + sha256_(key).slice(0, 40)) || 0);
+}
+
+/** A new invite code, MS-XXXX-XXXX: each letter from one byte of a hash of two random UUIDs (256 = 8 × 32). */
+function newInvite_() {
+  var hex = sha256_(Utilities.getUuid() + Utilities.getUuid());
+  var out = '';
+  for (var i = 0; i < 8; i++) out += INVITE_LETTERS.charAt(parseInt(hex.substr(i * 2, 2), 16) % 32);
+  return 'MS-' + out.slice(0, 4) + '-' + out.slice(4);
+}
+
+/**
+ * The code in what was typed or pasted (a whole Zalo message too): MS-XXXX-XXXX, or '' when there is none.
+ * Case, spaces and dashes do not matter, nor a missing "MS".
+ */
+function inviteCode_(value) {
+  var text = String(value == null ? '' : value).toUpperCase();
+  var found = /MS[\s-]*([2-9A-HJ-NP-Z]{4})[\s-]*([2-9A-HJ-NP-Z]{4})(?![0-9A-Z])/.exec(text);
+  var letters = found ? found[1] + found[2] : text.replace(/[^0-9A-Z]/g, '');
+  if (!found && letters.length === 10 && letters.slice(0, 2) === 'MS') letters = letters.slice(2);
+  if (!/^[2-9A-HJ-NP-Z]{8}$/.test(letters)) return '';
+  return 'MS-' + letters.slice(0, 4) + '-' + letters.slice(4);
 }
 
 /** Six random digits (from a random UUID). */

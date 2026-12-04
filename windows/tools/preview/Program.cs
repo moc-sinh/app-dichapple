@@ -14,8 +14,9 @@ using TransLinguaWindows;
 sealed class FakeAccessServer : HttpMessageHandler
 {
     public string Status = "verify";
+    public string? Error;
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
-        Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true,\"status\":\"" + Status + "\"}", Encoding.UTF8, "application/json") });
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Error != null ? "{\"ok\":false,\"error\":\"" + Error + "\",\"devices\":1}" : "{\"ok\":true,\"status\":\"" + Status + "\"}", Encoding.UTF8, "application/json") });
 }
 
 // Renders MSTrans surfaces with fake text to PNG for visual review. No API, no settings, no chat access.
@@ -28,6 +29,17 @@ static class Preview
             var c = VisualTreeHelper.GetChild(d, i);
             if (c is System.Windows.Controls.ScrollViewer s && s.ScrollableHeight > 0) return s;
             var r = FindScroll(c); if (r != null) return r;
+        }
+        return null;
+    }
+
+    static System.Windows.Controls.TextBox? FindText(DependencyObject d)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(d); i++)
+        {
+            var c = VisualTreeHelper.GetChild(d, i);
+            if (c is System.Windows.Controls.TextBox t) return t;
+            var r = FindText(c); if (r != null) return r;
         }
         return null;
     }
@@ -99,11 +111,21 @@ static class Preview
         var sv = FindScroll(sw);
         if (sv != null) { for (int i = 2; i <= 5; i++) { sv.ScrollToVerticalOffset((i - 1) * sv.ViewportHeight * 0.9); sw.UpdateLayout(); ShotWindow(sw, "settings-" + i); } }
         sw.Close();
-        // Xin quyền dùng: the three screens, against the fake server above.
+        // Mở khoá: the invite code (empty, then refused), the request by email, its code, waiting; against the fake server.
         string accessFile = Path.Combine(Path.GetTempPath(), "mstrans-preview-access-" + Guid.NewGuid().ToString("N") + ".json");
         var server = new FakeAccessServer();
         var access = new AccessService(accessFile, "https://script.google.com/macros/s/PREVIEW/exec", null, new HttpClient(server), x => x, x => x);
         var aw = new AccessWindow(access);
+        ShotWindow(aw, "access-0-invite");
+        var inviteBox = FindText(aw);
+        if (inviteBox != null) inviteBox.Text = "Chào Lan, đây là mã mở khoá MSTrans của bạn: MS-7K3P-Q9XD";
+        server.Error = "invite_used_up";
+        ClickButton(aw, "Mở khoá");
+        for (int i = 0; i < 20; i++) { System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background); Thread.Sleep(25); }
+        aw.UpdateLayout();
+        ShotWindow(aw, "access-0-invite-used-up");
+        server.Error = null;
+        ClickButton(aw, "Xin quyền bằng email"); aw.UpdateLayout();
         ShotWindow(aw, "access-1-ask");
         aw.Close();
         Task.Run(() => access.RequestAsync("Lan", "lan.muahang@gmail.com", "Windows", "Windows 1.12.0")).GetAwaiter().GetResult();

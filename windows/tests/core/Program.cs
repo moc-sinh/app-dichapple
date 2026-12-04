@@ -405,6 +405,27 @@ static class P
 
 		Check(AccessService.Accepted(" https://script.google.com/macros/s/abc/exec ") == "https://script.google.com/macros/s/abc/exec" && AccessService.Accepted("https://example.com/exec") == "" && AccessService.Accepted("http://script.google.com/x") == "" && AccessService.Accepted("https://script.google.com/a b") == "", "access: only an Apps Script address is built in");
 		Check(AccessService.EmailPattern.IsMatch("lan@example.com") && !AccessService.EmailPattern.IsMatch("lan@example") && !AccessService.EmailPattern.IsMatch("lan example@x.com"), "access: email check");
+
+		// Invite codes: typed loosely or pasted with the whole Zalo message; letters easy to confuse are not in them.
+		Check(AccessService.InviteCode("MS-7K3P-Q9XD") == "MS-7K3P-Q9XD" && AccessService.InviteCode(" ms 7k3p q9xd ") == "MS-7K3P-Q9XD" && AccessService.InviteCode("7k3pq9xd") == "MS-7K3P-Q9XD" && AccessService.InviteCode("Chào Lan, đây là mã mở khoá MSTrans của bạn: MS-7K3P-Q9XD\nMở app MSTrans…") == "MS-7K3P-Q9XD", "access: invite code read loosely");
+		Check(AccessService.InviteCode("MS-0OI1-ABCD") == "" && AccessService.InviteCode("MS-7K3P") == "" && AccessService.InviteCode("") == "" && AccessService.InviteCode(null) == "", "access: not an invite code");
+		AccessService invited = new AccessService(path + ".invite", "https://script.google.com/macros/s/TEST/exec", () => now, new HttpClient(handler), protect, unprotect);
+		int sent = handler.Requests.Count;
+		AccessService.Answer badCode = await invited.RedeemAsync("MS-12", "Windows", "Windows 1.12.0");
+		Check(badCode.Failed == "Mã mời có dạng MS-7K3P-Q9XD. Kiểm tra lại." && handler.Requests.Count == sent, "access: a malformed code is not sent");
+		handler.Json("{\"ok\":false,\"error\":\"invite_used_up\",\"devices\":1}");
+		AccessService.Answer usedUp = await invited.RedeemAsync("ms-7k3p-q9xd", "Windows 22631 · PC", "Windows 1.12.0");
+		JsonObject redeem = Body(handler);
+		Check(usedUp.Failed == "Mã này đã dùng đủ 1 máy. Nhờ chủ app tạo mã mới." && redeem["action"]!.GetValue<string>() == "redeem" && redeem["code"]!.GetValue<string>() == "MS-7K3P-Q9XD" && redeem["platform"]!.GetValue<string>() == "Windows 22631 · PC" && redeem["secret"]!.GetValue<string>().Length == 43, "access: redeem sends the code read, used up explained");
+		foreach ((string error, string said) in new[] { ("unknown_code", "Mã mời không đúng, hoặc chủ app đã huỷ. Kiểm tra lại từng chữ."), ("invite_expired", "Mã mời đã quá hạn. Nhờ chủ app tạo mã mới."), ("too_many_codes", "Nhập sai mã quá nhiều lần. Thử lại sau một giờ."), ("bad_request", "Máy chủ của chủ app chưa nhận mã mời. Nhờ chủ app cập nhật, hoặc bấm Xin quyền bằng email.") })
+		{
+			handler.Json("{\"ok\":false,\"error\":\"" + error + "\"}");
+			AccessService.Answer refused = await invited.RedeemAsync("MS-7K3P-Q9XD", "Windows", "Windows 1.12.0");
+			Check(refused.Failed == said && invited.Current == AccessService.State.None, "access: redeem " + error);
+		}
+		handler.Json("{\"ok\":true,\"status\":\"approved\",\"name\":\"Lan – kho\",\"email\":\"\",\"leaseDays\":3,\"keys\":{\"openai\":\"sk-invite\"}}");
+		AccessService.Answer unlocked = await invited.RedeemAsync("MS-7K3P-Q9XD", "Windows", "Windows 1.12.0");
+		Check(unlocked.Ok == AccessService.State.Approved && invited.Active && invited.Name == "Lan – kho" && invited.OwnerOpenAiKey == "sk-invite", "access: an invite unlocks at once with the owner's key");
 		foreach (string file in Directory.GetFiles(Path.GetTempPath(), Path.GetFileName(path) + "*"))
 		{
 			File.Delete(file);

@@ -10,9 +10,10 @@ using System.Windows.Threading;
 
 namespace TransLinguaWindows;
 
-// "Xin quyền dùng MSTrans", as on the phones (AccessScreen.kt): name and email, the 6-digit code from that email, then
-// waiting for the owner (asked again every 15 seconds), or checking again when the approval was not confirmed for
-// too long. Closes itself once MSTrans may be used.
+// "Mở khoá MSTrans", as on the phones (AccessScreen.kt): first an invite code the owner sent (unlocked at once); behind
+// a quiet link, the request by email: name and email, the 6-digit code from that email, then waiting for the owner
+// (asked again every 15 seconds); or checking again when the approval was not confirmed for too long. Closes itself
+// once MSTrans may be used.
 public sealed class AccessWindow : Window
 {
 	private readonly AccessService _access;
@@ -37,10 +38,16 @@ public sealed class AccessWindow : Window
 	// "Đổi email": the request form again, though a request is under way.
 	private bool _changing;
 
+	// "Chưa có mã? Xin quyền bằng email": the request by email instead of the invite code.
+	private bool _byEmail;
+
+	// "Có mã mời?" while a request by email is under way: the invite code form, with a way back.
+	private bool _inviting;
+
 	public AccessWindow(AccessService access)
 	{
 		_access = access;
-		Title = "Xin quyền dùng MSTrans";
+		Title = "Mở khoá MSTrans";
 		Width = 440.0;
 		SizeToContent = SizeToContent.Height;
 		ResizeMode = ResizeMode.NoResize;
@@ -96,7 +103,12 @@ public sealed class AccessWindow : Window
 		_body.Children.Clear();
 		Say(null);
 		AccessService.State state = _access.Current;
-		if (_changing || state == AccessService.State.None || state == AccessService.State.Rejected || state == AccessService.State.Revoked)
+		bool asking = state == AccessService.State.None || state == AccessService.State.Rejected || state == AccessService.State.Revoked;
+		if (_inviting || (asking && !_byEmail && !_changing))
+		{
+			InviteForm(state);
+		}
+		else if (_changing || asking)
 		{
 			AskForm(state);
 		}
@@ -116,6 +128,71 @@ public sealed class AccessWindow : Window
 		{
 			Note(note);
 		}
+	}
+
+	private void InviteForm(AccessService.State state)
+	{
+		Heading("Mở khoá MSTrans");
+		if (!_inviting && state == AccessService.State.Revoked)
+		{
+			Box("Chủ app đã thu hồi quyền dùng MSTrans trên máy này. Muốn dùng lại, nhờ chủ app gửi mã mời mới.");
+		}
+		else if (!_inviting && state == AccessService.State.Rejected)
+		{
+			Box("Chủ app chưa đồng ý cho máy này dùng MSTrans. Có mã mời thì dán vào đây.");
+		}
+		Detail("Dán mã mời chủ app gửi cho bạn (qua Zalo hay tin nhắn). Mã có dạng MS-7K3P-Q9XD.");
+		TextBox code = Field("Mã mời", "", 400);
+		code.FontSize = 18.0;
+		code.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+		code.HorizontalContentAlignment = HorizontalAlignment.Center;
+		Button open = null!;
+		open = AddButton("Mở khoá", accent: true, async delegate
+		{
+			if (code.Text.Trim().Length > 0)
+			{
+				await Run(open, "Đang mở khoá…", null, () => _access.RedeemAsync(code.Text, AccessService.Platform(), AccessService.AppName()));
+			}
+		});
+		open.IsEnabled = false;
+		code.TextChanged += delegate
+		{
+			// A whole message pasted: only the code stays in the box.
+			string found = AccessService.InviteCode(code.Text);
+			if (found.Length > 0 && code.Text.Trim().Length > found.Length + 2)
+			{
+				code.Text = found;
+				code.CaretIndex = found.Length;
+			}
+			open.IsEnabled = !_busy && code.Text.Trim().Length > 0;
+		};
+		code.KeyDown += delegate(object sender, KeyEventArgs e)
+		{
+			if (e.Key == Key.Return)
+			{
+				open.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+			}
+		};
+		if (_inviting)
+		{
+			Link("Quay lại", delegate
+			{
+				_inviting = false;
+				Draw();
+			});
+		}
+		else
+		{
+			Link("Chưa có mã? Xin quyền bằng email", delegate
+			{
+				_byEmail = true;
+				Draw();
+			});
+		}
+		Dispatcher.BeginInvoke(DispatcherPriority.Input, (Action)delegate
+		{
+			code.Focus();
+		});
 	}
 
 	private void AskForm(AccessService.State state)
@@ -166,6 +243,14 @@ public sealed class AccessWindow : Window
 				return Task.CompletedTask;
 			});
 		}
+		else
+		{
+			Link("Đã có mã mời?", delegate
+			{
+				_byEmail = false;
+				Draw();
+			});
+		}
 		Dispatcher.BeginInvoke(DispatcherPriority.Input, (Action)delegate
 		{
 			(name.Text.Length == 0 ? name : email).Focus();
@@ -208,6 +293,11 @@ public sealed class AccessWindow : Window
 			Draw();
 			return Task.CompletedTask;
 		});
+		Link("Có mã mời?", delegate
+		{
+			_inviting = true;
+			Draw();
+		});
 		Dispatcher.BeginInvoke(DispatcherPriority.Input, (Action)delegate
 		{
 			code.Focus();
@@ -232,6 +322,11 @@ public sealed class AccessWindow : Window
 			_changing = true;
 			Draw();
 			return Task.CompletedTask;
+		});
+		Link("Có mã mời?", delegate
+		{
+			_inviting = true;
+			Draw();
 		});
 		_poll.Start();
 	}
@@ -274,6 +369,7 @@ public sealed class AccessWindow : Window
 		if (answer.Ok.HasValue)
 		{
 			_changing = false;
+			_inviting = false;
 		}
 		After(answer, quietly: false, success);
 	}
@@ -385,6 +481,23 @@ public sealed class AccessWindow : Window
 		};
 		_body.Children.Add(box);
 		return box;
+	}
+
+	// A quiet way to another form: muted words, no frame.
+	private void Link(string text, Action click)
+	{
+		Button link = new Button
+		{
+			Content = text,
+			Style = (Style)FindResource("QuietButton"),
+			HorizontalAlignment = HorizontalAlignment.Center,
+			Margin = new Thickness(0.0, 2.0, 0.0, 0.0)
+		};
+		link.Click += delegate
+		{
+			click();
+		};
+		_body.Children.Add(link);
 	}
 
 	private Button AddButton(string text, bool accent, Func<Task> click)

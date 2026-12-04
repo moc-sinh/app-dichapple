@@ -17,7 +17,7 @@ const OWNER = 'owner@example.com';
 const URL = 'https://script.google.com/macros/s/TEST/exec';
 
 function world() {
-  const w = {now: Date.parse('2026-12-03T08:00:00Z'), sent: [], cache: new Map(), quota: 100, formulas: []};
+  const w = {now: Date.parse('2026-12-03T08:00:00Z'), sent: [], cache: new Map(), quota: 100, formulas: [], active: OWNER, ui: null};
 
   class Range {
     constructor(sheet, row, col, rows, cols) { Object.assign(this, {sheet, row, col, rows, cols}); }
@@ -97,6 +97,7 @@ function world() {
       return s;
     },
     getUrl: () => 'https://docs.google.com/spreadsheets/d/TEST/edit',
+    getSpreadsheetTimeZone: () => 'Asia/Ho_Chi_Minh',
   };
 
   class FakeDate extends Date {
@@ -109,6 +110,11 @@ function world() {
     Date: FakeDate,
     SpreadsheetApp: {
       getActive: () => book,
+      // Only inside the Sheet (the editor open): from the web app it throws, as Apps Script does.
+      getUi: () => {
+        if (!w.ui) throw new Error('Cannot call SpreadsheetApp.getUi() from this context.');
+        return w.ui;
+      },
       newDataValidation: () => {
         const rule = {};
         const builder = {
@@ -145,16 +151,23 @@ function world() {
       Charset: {UTF_8: 'utf8'},
       computeDigest: (alg, text) => Array.from(crypto.createHash('sha256').update(text, 'utf8').digest()).map(b => (b > 127 ? b - 256 : b)),
       getUuid: () => crypto.randomUUID(),
+      // Only the pattern the script uses, in Vietnam's time.
+      formatDate: (date, zone, pattern) => {
+        if (zone !== 'Asia/Ho_Chi_Minh' || pattern !== 'dd/MM/yyyy') throw new Error('formatDate ' + zone + ' ' + pattern);
+        const d = new Date(date.getTime() + 7 * 3600000);
+        return String(d.getUTCDate()).padStart(2, '0') + '/' + String(d.getUTCMonth() + 1).padStart(2, '0') + '/' + d.getUTCFullYear();
+      },
     },
     ContentService: {
       MimeType: {JSON: 'json'},
       createTextOutput: (text) => ({text, setMimeType() { return this; }}),
     },
     HtmlService: {
-      createHtmlOutput: (html) => ({html, setTitle(t) { this.title = t; return this; }, addMetaTag() { return this; }}),
+      createHtmlOutput: (html) => ({html, setTitle(t) { this.title = t; return this; }, addMetaTag() { return this; },
+        setWidth(n) { this.width = n; return this; }, setHeight(n) { this.height = n; return this; }}),
     },
     ScriptApp: {getService: () => ({getUrl: () => URL})},
-    Session: {getEffectiveUser: () => ({getEmail: () => OWNER})},
+    Session: {getEffectiveUser: () => ({getEmail: () => OWNER}), getActiveUser: () => ({getEmail: () => w.active})},
   };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'MSTransAccess.gs'), 'utf8'), context, {filename: 'MSTransAccess.gs'});
@@ -175,6 +188,22 @@ function world() {
     throw new Error('no setting ' + label);
   };
   w.codeIn = (mail) => /(\d{6})/.exec(mail.subject)[1];
+  w.invites = () => book.getSheetByName('Mã mời');
+  w.inviteRow = (code) => {
+    const s = w.invites();
+    for (let r = 2; r <= s.getLastRow(); r++) if (s.get(r, 2) === code) return r;
+    return 0;
+  };
+  // The Sheet open in the owner's browser: menus and dialogs kept to look at.
+  w.openSheet = () => {
+    w.ui = {menus: [], dialogs: [],
+      createMenu(title) {
+        const menu = {title, items: [], addItem(label, fn) { this.items.push([label, fn]); return this; }, addToUi() { w.ui.menus.push(this); }};
+        return menu;
+      },
+      showModalDialog(output, title) { this.dialogs.push({output, title}); }};
+    return w.ui;
+  };
   return w;
 }
 
@@ -373,6 +402,136 @@ const SETTING_DAYS = 'Số ngày app chạy tiếp khi không kiểm tra đượ
   w.post({action: 'request', ...p, email: 'i@d.co', name: 'I'});
   w.post({action: 'verify', ...p, code: w.codeIn(w.sent[0])});
   expect(w.sent[1].to === 'boss@example.com', 'approval asked of the address set');
+}
+
+// 7. Invite codes: the owner makes one in the Sheet, a phone unlocks with it at once.
+const CODE = /^MS-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/;
+{
+  const w = world();
+  w.gs.setup();
+  w.setting(SETTING_OPENAI, 'sk-owner');
+  // The menu, and its dialog only inside the Sheet.
+  const ui = w.openSheet();
+  w.gs.onOpen();
+  expect(ui.menus.length === 1 && ui.menus[0].title === 'MSTrans' && ui.menus[0].items[0][0] === 'Tạo mã mời…' &&
+    ui.menus[0].items[0][1] === 'showInviteDialog', 'MSTrans menu: ' + JSON.stringify(ui.menus));
+  w.gs.showInviteDialog();
+  expect(ui.dialogs.length === 1 && ui.dialogs[0].title === 'Tạo mã mời' && ui.dialogs[0].output.html.includes('createInvite'), 'dialog shown');
+  w.ui = null;
+  let threw = false;
+  try { w.gs.showInviteDialog(); } catch (e) { threw = true; }
+  expect(threw, 'no dialog from outside the Sheet');
+
+  const made = w.gs.createInvite('  Lan – kho ', 1);
+  expect(CODE.test(made.code), 'code shape: ' + made.code);
+  expect(made.name === 'Lan – kho' && made.devices === 1 && made.until === '10/12/2026', 'made: ' + JSON.stringify(made));
+  expect(made.message.includes(made.code) && made.message.includes('Chào Lan – kho') && made.message.includes('10/12/2026'), 'message: ' + made.message);
+  const inv = w.invites(), r = w.inviteRow(made.code);
+  expect(inv.get(1, 1) === 'Tên' && inv.get(1, 2) === 'Mã mời' && r === 2, 'Mã mời sheet');
+  expect(inv.get(r, 1) === 'Lan – kho' && inv.get(r, 3) === 1 && inv.get(r, 4) === 0 && inv.get(r, 7) === made.message, 'invite row');
+  expect(inv.get(r, 5).getTime() === w.now + 7 * 86400000 && inv.get(r, 6).getTime() === w.now, 'until in 7 days');
+
+  // Anyone else, through the public web app (google.script.run from the review page): refused.
+  for (const who of ['', 'stranger@example.com']) {
+    w.active = who;
+    threw = false;
+    try { w.gs.createInvite('X', 1); } catch (e) { threw = true; }
+    expect(threw && inv.getLastRow() === 2, 'createInvite refused for "' + who + '"');
+  }
+  w.active = OWNER;
+  for (const bad of [['', 1], ['A', 0], ['A', 21], ['A', 'x']]) {
+    threw = false;
+    try { w.gs.createInvite(bad[0], bad[1]); } catch (e) { threw = true; }
+    expect(threw, 'refused: ' + JSON.stringify(bad));
+  }
+  const codes = new Set();
+  for (let i = 0; i < 40; i++) codes.add(w.gs.createInvite('N' + i, 1).code);
+  expect(codes.size === 40 && [...codes].every(c => CODE.test(c)), 'codes differ and keep the alphabet');
+
+  // Unlocked at once, with the owner's keys; typed loosely.
+  const p = phone();
+  const loose = made.code.toLowerCase().replace(/-/g, ' ').replace(/^ms /, '');
+  const opened = w.post({action: 'redeem', ...p, code: loose, platform: 'Windows 11 · Dell', app: '1.12.0'});
+  expect(opened.ok && opened.status === 'approved' && opened.name === 'Lan – kho' && opened.keys && opened.keys.openai === 'sk-owner' &&
+    opened.leaseDays === 3, 'redeemed: ' + JSON.stringify(opened));
+  const row = w.row(p.device), sheet = w.devices();
+  expect(sheet.get(row, 1) === 'Lan – kho' && sheet.get(row, 2) === '' && sheet.get(row, 3) === 'Đã duyệt' && sheet.get(row, 4) === 'Windows 11 · Dell',
+    'device row');
+  expect(sheet.get(row, 5) instanceof Date && sheet.get(row, 6) instanceof Date && sheet.get(row, 8) === '1.12.0' &&
+    sheet.get(row, 9) === 'Mã mời ' + made.code, 'dates, version, note');
+  expect(inv.get(r, 4) === 1, 'one device used');
+  const told = w.sent[w.sent.length - 1];
+  expect(told.to === OWNER && told.subject === 'MSTrans: Lan – kho vừa mở khoá app bằng mã mời' &&
+    told.htmlBody.includes('Thu hồi') && told.body.includes('Windows 11 · Dell'), 'owner told: ' + JSON.stringify(told));
+  const token = /[?&]t=([0-9a-f]{64})/.exec(told.body)[1];
+  expect(w.post({action: 'status', ...p}).status === 'approved', 'status: approved');
+
+  // The same phone again: nothing more used. Another phone: the code is used up.
+  expect(w.post({action: 'redeem', ...p, code: made.code}).status === 'approved' && inv.get(r, 4) === 1, 'same phone again counts once');
+  const q = phone();
+  const full = w.post({action: 'redeem', ...q, code: made.code});
+  expect(!full.ok && full.error === 'invite_used_up' && full.devices === 1 && !w.row(q.device), 'used up: ' + JSON.stringify(full));
+  expect(w.post({action: 'redeem', device: p.device, secret: q.secret, code: made.code}).error === 'not_yours', 'another secret');
+
+  // Revoked from the link, then invited again with a new code: unlocked again.
+  expect(w.gs.decide(p.device, token, 'revoke') === 'Thu hồi' && w.post({action: 'status', ...p}).status === 'revoked', 'revoked');
+  expect(w.post({action: 'redeem', ...p, code: made.code}).error === 'invite_used_up', 'the old code does not undo a revoke');
+  const again = w.gs.createInvite('Lan – kho', 2);
+  expect(w.post({action: 'redeem', ...p, code: again.code}).status === 'approved', 'a new code: approved again');
+  expect(w.devices().getLastRow() === 2, 'still one row for the phone');
+
+  // A whole Zalo message pasted.
+  const two = w.post({action: 'redeem', ...q, code: 'Chào Lan, đây là mã mở khoá MSTrans của bạn: ' + again.code + '\nMở app MSTrans…'});
+  expect(two.status === 'approved', 'message pasted: ' + JSON.stringify(two));
+  expect(w.formulas.length === 0, 'no formula written');
+}
+
+// 8. What an invite refuses: wrong, cancelled, expired, guesses, and a phone that asked by email first.
+{
+  const w = world();
+  w.gs.setup();
+  const made = w.gs.createInvite('=Bình', 3);
+  expect(w.invites().get(2, 1) === '=Bình' && w.formulas.length === 0, 'name kept as text');
+  const p = phone();
+  expect(w.post({action: 'redeem', ...p, code: 'MS-12'}).error === 'bad_code', 'too short');
+  expect(w.post({action: 'redeem', ...p, code: 'MS-0OI1-ABCD'}).error === 'bad_code', 'letters not in the alphabet');
+  expect(w.post({action: 'redeem', ...p, code: ''}).error === 'bad_code', 'empty');
+  const wrongCode = made.code.slice(0, -1) + (made.code.endsWith('Z') ? 'Y' : 'Z');
+  expect(w.post({action: 'redeem', ...p, code: wrongCode}).error === 'unknown_code', 'wrong code');
+  expect(w.post({action: 'redeem', device: 'short', secret: p.secret, code: made.code}).error === 'bad_request', 'bad id');
+  expect(!w.row(p.device), 'nothing written for a wrong code');
+
+  // A phone that asked by email and waits: the invite approves it, keeping its email.
+  w.post({action: 'request', ...p, email: 'binh@d.co', name: 'Bình'});
+  const opened = w.post({action: 'redeem', ...p, code: made.code, platform: 'iPhone'});
+  expect(opened.status === 'approved' && opened.name === '=Bình' && w.devices().get(w.row(p.device), 9) === 'Mã mời ' + made.code,
+    'waiting phone approved: ' + JSON.stringify(opened));
+
+  // Expired after 7 days; the owner can push the date.
+  w.now += 7 * 86400000 + 60000;
+  const late = phone();
+  expect(w.post({action: 'redeem', ...late, code: made.code}).error === 'invite_expired', 'expired');
+  w.invites().set(2, 5, new Date(w.now + 86400000));
+  expect(w.post({action: 'redeem', ...late, code: made.code}).status === 'approved', 'the owner pushed the date');
+  // Cancelled: the row deleted.
+  w.invites().deleteRow(2);
+  expect(w.post({action: 'redeem', ...phone(), code: made.code}).error === 'unknown_code', 'cancelled');
+
+  // Ten tries an hour per phone.
+  const g = phone();
+  for (let i = 0; i < 10; i++) w.post({action: 'redeem', ...g, code: 'MS-2222-2222'});
+  expect(w.post({action: 'redeem', ...g, code: 'MS-2222-2222'}).error === 'too_many_codes', 'eleventh try in an hour');
+  // 300 wrong codes for the whole server: then even a right code waits.
+  const fresh = w.gs.createInvite('C', 1);
+  for (let i = 0; i < 300; i++) w.post({action: 'redeem', ...phone(), code: 'MS-3333-3333'});
+  expect(w.post({action: 'redeem', ...phone(), code: fresh.code}).error === 'too_many_codes', 'too many wrong codes on the server');
+
+  // The owner's email out for the day: the phone still unlocks.
+  const w2 = world();
+  w2.gs.setup();
+  const c2 = w2.gs.createInvite('D', 1);
+  w2.quota = 0;
+  expect(w2.post({action: 'redeem', ...phone(), code: c2.code}).status === 'approved', 'unlocked without the owner email');
 }
 
 console.log(failures === 0 ? `Access server: ${checks} checks passed` : `Access server: ${failures} of ${checks} failed`);

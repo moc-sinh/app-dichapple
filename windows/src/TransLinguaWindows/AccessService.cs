@@ -270,6 +270,47 @@ public sealed class AccessService
 		return await CallAsync(body, token);
 	}
 
+	// An invite code the owner made in the Sheet (MS-XXXX-XXXX): approved at once, under the name he gave.
+	public async Task<Answer> RedeemAsync(string code, string platform, string app, CancellationToken token = default)
+	{
+		string read = InviteCode(code);
+		if (read.Length == 0)
+		{
+			return Answer.Error(Message("bad_code"));
+		}
+		(string device, string secret) = Identity();
+		JsonObject body = new JsonObject
+		{
+			["action"] = "redeem",
+			["device"] = device,
+			["secret"] = secret,
+			["code"] = read,
+			["platform"] = platform,
+			["app"] = app
+		};
+		return await CallAsync(body, token);
+	}
+
+	private const string InviteLetters = "2-9A-HJ-NP-Z";
+
+	private static readonly Regex InviteInText = new Regex(@"MS[\s-]*([" + InviteLetters + @"]{4})[\s-]*([" + InviteLetters + "]{4})(?![0-9A-Z])", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+	private static readonly Regex InviteLettersOnly = new Regex("^[" + InviteLetters + "]{8}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+	// The code in what was typed or pasted (a whole Zalo message too), as the server reads it: MS-XXXX-XXXX, or "".
+	// Case, spaces and dashes do not matter, nor a missing "MS". No 0/O, no 1/I in a code.
+	public static string InviteCode(string? text)
+	{
+		string upper = (text ?? "").ToUpperInvariant();
+		Match found = InviteInText.Match(upper);
+		string letters = found.Success ? found.Groups[1].Value + found.Groups[2].Value : new string(upper.Where(c => c is >= '0' and <= '9' or >= 'A' and <= 'Z').ToArray());
+		if (!found.Success && letters.Length == 10 && letters.StartsWith("MS", StringComparison.Ordinal))
+		{
+			letters = letters.Substring(2);
+		}
+		return InviteLettersOnly.IsMatch(letters) ? "MS-" + letters.Substring(0, 4) + "-" + letters.Substring(4) : "";
+	}
+
 	// Asks whether this PC may still be used. Without an answer, what was known stays.
 	public async Task<Answer> RefreshAsync(string app, CancellationToken token = default)
 	{
@@ -313,10 +354,16 @@ public sealed class AccessService
 		return "Windows " + AppIdentity.DisplayVersion;
 	}
 
-	public static string Message(string error, int? left = null)
+	public static string Message(string error, int? left = null, int? devices = null)
 	{
 		return error switch
 		{
+			"bad_code" => "Mã mời có dạng MS-7K3P-Q9XD. Kiểm tra lại.",
+			"unknown_code" => "Mã mời không đúng, hoặc chủ app đã huỷ. Kiểm tra lại từng chữ.",
+			"invite_expired" => "Mã mời đã quá hạn. Nhờ chủ app tạo mã mới.",
+			"invite_used_up" => devices.HasValue ? $"Mã này đã dùng đủ {devices.Value} máy. Nhờ chủ app tạo mã mới." : "Mã này đã dùng đủ số máy. Nhờ chủ app tạo mã mới.",
+			"too_many_codes" => "Nhập sai mã quá nhiều lần. Thử lại sau một giờ.",
+			"no_invites" => "Máy chủ của chủ app chưa nhận mã mời. Nhờ chủ app cập nhật, hoặc bấm Xin quyền bằng email.",
 			"bad_email" => "Email chưa đúng. Kiểm tra lại.",
 			"bad_name" => "Nhập tên của bạn.",
 			"too_many" => "Đã xin quá nhiều lần. Thử lại sau một giờ.",
@@ -407,9 +454,15 @@ public sealed class AccessService
 					d.Until = 0;
 				});
 			}
+			// A server from before invite codes knows no "redeem".
+			if (error == "bad_request" && Str(body["action"]) == "redeem")
+			{
+				error = "no_invites";
+			}
 			int? left = (json["left"] is JsonValue value && value.TryGetValue(out int number)) ? number : null;
+			int? devices = (json["devices"] is JsonValue many && many.TryGetValue(out int count)) ? count : null;
 			DiagnosticLog.Info("access.answer", "error=" + error);
-			return Answer.Error(Message(error, left));
+			return Answer.Error(Message(error, left, devices));
 		}
 		State state = Parse(Str(json["status"]));
 		Update(delegate(Data d)
