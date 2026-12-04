@@ -62,6 +62,10 @@ public sealed class AccessService
 		public long Checked { get; set; }
 
 		public string ProtectedOwnerOpenAiKey { get; set; } = "";
+
+		public string ProtectedOwnerSonioxKey { get; set; } = "";
+
+		public string ProtectedOwnerGoogleKey { get; set; } = "";
 	}
 
 	private const long DayMs = 24L * 60 * 60 * 1000;
@@ -206,21 +210,26 @@ public sealed class AccessService
 	}
 
 	// The key the owner handed out with the approval; null when there is none or MSTrans may not be used.
-	public string? OwnerOpenAiKey
+	public string? OwnerOpenAiKey => OwnerKey(d => d.ProtectedOwnerOpenAiKey);
+
+	// The owner's Soniox key (Hội thoại's cheapest live translation), handed out like the OpenAI one.
+	public string? OwnerSonioxKey => OwnerKey(d => d.ProtectedOwnerSonioxKey);
+
+	// The owner's Google Cloud key (Google voices in Hội thoại), handed out like the OpenAI one.
+	public string? OwnerGoogleKey => OwnerKey(d => d.ProtectedOwnerGoogleKey);
+
+	private string? OwnerKey(Func<Data, string> protectedKey)
 	{
-		get
+		if (!Configured || !Active)
 		{
-			if (!Configured || !Active)
-			{
-				return null;
-			}
-			string key;
-			lock (_lock)
-			{
-				key = _unprotect(_data.ProtectedOwnerOpenAiKey).Trim();
-			}
-			return key.Length == 0 ? null : key;
+			return null;
 		}
+		string key;
+		lock (_lock)
+		{
+			key = _unprotect(protectedKey(_data)).Trim();
+		}
+		return key.Length == 0 ? null : key;
 	}
 
 	// Asks for access: a code goes to email. Asked again, a new code goes.
@@ -494,13 +503,22 @@ public sealed class AccessService
 		{
 			int days = (json["leaseDays"] is JsonValue value && value.TryGetValue(out int number)) ? number : 3;
 			d.Until = d.Checked + Math.Clamp(days, 1, 30) * DayMs;
-			string key = (json["keys"] is JsonObject keys) ? Str(keys["openai"]).Trim() : "";
-			d.ProtectedOwnerOpenAiKey = (key.Length == 0) ? "" : _protect(key);
+			JsonObject? keys = json["keys"] as JsonObject;
+			string Protected(string name)
+			{
+				string key = (keys != null) ? Str(keys[name]).Trim() : "";
+				return (key.Length == 0) ? "" : _protect(key);
+			}
+			d.ProtectedOwnerOpenAiKey = Protected("openai");
+			d.ProtectedOwnerSonioxKey = Protected("soniox");
+			d.ProtectedOwnerGoogleKey = Protected("google");
 		}
 		else if (state != State.Approved)
 		{
 			d.Until = 0;
 			d.ProtectedOwnerOpenAiKey = "";
+			d.ProtectedOwnerSonioxKey = "";
+			d.ProtectedOwnerGoogleKey = "";
 		}
 	}
 

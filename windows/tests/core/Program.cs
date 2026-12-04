@@ -363,9 +363,10 @@ static class P
 		await access.VerifyAsync("123456");
 		Check(access.Current == AccessService.State.Pending && !access.Active, "access: pending is not active");
 
-		handler.Json("{\"ok\":true,\"status\":\"approved\",\"leaseDays\":2,\"keys\":{\"openai\":\" sk-owner-1 \",\"soniox\":\"x\"}}");
+		handler.Json("{\"ok\":true,\"status\":\"approved\",\"leaseDays\":2,\"keys\":{\"openai\":\" sk-owner-1 \",\"soniox\":\" so-owner-1 \",\"google\":\"g-owner-1\"}}");
 		await access.RefreshAsync("Windows 1.12.0");
 		Check(Body(handler)["action"]!.GetValue<string>() == "status" && access.Active && access.OwnerOpenAiKey == "sk-owner-1", "access: approved, owner's key handed out");
+		Check(access.OwnerSonioxKey == "so-owner-1" && access.OwnerGoogleKey == "g-owner-1" && File.ReadAllText(path).Contains("P:so-owner-1") && !File.ReadAllText(path).Contains("\"g-owner-1"), "access: Soniox and Google keys handed out, stored protected");
 		string stored = File.ReadAllText(path);
 		Check(stored.Contains("P:sk-owner-1") && !stored.Contains("\"sk-owner-1") && stored.Contains("P:" + secret), "access: key and secret stored only protected");
 		Check(Make().Active && Make().OwnerOpenAiKey == "sk-owner-1", "access: survives a restart");
@@ -380,6 +381,7 @@ static class P
 		handler.Json("{\"ok\":true,\"status\":\"approved\",\"leaseDays\":3,\"keys\":{\"openai\":\"sk-owner-2\"}}");
 		await access.RefreshAsync("Windows 1.12.0");
 		Check(access.Active && access.OwnerOpenAiKey == "sk-owner-2", "access: one answer renews the lease and the key");
+		Check(access.OwnerSonioxKey == null && access.OwnerGoogleKey == null, "access: Soniox and Google keys gone when no longer handed out");
 		now -= 60 * 60 * 1000;
 		Check(!access.Active, "access: a clock set back does not stretch the lease");
 		now += 60 * 60 * 1000;
@@ -387,6 +389,7 @@ static class P
 		handler.Json("{\"ok\":true,\"status\":\"revoked\"}");
 		await access.RefreshAsync("Windows 1.12.0");
 		Check(!access.Active && access.Current == AccessService.State.Revoked && access.OwnerOpenAiKey == null && !File.ReadAllText(path).Contains("sk-owner"), "access: revoked stops at once and wipes the key");
+		Check(access.OwnerSonioxKey == null && !File.ReadAllText(path).Contains("so-owner"), "access: revoked wipes the Soniox key");
 
 		handler.Json("{\"ok\":false,\"error\":\"not_yours\"}");
 		AccessService.Answer notYours = await access.VerifyAsync("111111");
