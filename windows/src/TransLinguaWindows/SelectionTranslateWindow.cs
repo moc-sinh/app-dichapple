@@ -48,7 +48,7 @@ public sealed class SelectionTranslateWindow : PassiveWindow
 	{
 		_selection = selection;
 		_gestureAction = null;
-		string name = LanguageCatalog.Find(selection.IsOutgoing ? settings.WriteTarget : settings.ReadTarget).Name;
+		string name = LanguageCatalog.TargetName(selection.IsOutgoing ? settings.WriteTarget : settings.ReadTarget);
 		_translate.Content = new TextBlock
 		{
 			Text = "Dịch → " + name,
@@ -79,7 +79,7 @@ public sealed class SelectionTranslateWindow : PassiveWindow
 	{
 		_selection = null;
 		_gestureAction = onClick;
-		string name = LanguageCatalog.Find(outgoing ? settings.WriteTarget : settings.ReadTarget).Name;
+		string name = LanguageCatalog.TargetName(outgoing ? settings.WriteTarget : settings.ReadTarget);
 		_translate.Content = new TextBlock
 		{
 			Text = "Dịch → " + name,

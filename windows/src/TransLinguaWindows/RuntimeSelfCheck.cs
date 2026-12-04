@@ -18,21 +18,35 @@ public static class RuntimeSelfCheck
 		string errorType = null;
 		try
 		{
-			checks["version"] = AppIdentity.DisplayVersion == "1.11.0";
+			checks["version"] = AppIdentity.DisplayVersion == "1.12.0";
 			// @mentions: the block kept in the chat box, the pieces replaced around it, caret stops per piece.
 			checks["mentions"] = MentionText.SelfTest();
 			// Number warning: Chinese 万/亿 and Vietnamese triệu are the same amount; numbers against Chinese characters
 			// count; a unit note in brackets and container codes do not.
 			checks["numbers"] = MeaningCheck.Compare("价格5万一吨", "giá 50 nghìn một tấn").IsEmpty && MeaningCheck.Compare("订500台", "đặt 500 chiếc").IsEmpty && MeaningCheck.Compare("Giá 50 triệu", "价格5000万").IsEmpty && MeaningCheck.Compare("40斤", "40 cân (20 kg)").IsEmpty && MeaningCheck.Compare("giá 2,5 triệu", "price 2.5 million").IsEmpty && !MeaningCheck.Compare("giá 2,5 triệu", "price 25 million").IsEmpty && MeaningCheck.Compare("50千克", "50 kg").IsEmpty && MeaningCheck.Compare("cont CRSU6124767", "container CRSU6124767").IsEmpty;
-			// Rules from the mobile apps: number writing per target, the user's Vietnamese, trade terms in one long fixed prefix.
-			string incoming = Instructions(new AppSettings(), new AssistantRequest("translate", "价格5万", "auto", "vi", "auto", "natural", ChatContextSnapshot.Empty, "incoming"));
-			string outgoing = Instructions(new AppSettings(), new AssistantRequest("translate", "giá 5 triệu", "auto", "zh-Hans", "auto", "natural", ChatContextSnapshot.Empty, "outgoing"));
+			// Rules from the mobile apps: number writing per target, how Vietnamese chat says things, the tone, Thai/Lao/Khmer,
+			// trade terms in one long fixed prefix.
+			string incoming = Instructions(new AppSettings(), new AssistantRequest("translate", "价格5万", "auto", "vi", "auto", "polite", ChatContextSnapshot.Empty, "incoming"));
+			string outgoing = Instructions(new AppSettings(), new AssistantRequest("translate", "giá 5 triệu", "auto", "zh-Hans", "auto", "polite", ChatContextSnapshot.Empty, "outgoing"));
 			int shared = 0;
 			while (shared < Math.Min(incoming.Length, outgoing.Length) && incoming[shared] == outgoing[shared])
 			{
 				shared++;
 			}
-			checks["prompt_rules"] = incoming.Contains("5万 = 50 nghìn") && incoming.Contains("Hán Việt") && incoming.Contains("chân gà | 鸡爪") && !incoming.Contains("the user's own Vietnamese") && outgoing.Contains("1 triệu = 100万") && outgoing.Contains("the user's own Vietnamese") && shared >= 4000 && !Instructions(new AppSettings { TradeTermsEnabled = false }, new AssistantRequest("translate", "x", "auto", "vi", "auto", "natural", ChatContextSnapshot.Empty, "incoming")).Contains("鸡爪");
+			checks["prompt_rules"] = incoming.Contains("5万 = 50 nghìn") && incoming.Contains("Hán Việt") && incoming.Contains("chân gà | 鸡爪") && incoming.Contains("Viêng Chăn") && !incoming.Contains("How Vietnamese chat says things") && outgoing.Contains("1 triệu = 100万") && outgoing.Contains("How Vietnamese chat says things") && outgoing.Contains("polite and warm") && shared >= 4000 && !Instructions(new AppSettings { TradeTermsEnabled = false }, new AssistantRequest("translate", "x", "auto", "vi", "auto", "polite", ChatContextSnapshot.Empty, "incoming")).Contains("鸡爪");
+			// Answer shape: the meaning check after the translation, Luna's notes first, nothing extra into Vietnamese.
+			AssistantRequest send = new AssistantRequest("translate", "giá 5 triệu", "auto", "zh-Hans", "auto", "polite", ChatContextSnapshot.Empty, "outgoing");
+			AssistantRequest read = new AssistantRequest("translate", "价格5万", "auto", "vi", "auto", "polite", ChatContextSnapshot.Empty, "incoming");
+			checks["answer_shape"] = SchemaKeys(new AppSettings(), send).SequenceEqual(new string[3] { "detected_language", "result", "translation_back_vi" }) && SchemaKeys(new AppSettings { Model = AppSettings.LunaModel }, send).SequenceEqual(new string[4] { "notes", "detected_language", "result", "translation_back_vi" }) && SchemaKeys(new AppSettings { Model = AppSettings.LunaModel }, read).SequenceEqual(new string[2] { "detected_language", "result" }) && SchemaKeys(new AppSettings { MeaningCheckEnabled = false }, send).SequenceEqual(new string[2] { "detected_language", "result" });
+			// "Về bạn" reaches the AI both ways.
+			AppSettings about = new AppSettings { Gender = 2, Addressing = "tôi xưng em", Profile = "phụ trách mua hàng" };
+			checks["about_user"] = Instructions(about, send).Contains("The user is female.") && Instructions(about, send).Contains("tôi xưng em") && Instructions(about, read).Contains("About the user: phụ trách mua hàng") && !incoming.Contains("About the user");
+			// "Tự động theo đối tác": the partner's language from what they wrote, never Vietnamese.
+			checks["partner_language"] = PartnerLanguage.Detect("请问价格多少") == "zh-Hans" && PartnerLanguage.Detect("請問價格多少") == "zh-Hant" && PartnerLanguage.Detect("สวัสดีครับ") == "th" && PartnerLanguage.Detect("ສະບາຍດີ") == "lo" && PartnerLanguage.Detect("សួស្តី") == "km" && PartnerLanguage.Language("Anh gửi em báo giá nhé") == null && PartnerLanguage.Target("auto", ChatContextSnapshot.Empty, "km") == "km" && PartnerLanguage.Target("en", ChatContextSnapshot.Empty, "km") == "en";
+			// Streamed answers: the translation is read before the meaning check is finished.
+			checks["streaming_json"] = StreamingJson.TryReadStringProperty("{\"detected_language\":\"vi\",\"result\":\"好\",\"translation_back_vi\":\"Tố", "result", out bool whole) == "好" && whole && StreamingJson.TryReadStringProperty("{\"result\":\"好的", "result", out bool part) == "好的" && !part;
+			// The owner's approval: only an Apps Script address is ever built in.
+			checks["access_url"] = AccessService.Accepted(AccessService.BuiltInUrl) == AccessService.BuiltInUrl && AccessService.Accepted("https://example.com/exec") == "" && AccessService.Accepted("https://script.google.com/macros/s/x/exec") != "";
 			// Zalo screen reader: message column found by colour, bubbles grouped and sided without the chat app.
 			checks["zalo_screen"] = ChatScreen.SelfTest();
 			// WhatsApp selection: end icons dropped, bounds are the union of line rects; an inline image, a range
@@ -42,10 +56,10 @@ public static class RuntimeSelfCheck
 			// WhatsApp row text: label and time stripped, a time inside the message kept, rows without a time dropped.
 			checks["whatsapp_rows"] = WhatsAppWebReader.Body("Bạn:\nHẹn 9:30 nhé\nmai gặp\n10:30\n\uFFFC\n\uFFFC", "Bạn:") == "Hẹn 9:30 nhé\nmai gặp" && WhatsAppWebReader.Body("HÔM NAY", "") == "" && WhatsAppWebReader.Body("ok\n9:05 SA\nĐã chỉnh sửa", "") == "ok";
 			// Cache layout: glossary first, the message last; model and store=false unchanged.
-			using (JsonDocument body = JsonDocument.Parse(JsonSerializer.Serialize(AssistantClient.DirectBody(new AppSettings(), new AssistantRequest("translate", "hello", "auto", "vi", "auto", "natural", ChatContextSnapshot.Empty, "incoming"), stream: true))))
+			using (JsonDocument body = JsonDocument.Parse(JsonSerializer.Serialize(AssistantClient.DirectBody(new AppSettings(), new AssistantRequest("translate", "hello", "auto", "vi", "auto", "polite", ChatContextSnapshot.Empty, "incoming"), stream: true))))
 			{
 				string input = body.RootElement.GetProperty("input").GetString() ?? "";
-				checks["prompt_layout"] = input.StartsWith("{\"glossary\"", StringComparison.Ordinal) && input.EndsWith("\"direction\":\"incoming\",\"selected_message\":\"hello\"}", StringComparison.Ordinal) && body.RootElement.GetProperty("model").GetString() == "gpt-6-luna" && !body.RootElement.GetProperty("store").GetBoolean();
+				checks["prompt_layout"] = input.StartsWith("{\"glossary\"", StringComparison.Ordinal) && input.EndsWith("\"direction\":\"incoming\",\"selected_message\":\"hello\"}", StringComparison.Ordinal) && body.RootElement.GetProperty("model").GetString() == "gpt-6.1-sol" && body.RootElement.GetProperty("reasoning").GetProperty("effort").GetString() == "low" && !body.RootElement.GetProperty("store").GetBoolean();
 			}
 			checks["languages"] = (from x in LanguageCatalog.All.Take(4)
 				select x.Code).SequenceEqual(new string[4] { "en", "zh-Hans", "zh-Hant", "vi" });
@@ -77,7 +91,7 @@ public static class RuntimeSelfCheck
 		{
 			errorType = ex.GetType().Name + "/" + ex.GetBaseException().GetType().Name;
 		}
-		bool flag = errorType == null && checks.Count == 14 && checks.Values.All((bool x) => x);
+		bool flag = errorType == null && checks.Count == 19 && checks.Values.All((bool x) => x);
 		Directory.CreateDirectory(AppDataPaths.RootDirectory);
 		File.WriteAllText(Path.Combine(AppDataPaths.RootDirectory, "self-check.json"), JsonSerializer.Serialize(new
 		{
@@ -85,6 +99,7 @@ public static class RuntimeSelfCheck
 			version = AppIdentity.DisplayVersion,
 			checks = checks,
 			errorType = errorType,
+			accessConfigured = AccessService.BuiltInUrl.Length > 0,
 			apiRequests = 0,
 			productionSettingsRead = false
 		}, new JsonSerializerOptions
@@ -92,6 +107,13 @@ public static class RuntimeSelfCheck
 			WriteIndented = true
 		}));
 		return flag;
+	}
+
+	private static string[] SchemaKeys(AppSettings settings, AssistantRequest request)
+	{
+		using JsonDocument body = JsonDocument.Parse(JsonSerializer.Serialize(AssistantClient.DirectBody(settings, request, stream: false)));
+		return (from x in body.RootElement.GetProperty("text").GetProperty("format").GetProperty("schema").GetProperty("properties").EnumerateObject()
+			select x.Name).ToArray();
 	}
 
 	private static string Instructions(AppSettings settings, AssistantRequest request)

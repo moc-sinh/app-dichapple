@@ -144,6 +144,9 @@
                      VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
                      TextChanged="ResultBox_TextChanged"
                      ToolTip="Bạn có thể sửa bản dịch trước khi sao chép." />
+            <TextBlock x:Name="MeaningText" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12"
+                       Foreground="{StaticResource MutedBrush}" Margin="0,8,0,0"
+                       ToolTip="Bản dịch dịch ngược lại sang tiếng Việt, để bạn kiểm tra đối tác sẽ đọc gì." />
           </StackPanel>
         </Border>
 

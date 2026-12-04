@@ -58,15 +58,21 @@ public partial class App : Application
 		base.OnStartup(e);
 		base.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 		AppSettings appSettings = SettingsStore.Load();
+		// The owner's key, handed out with approved access, when the user has none of their own.
+		AssistantClient.OwnerKey = () => AccessService.Shared.OwnerOpenAiKey;
 		Window window = (base.MainWindow = new MainWindow(appSettings, SettingsStore.Save, AssistantClient.SendAsync, createTray: true, null, null, null, flag, AssistantClient.SendStreamingAsync));
 		MainWindow mainWindow = (MainWindow)window;
-		if (!flag && appSettings.IsConfigured)
+		if (!flag && AssistantClient.HasKey(appSettings))
 		{
 			new WindowInteropHelper(mainWindow).EnsureHandle();
 		}
 		else
 		{
 			mainWindow.Show();
+		}
+		if (!flag)
+		{
+			mainWindow.StartAccess();
 		}
 	}
 

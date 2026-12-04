@@ -6,6 +6,13 @@ public static class StreamingJson
 {
 	public static string? TryReadStringProperty(string json, string property)
 	{
+		return TryReadStringProperty(json, property, out _);
+	}
+
+	// As above; complete tells whether the value's closing quote has come (the fields after it are being written).
+	public static string? TryReadStringProperty(string json, string property, out bool complete)
+	{
+		complete = false;
 		if (string.IsNullOrEmpty(json))
 		{
 			return null;
@@ -37,9 +44,8 @@ public static class StreamingJson
 			{
 				return null;
 			}
-			bool complete;
-			string text = ReadString(json, ref i, out complete);
-			if (text == null || !complete)
+			string text = ReadString(json, ref i, out bool keyComplete);
+			if (text == null || !keyComplete)
 			{
 				return null;
 			}
@@ -60,8 +66,7 @@ public static class StreamingJson
 				{
 					return null;
 				}
-				bool complete2;
-				return ReadString(json, ref i, out complete2);
+				return ReadString(json, ref i, out complete);
 			}
 			if (!SkipValue(json, ref i))
 			{

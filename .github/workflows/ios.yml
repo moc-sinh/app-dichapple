@@ -6,6 +6,10 @@ on:
     paths-ignore:
       - "android/**"
       - ".github/workflows/android.yml"
+      - "windows/**"
+      - ".github/workflows/windows.yml"
+      - "macos/**"
+      - ".github/workflows/macos.yml"
   workflow_dispatch:
     inputs:
       testflight:

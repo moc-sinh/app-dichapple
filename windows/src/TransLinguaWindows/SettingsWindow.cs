@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Linq;
 using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -59,16 +60,28 @@ public partial class SettingsWindow : Window
 		OpenAiKeyBox.Password = settings.OpenAiKey;
 		SetCheckboxes(_readShortcut, ReadCtrl, ReadAlt, ReadShift, ReadWin);
 		SetCheckboxes(_writeShortcut, WriteCtrl, WriteAlt, WriteShift, WriteWin);
-		QuickReadTargetCombo.ItemsSource = (QuickWriteTargetCombo.ItemsSource = LanguageCatalog.All);
+		QuickReadTargetCombo.ItemsSource = LanguageCatalog.All;
+		QuickWriteTargetCombo.ItemsSource = new Language[1] { LanguageCatalog.Partner }.Concat(LanguageCatalog.All).ToList();
 		QuickReadTargetCombo.SelectedValue = settings.ReadTarget;
 		QuickWriteTargetCombo.SelectedValue = settings.WriteTarget;
-		ToneSettingCombo.ItemsSource = new[]
-		{
-			new { Code = "natural", Name = "Tự nhiên" },
-			new { Code = "polite", Name = "Lịch sự" },
-			new { Code = "casual", Name = "Thân mật" }
-		};
+		ToneSettingCombo.ItemsSource = MainWindow.Tones.Select(((string Code, string Name) x) => new Choice(x.Code, x.Name)).ToArray();
 		ToneSettingCombo.SelectedValue = settings.Tone;
+		GenderCombo.ItemsSource = new Choice[3]
+		{
+			new Choice("0", "Không nêu"),
+			new Choice("1", "Nam"),
+			new Choice("2", "Nữ")
+		};
+		GenderCombo.SelectedValue = settings.Gender.ToString(System.Globalization.CultureInfo.InvariantCulture);
+		AddressingBox.Text = settings.Addressing;
+		ProfileBox.Text = settings.Profile;
+		MeaningCheck.IsChecked = settings.MeaningCheckEnabled;
+		ModelCombo.ItemsSource = new Choice[2]
+		{
+			new Choice(AppSettings.SolModel, AssistantClient.ModelLabel(AppSettings.SolModel)),
+			new Choice(AppSettings.LunaModel, AssistantClient.ModelLabel(AppSettings.LunaModel))
+		};
+		ModelCombo.SelectedValue = settings.Model;
 		SelectionButtonCheck.IsChecked = settings.SelectionButtonEnabled;
 		DraftCheck.IsChecked = settings.DraftTranslateEnabled;
 		FastReplaceCheck.IsChecked = settings.FastReplaceOutgoing;
@@ -88,7 +101,14 @@ public partial class SettingsWindow : Window
 		UpdateExperienceFields();
 		RefreshCredentialState();
 		RefreshShortcutPreview();
-		SelectTab(settings.IsConfigured);
+		SelectTab(AssistantClient.HasKey(settings));
+	}
+
+	private sealed record Choice(string Code, string Name);
+
+	private string SelectedModel()
+	{
+		return (ModelCombo.SelectedValue as string) ?? _current.Model;
 	}
 
 	private static void SetCheckboxes(ShortcutBinding binding, CheckBox ctrl, CheckBox alt, CheckBox shift, CheckBox win)
@@ -149,7 +169,9 @@ public partial class SettingsWindow : Window
 	private void RefreshCredentialState()
 	{
 		bool flag = !string.IsNullOrWhiteSpace(_current.OpenAiKey);
-		SavedKeyText.Text = (flag ? "API key đã lưu trên máy. MSTrans tự dùng lại mỗi lần mở." : ((!string.IsNullOrWhiteSpace(_current.ProtectedOpenAiKey)) ? "Windows không mở được key đã lưu. Hãy nhập lại trên tài khoản Windows này." : "Chưa có API key. Nhập một lần rồi bấm Lưu kết nối AI."));
+		// The owner's key (handed out with approved access) is used but never shown or put in the box.
+		bool owner = !flag && AssistantClient.HasKey(_current);
+		SavedKeyText.Text = (flag ? "API key đã lưu trên máy. MSTrans tự dùng lại mỗi lần mở." : (owner ? "Đang dùng key do chủ app cấp kèm quyền dùng (không hiển thị). Muốn dùng key riêng thì nhập vào ô trên rồi bấm Lưu kết nối AI." : ((!string.IsNullOrWhiteSpace(_current.ProtectedOpenAiKey)) ? "Windows không mở được key đã lưu. Hãy nhập lại trên tài khoản Windows này." : "Chưa có API key. Nhập một lần rồi bấm Lưu kết nối AI.")));
 		RemoveKeyButton.IsEnabled = !string.IsNullOrEmpty(_current.ProtectedOpenAiKey);
 	}
 
@@ -338,8 +360,13 @@ public partial class SettingsWindow : Window
 			appSettings.ReadShortcut = _readShortcut.Clone();
 			appSettings.WriteShortcut = _writeShortcut.Clone();
 			appSettings.ReadTarget = (QuickReadTargetCombo.SelectedItem as Language)?.Code ?? "vi";
-			appSettings.WriteTarget = (QuickWriteTargetCombo.SelectedItem as Language)?.Code ?? "en";
-			appSettings.Tone = (ToneSettingCombo.SelectedValue as string) ?? "natural";
+			appSettings.WriteTarget = (QuickWriteTargetCombo.SelectedItem as Language)?.Code ?? "auto";
+			appSettings.Tone = (ToneSettingCombo.SelectedValue as string) ?? "polite";
+			appSettings.Model = SelectedModel();
+			appSettings.MeaningCheckEnabled = MeaningCheck.IsChecked == true;
+			appSettings.Gender = int.TryParse(GenderCombo.SelectedValue as string, out int gender) ? gender : 0;
+			appSettings.Addressing = AddressingBox.Text.Trim();
+			appSettings.Profile = ProfileBox.Text.Trim();
 			appSettings.SelectionButtonEnabled = SelectionButtonCheck.IsChecked == true;
 			appSettings.DraftTranslateEnabled = DraftCheck.IsChecked == true;
 			appSettings.FastReplaceOutgoing = FastReplaceCheck.IsChecked == true;
@@ -356,7 +383,7 @@ public partial class SettingsWindow : Window
 			{
 				_suspendShortcuts?.Invoke();
 				SelectTab(shortcuts: true);
-				ErrorText.Text = text + (_current.IsConfigured ? " Kết nối AI đã lưu vẫn được giữ." : "");
+				ErrorText.Text = text + (AssistantClient.HasKey(_current) ? " Kết nối AI đã lưu vẫn được giữ." : "");
 				return;
 			}
 			try
@@ -381,7 +408,7 @@ public partial class SettingsWindow : Window
 	{
 		ErrorText.Text = "";
 		AppSettings appSettings = _current.Clone();
-		if (requireKey && string.IsNullOrWhiteSpace(OpenAiKeyBox.Password) && string.IsNullOrWhiteSpace(appSettings.OpenAiKey))
+		if (requireKey && string.IsNullOrWhiteSpace(OpenAiKeyBox.Password) && !AssistantClient.HasKey(appSettings))
 		{
 			SelectTab(shortcuts: false);
 			ErrorText.Text = "Nhập API key trước khi lưu kết nối.";
@@ -394,6 +421,7 @@ public partial class SettingsWindow : Window
 			{
 				appSettings.ProtectedOpenAiKey = TransLinguaWindows.SecretProtector.Protect(text);
 			}
+			appSettings.Model = SelectedModel();
 			_persistSettings(appSettings);
 			AppSettings appSettings2 = _reloadSettings();
 			if (appSettings2.ProtectedOpenAiKey != appSettings.ProtectedOpenAiKey || appSettings2.OpenAiKey != appSettings.OpenAiKey)

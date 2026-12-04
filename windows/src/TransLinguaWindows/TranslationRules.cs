@@ -93,6 +93,63 @@ public static class TranslationRules
 		+ "hạn sử dụng | 保质期 | shelf life\n"
 		+ "hàng bị trả về | 退货 | returned goods\n";
 
+	// Into Thai, Lao and Khmer: amounts in ordinary digits, so the user can check them in the meaning.
+	public const string DigitsInSoutheastAsia = "Write numbers with ordinary digits (not Thai, Lao or Khmer digits) and thousands separated by commas (2,500,000); keep the currency as written (đồng, kip ₭, baht ฿, riel ៛, USD).";
+
+	// From Thai, Lao and Khmer into Vietnamese.
+	public const string SoutheastAsiaIntoVietnamese = "Thai, Lao and Khmer digits (๐–๙, ໐–໙, ០–៩) are numbers: write them with ordinary digits. Baht (฿, บาท) is bạt, kip (₭, ກີບ) is kíp, riel (៛, រៀល) is riel. Lao and Khmer places as Vietnamese name them (ວຽງຈັນ Viêng Chăn, ປາກເຊ Pắc Xế, ភ្នំពេញ Phnôm Pênh, សៀមរាប Xiêm Riệp); people's names in Latin letters.";
+
+	// What a translation of Vietnamese chat gets wrong most (as on the phones): who "anh" and "em" are, what a
+	// particle does, "chưa", shorthand amounts ("2tr5", "500k"), weekdays ("thứ 6" is Friday) and dates.
+	public const string VietnameseChat = "How Vietnamese chat says things (get these exactly right):\n"
+		+ "- Who is who: Vietnamese uses kinship words for \"I\" and \"you\", and the same word can be either. The user wrote the message: the word the user calls themself (em, anh, chị, mình, tôi, tớ; bên em, bên mình, chúng tôi, chúng em for their side) means I/we, and the word for the partner (anh, chị, em, bạn, ông, bà, sếp; bên anh, bên chị, quý công ty for their side) means you. Work out which is which from the user's preferences below, the context and who does what to whom: \"Anh gửi em báo giá nhé\" is \"Please send me the quotation\" when the user calls the partner anh, and \"I will send you the quotation\" when the user calls themself anh. Subjects are often left out: take them from the context. \"Mình\" can be I, we (both sides) or our side.\n"
+		+ "- Particles change what the message does, not only its tone: nhé, nha, nhá soften a request, suggestion or promise (it is not a question); ạ and dạ add respect; nhỉ asks for agreement; à, hả, không or chưa at the end make a question; đi urges; mà insists; thôi means \"just/only\" or \"let's leave it\"; luôn means \"right away\" or \"as well\"; rồi means already/done.\n"
+		+ "- Negation and time: không is \"not\"; chưa is \"not yet\" (\"Chưa nhận được hàng\" = \"We have not received the goods yet\"; \"…chưa?\" = \"…yet?\"). Đã and rồi mark something done, đang in progress, sẽ to come, vừa or mới just now. Keep every \"not\", \"not yet\", \"already\" and \"still\".\n"
+		+ "- Numbers and money: a dot separates thousands and a comma is the decimal point (2.500.000 = 2,500,000; 2,5 = 2.5). k, nghìn or ngàn = thousand; tr or triệu = million (\"2tr5\" = 2,500,000; \"500k\" = 500,000); tỷ = billion; slang: củ = a million, lít or xị = 100,000. đ, đồng, VNĐ, VND = Vietnamese dong. Convert every amount to its exact value, write it the way the target language writes numbers, keep its currency (never convert between currencies), and never round.\n"
+		+ "- Dates and times: dates are day/month (15/12 = 15 December). Thứ Hai (thứ 2, T2) = Monday, thứ Ba (thứ 3, T3) = Tuesday, thứ Tư (thứ 4, T4) = Wednesday, thứ Năm (thứ 5, T5) = Thursday, thứ Sáu (thứ 6, T6) = Friday, thứ Bảy (thứ 7, T7) = Saturday, Chủ nhật (CN) = Sunday; T6 can also be June (tháng 6): decide from the context. 8h or 8g = 8:00, 8h30 = 8:30; sáng = morning, trưa = noon, chiều = afternoon (3h chiều = 3 pm), tối = evening. Mai = tomorrow, mốt or ngày kia = the day after tomorrow, hôm qua = yesterday, tuần sau = next week, cuối tuần = the weekend or the end of the week.\n"
+		+ "- Units and trade words: cân, ký, kg = kilogram; lạng = 100 g; yến = 10 kg; tạ = 100 kg; tấn = tonne. Báo giá = quotation; chốt (đơn, giá) = confirm (the order, the price); cọc = deposit; công nợ = the balance owed; CK or chuyển khoản = bank transfer; hàng = the goods; lô = lot; cont = container.";
+
+	// Luna's working notes, written before the translation (as on the phones): Luna does not think before it writes,
+	// and the notes are where it works out who "anh" and "em" are and what each number, date and "chưa" means.
+	// Never shown.
+	public const string NotesDescription = "Write this first: your working notes, in English, at most 40 words. Who is \"I\" and who is \"you\" (which of anh/chị/em/mình… is the user and which the partner), the exact value of every number, amount, date, weekday and time, every negation or \"not yet\", and whether the message asks, offers, promises, confirms or tells. Never shown to anyone.";
+
+	// The three tones of outgoing messages, as on the phones (Lịch sự, Trang trọng, Thân mật).
+	public static string ToneInstruction(string tone)
+	{
+		return tone switch
+		{
+			"formal" => "formal and respectful, as in correspondence with an important client or a superior",
+			"friendly" => "friendly and casual, as between partners who know each other well",
+			_ => "polite and warm, the way professionals write in a business chat"
+		};
+	}
+
+	// "Về bạn": what the user told about themself, so "anh", "em", Thai particles and Khmer yes come out right.
+	public static string AboutUser(AppSettings settings)
+	{
+		System.Collections.Generic.List<string> lines = new System.Collections.Generic.List<string>();
+		string profile = (settings.Profile ?? "").Trim();
+		if (profile.Length > 0)
+		{
+			lines.Add("About the user: " + profile);
+		}
+		if (settings.Gender == 1)
+		{
+			lines.Add("The user is male.");
+		}
+		else if (settings.Gender == 2)
+		{
+			lines.Add("The user is female.");
+		}
+		string addressing = (settings.Addressing ?? "").Trim();
+		if (addressing.Length > 0)
+		{
+			lines.Add("How the user and the partner address each other in Vietnamese: " + addressing);
+		}
+		return lines.Count == 0 ? "" : "\n\n" + string.Join("\n", lines);
+	}
+
 	// The rules that depend on where the message goes: the target language's register and number writing, and, for
 	// the user's own Vietnamese, how its forms of address carry over.
 	public static string For(string target, bool fromVietnamese)
@@ -100,12 +157,15 @@ public static class TranslationRules
 		string name = LanguageCatalog.EnglishName(target);
 		string rules = target switch
 		{
-			"vi" => " Write natural Vietnamese, as if the partner had written it in Vietnamese, with the same tone and politeness; never word for word. Write amounts the Vietnamese way so they cannot be misread: nghìn, triệu, tỷ for large amounts and a decimal comma (2,5 triệu). Chinese 万 is ten thousand and 亿 a hundred million: 5万 = 50 nghìn, 30万 = 300 nghìn, 100万 = 1 triệu, 1亿 = 100 triệu, 10亿 = 1 tỷ. English k or thousand, million, billion are nghìn, triệu, tỷ. 元, 块 and RMB are tệ (nhân dân tệ); 毛 and 角 are a tenth of one; 斤 is half a kilogram: write cân (0,5 kg). Write Chinese names of people and places in their Hán Việt reading, as Vietnamese say them (王 Vương, 张 Trương, 李 Lý, 深圳 Thâm Quyến, 广州 Quảng Châu), unless the trade terms or the glossary give another name; company and brand names as they are known. Choose Vietnamese forms of address that fit the relationship shown in conversation_context and translation_memory; if nothing shows it, use polite neutral forms (bên tôi or chúng tôi for the partner's side, anh/chị for the user).",
+			"vi" => " Write natural Vietnamese, as if the partner had written it in Vietnamese, with the same tone and politeness; never word for word. Write amounts the Vietnamese way so they cannot be misread: nghìn, triệu, tỷ for large amounts and a decimal comma (2,5 triệu). Chinese 万 is ten thousand and 亿 a hundred million: 5万 = 50 nghìn, 30万 = 300 nghìn, 100万 = 1 triệu, 1亿 = 100 triệu, 10亿 = 1 tỷ. English k or thousand, million, billion are nghìn, triệu, tỷ. 元, 块 and RMB are tệ (nhân dân tệ); 毛 and 角 are a tenth of one; 斤 is half a kilogram: write cân (0,5 kg). Write Chinese names of people and places in their Hán Việt reading, as Vietnamese say them (王 Vương, 张 Trương, 李 Lý, 深圳 Thâm Quyến, 广州 Quảng Châu), unless the trade terms or the glossary give another name; company and brand names as they are known. Choose Vietnamese forms of address that fit the relationship shown in conversation_context, translation_memory and the user's preferences below; if nothing shows it, use polite neutral forms (bên tôi or chúng tôi for the partner's side, anh/chị for the user). " + SoutheastAsiaIntoVietnamese + " Render idioms, slang and chat expressions (哈哈, 亲, 好的呢, lol, ㅋㅋ…) with their natural Vietnamese equivalent.",
 			"zh-Hans" => " Write Simplified Chinese the way mainland Chinese business people chat (for example on WeChat with a supplier or customer): concise and natural; use 您 where respect is natural; avoid stiff, literary or overly formal phrasing. Convert amounts exactly into 万 and 亿: 50 nghìn = 5万, 500 nghìn = 50万, 1 triệu = 100万, 15 triệu = 1500万, 100 triệu = 1亿, 1 tỷ = 10亿 (k after a number is nghìn); tệ is 元.",
 			"zh-Hant" => " Write Traditional Chinese the way people in Taiwan write business messages. Convert amounts exactly into 萬 and 億: 50 nghìn = 5萬, 500 nghìn = 50萬, 1 triệu = 100萬, 15 triệu = 1500萬, 100 triệu = 1億, 1 tỷ = 10億 (k after a number is nghìn); tệ is 元.",
 			"en" => " Write clear, natural business English, the way a native professional would; avoid stiff or flowery phrasing. Amounts: nghìn = thousand, triệu = million, tỷ = billion (k after a number is thousand), 万 = ten thousand, 亿 = a hundred million; write them the English way (1,000,000; 2.5), not with Vietnamese dots and a decimal comma.",
-			"ja" => " Use polite です/ます style by default and appropriate keigo when the tone is polite; avoid stiff textbook phrasing. Convert Vietnamese nghìn, triệu, tỷ (k = nghìn) exactly into 万 and 億 where Japanese uses them.",
-			"ko" => " Use polite 해요체 by default and 하십시오체 when the tone is polite; never use 반말. Convert Vietnamese nghìn, triệu, tỷ (k = nghìn) exactly into 만 and 억 where Korean uses them.",
+			"ja" => " Use polite です/ます style by default and appropriate keigo when the tone is formal; avoid stiff textbook phrasing. Convert Vietnamese nghìn, triệu, tỷ (k = nghìn) exactly into 万 and 億 where Japanese uses them.",
+			"ko" => " Use polite 해요체 by default and 하십시오체 when the tone is formal; never use 반말. Convert Vietnamese nghìn, triệu, tỷ (k = nghìn) exactly into 만 and 억 where Korean uses them.",
+			"th" => " End sentences with the polite particle that matches the user's gender (ครับ for male, ค่ะ/คะ for female) where natural. " + DigitsInSoutheastAsia,
+			"lo" => " Write Lao in Lao script, the way Lao business people chat with a trading partner: polite, warm and natural, never stiff. Vietnamese anh/chị/em map well onto ອ້າຍ/ເອື້ອຍ/ນ້ອງ; use ທ່ານ where the Vietnamese is formal (ông, bà, quý công ty), and end polite sentences with ເຈົ້າ or ໂດຍ where natural. " + DigitsInSoutheastAsia,
+			"km" => " Write Khmer in Khmer script, the way Cambodian business people chat with a trading partner: polite, warm and natural, never stiff. Vietnamese anh/chị map onto បង and em onto ប្អូន; use លោក or លោកស្រី where the Vietnamese is formal (ông, bà, quý công ty); a polite yes is បាទ from a man and ចាស from a woman (match the user's gender). " + DigitsInSoutheastAsia,
 			_ => " Convert Vietnamese nghìn, triệu, tỷ (k after a number is nghìn) and Chinese 万, 亿 exactly into the way " + name + " writes numbers.",
 		};
 		if (fromVietnamese && target != "vi")

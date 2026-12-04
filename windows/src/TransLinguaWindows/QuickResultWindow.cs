@@ -47,6 +47,16 @@ public sealed class QuickResultWindow : PassiveWindow
 		Margin = new Thickness(0.0, 11.0, 0.0, 10.0)
 	};
 
+	// "Nghĩa": the outgoing translation back in Vietnamese, under it (as on the phones).
+	private readonly TextBlock _meaning = new TextBlock
+	{
+		FontSize = 12.5,
+		LineHeight = 18.0,
+		TextWrapping = TextWrapping.Wrap,
+		Margin = new Thickness(0.0, -4.0, 0.0, 10.0),
+		Visibility = Visibility.Collapsed
+	};
+
 	private readonly TextBlock _note = new TextBlock
 	{
 		FontSize = 11.5,
@@ -79,6 +89,11 @@ public sealed class QuickResultWindow : PassiveWindow
 	private readonly Button _copy;
 
 	private readonly Button _apply;
+
+	// Puts the user's own message back in the chat box after a replacement.
+	private readonly Button _undo;
+
+	public Action? UndoAction { get; set; }
 
 	private readonly Button _edit;
 
@@ -192,9 +207,17 @@ public sealed class QuickResultWindow : PassiveWindow
 		};
 		Grid.SetRow(_progress, 1);
 		grid.Children.Add(_progress);
+		_meaning.Foreground = (Brush)FindResource("MutedBrush");
 		_scroll = new ScrollViewer
 		{
-			Content = _text,
+			Content = new StackPanel
+			{
+				Children =
+				{
+					(UIElement)_text,
+					(UIElement)_meaning
+				}
+			},
 			VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
 			HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
 		};
@@ -218,7 +241,14 @@ public sealed class QuickResultWindow : PassiveWindow
 		}, accent: true);
 		_settings.Visibility = Visibility.Collapsed;
 		AutomationProperties.SetName(_settings, "Mở cài đặt MSTrans để sửa kết nối AI");
-		Button[] array = new Button[5] { _apply, _copy, _settings, _retry, _cancel };
+		_undo = MakeButton("Hoàn tác", delegate
+		{
+			UndoAction?.Invoke();
+		});
+		_undo.Visibility = Visibility.Collapsed;
+		_undo.ToolTip = "Trả lại tin bạn viết vào ô chat";
+		AutomationProperties.SetName(_undo, "Hoàn tác: trả lại tin gốc vào ô chat");
+		Button[] array = new Button[6] { _apply, _undo, _copy, _settings, _retry, _cancel };
 		foreach (Button button2 in array)
 		{
 			button2.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
@@ -257,7 +287,7 @@ public sealed class QuickResultWindow : PassiveWindow
 
 	public void SetState(string target, string text, string status, bool busy, bool canEdit = true, bool canApply = false, string contextLabel = "", bool showRetry = false, bool outgoing = false)
 	{
-		string name = LanguageCatalog.Find(target).Name;
+		string name = LanguageCatalog.TargetName(target);
 		_heading.Text = (outgoing ? ("Ô soạn → " + name) : ("Tin đến → " + name));
 		_meta.Text = contextLabel;
 		_meta.Visibility = (string.IsNullOrWhiteSpace(contextLabel) ? Visibility.Collapsed : Visibility.Visible);
@@ -270,6 +300,9 @@ public sealed class QuickResultWindow : PassiveWindow
 		_settings.Visibility = Visibility.Collapsed;
 		_note.Text = "";
 		_note.Visibility = Visibility.Collapsed;
+		_meaning.Text = "";
+		_meaning.Visibility = Visibility.Collapsed;
+		_undo.Visibility = Visibility.Collapsed;
 		_progress.Visibility = ((!busy) ? Visibility.Collapsed : Visibility.Visible);
 		_scroll.Visibility = ((busy || string.IsNullOrWhiteSpace(text)) ? Visibility.Collapsed : Visibility.Visible);
 		_apply.IsEnabled = true;
@@ -315,6 +348,46 @@ public sealed class QuickResultWindow : PassiveWindow
 		Relayout(growOnly: false);
 	}
 
+	// pending: the meaning is still on its way. Null or empty text with pending false hides the line.
+	public void SetMeaning(string? meaning, bool pending)
+	{
+		if (pending)
+		{
+			_meaning.Text = "Nghĩa: đang kiểm tra…";
+			_meaning.FontStyle = FontStyles.Italic;
+			_meaning.Visibility = Visibility.Visible;
+		}
+		else if (string.IsNullOrWhiteSpace(meaning))
+		{
+			_meaning.Text = "";
+			_meaning.Visibility = Visibility.Collapsed;
+		}
+		else
+		{
+			_meaning.Text = "Nghĩa: " + meaning.Trim();
+			_meaning.FontStyle = FontStyles.Normal;
+			_meaning.Visibility = Visibility.Visible;
+		}
+		Relayout(growOnly: false);
+	}
+
+	public void ShowUndo(bool show)
+	{
+		_undo.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+		_undo.IsEnabled = true;
+		UpdateActions();
+		Relayout(growOnly: false);
+	}
+
+	// After an undo the chat box holds the user's message again, so the translation can be put back in.
+	public void ShowApply()
+	{
+		_apply.IsEnabled = true;
+		_apply.Visibility = Visibility.Visible;
+		UpdateActions();
+		Relayout(growOnly: false);
+	}
+
 	public void SetStatus(string status)
 	{
 		_status.Text = status;
@@ -343,6 +416,7 @@ public sealed class QuickResultWindow : PassiveWindow
 	public void SetApplyBusy(bool busy, string status = "")
 	{
 		_apply.IsEnabled = !busy;
+		_undo.IsEnabled = !busy;
 		if (!string.IsNullOrWhiteSpace(status))
 		{
 			_status.Text = status;

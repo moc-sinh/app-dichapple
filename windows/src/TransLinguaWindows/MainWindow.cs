@@ -32,7 +32,9 @@ public partial class MainWindow : Window
 
 		public string Target = "vi";
 
-		public string Tone = "natural";
+		public string Tone = "polite";
+
+		public string Meaning = "";
 
 		public string Label = "Bản dịch";
 
@@ -48,6 +50,16 @@ public partial class MainWindow : Window
 			return Name;
 		}
 	}
+
+	// The phones' three tones for outgoing messages.
+	internal static readonly IReadOnlyList<(string Code, string Name)> Tones = new (string, string)[3]
+	{
+		("polite", "Lịch sự"),
+		("formal", "Trang trọng"),
+		("friendly", "Thân mật")
+	};
+
+	private static readonly ToneChoice[] ToneChoices = Tones.Select(((string Code, string Name) x) => new ToneChoice(x.Code, x.Name)).ToArray();
 
 	private struct KeyboardEvent
 	{
@@ -110,6 +122,16 @@ public partial class MainWindow : Window
 
 	private CancellationTokenSource? _quickCancellation;
 
+	// The owner's approval is asked for again every half hour while MSTrans runs (AccessService).
+	private readonly DispatcherTimer _accessTimer = new DispatcherTimer
+	{
+		Interval = TimeSpan.FromMinutes(30.0)
+	};
+
+	private AccessWindow? _accessWindow;
+
+	private bool _accessRefreshing;
+
 	private readonly DispatcherTimer _quickMonitor = new DispatcherTimer
 	{
 		Interval = TimeSpan.FromMilliseconds(200.0)
@@ -143,6 +165,15 @@ public partial class MainWindow : Window
 	private bool _quickRead = true;
 
 	private ChatTextCapture? _quickCapture;
+
+	private string _shownMeaning = "";
+
+	// After the translation replaced the user's draft: the capture of that draft and the text put in its place, so
+	// Hoàn tác can put the draft back while the box still holds the translation.
+	private (ChatTextCapture Capture, string Replaced)? _quickUndo;
+
+	// "Tin đi dịch sang" with "Tự động theo đối tác" first.
+	private static readonly IReadOnlyList<Language> WriteTargets = new Language[1] { LanguageCatalog.Partner }.Concat(LanguageCatalog.All).ToList();
 
 	private PixelRect? _quickAnchor;
 
@@ -223,7 +254,8 @@ public partial class MainWindow : Window
 						DismissQuick();
 						ShowWindowManually();
 						OpenSettings();
-					}
+					},
+					UndoAction = UndoQuick
 				};
 				QuickResultWindow quickResultWindow2 = obj;
 				_quickWindow = obj;
@@ -327,12 +359,7 @@ public partial class MainWindow : Window
 		ApplyCompactMode();
 		SourceCombo.ItemsSource = new Language[1] { LanguageCatalog.Auto }.Concat(LanguageCatalog.All).ToList();
 		TargetCombo.ItemsSource = LanguageCatalog.All;
-		ToneCombo.ItemsSource = new ToneChoice[3]
-		{
-			new ToneChoice("natural", "Tự nhiên"),
-			new ToneChoice("casual", "Thân mật"),
-			new ToneChoice("polite", "Lịch sự")
-		};
+		ToneCombo.ItemsSource = ToneChoices;
 		SourceCombo.SelectedValue = LanguageCatalog.Find(_settings.SourceLanguage).Code;
 		ToneCombo.SelectedValuePath = "Code";
 		ToneCombo.SelectedValue = _settings.Tone;
@@ -464,7 +491,7 @@ public partial class MainWindow : Window
 		IL_00cb:
 		ChatWindows.FitWindow(this, _settings.CompactMode ? 450 : 510, _settings.CompactMode ? 500 : 560);
 		RefreshShortcutHints();
-		Status(_safeMode ? "Chế độ an toàn · automation và phím tắt tạm dừng trong phiên này." : (_hotkeyError ?? ((!_settings.IsConfigured) ? "Mở Cài đặt → Kết nối AI để nhập OpenAI API key." : ("Sẵn sàng · " + _settings.ReadShortcut.Display + " đọc tin, " + _settings.WriteShortcut.Display + " soạn tin."))));
+		Status(_safeMode ? "Chế độ an toàn · automation và phím tắt tạm dừng trong phiên này." : (_hotkeyError ?? ((!AssistantClient.HasKey(_settings)) ? "Mở Cài đặt → Kết nối AI để nhập OpenAI API key." : ("Sẵn sàng · " + _settings.ReadShortcut.Display + " đọc tin, " + _settings.WriteShortcut.Display + " soạn tin."))));
 		string loadNotice = SettingsStore.LoadNotice;
 		if (loadNotice != null)
 		{
@@ -877,10 +904,14 @@ public partial class MainWindow : Window
 		{
 			return;
 		}
-		if (!_settings.IsConfigured)
+		if (!AssistantClient.HasKey(_settings))
 		{
 			ShowWindowManually();
 			OpenSettings();
+			return;
+		}
+		if (!EnsureAccess())
+		{
 			return;
 		}
 		Stopwatch quickTimer = Stopwatch.StartNew();
@@ -902,6 +933,7 @@ public partial class MainWindow : Window
 		_quickSourceText = surfaceCapture?.Text ?? selection;
 		_quickSourceBounds = (((object)surfaceCapture != null) ? new PixelRect?(surfaceCapture.Bounds) : selectionBounds);
 		_quickText = "";
+		_quickUndo = null;
 		_quickContextLabel = "";
 		_quickExpires = DateTime.MaxValue;
 		if (base.IsVisible)
@@ -952,7 +984,8 @@ public partial class MainWindow : Window
 			uint clipboardSequence = _quickDesktop.ClipboardSequence;
 			AppSettings requestSettings = _settings.Clone();
 			string text4 = (read ? (_settings.ReadSourceLanguage ?? "auto") : _settings.WriteSourceLanguage);
-			string cacheKey = TranslationCache.KeyFor(chat.Handle, chat.AppId, "translate", text3, text4, _quickTarget, requestSettings.Tone, read ? "incoming" : "outgoing", requestSettings.GlossaryText);
+			// Everything else that changes the answer goes with the glossary: model, "Về bạn", meaning, trade terms.
+			string cacheKey = TranslationCache.KeyFor(chat.Handle, chat.AppId, "translate", text3, text4, _quickTarget, requestSettings.Tone, read ? "incoming" : "outgoing", requestSettings.GlossaryText + "\u0001" + AnswerFingerprint(requestSettings));
 			TranslationCache.Entry cached = (forceRefresh ? null : TranslationCache.Shared.TryGet(cacheKey));
 			ChatContextSnapshot chatContextSnapshot;
 			if ((object)cached != null)
@@ -970,14 +1003,31 @@ public partial class MainWindow : Window
 			{
 				return;
 			}
+			if (!read && _quickTarget == "auto")
+			{
+				// "Tự động theo đối tác": the language the partner writes in this chat, else the one seen last.
+				string? partner = PartnerLanguage.FromContext(chatContextSnapshot);
+				_quickTarget = PartnerLanguage.Target("auto", chatContextSnapshot, _settings.LastPartnerLanguage);
+				RememberPartner(partner);
+				DiagnosticLog.Info("quick.partner", $"target={_quickTarget} from_context={partner != null}");
+			}
 			_quickContextLabel = (((object)cached == null) ? QuickContextLabel(chatContextSnapshot) : (string.IsNullOrWhiteSpace(cached.ContextLabel) ? "Đã dịch trước" : (cached.ContextLabel + " · đã dịch trước")));
 			DiagnosticLog.Info("quick.context", $"app={chat.AppId} direction={quickDirection} source={chatContextSnapshot.Source} confidence={chatContextSnapshot.Confidence} count={chatContextSnapshot.Messages.Count} cache={(((object)cached == null) ? (forceRefresh ? "bypass" : "miss") : "hit")}");
 			SetMode(read);
 			InputBox.Text = text3;
 			CurrentSession.Context = chatContextSnapshot;
-			SourceCombo.SelectedValue = text4;
-			TargetCombo.SelectedValue = _quickTarget;
-			ToneCombo.SelectedValue = _settings.Tone;
+			// Shown only: a programmatic change must not save the language the partner writes as "Tin đi dịch sang".
+			_switchingMode = true;
+			try
+			{
+				SourceCombo.SelectedValue = text4;
+				TargetCombo.SelectedValue = _quickTarget;
+				ToneCombo.SelectedValue = _settings.Tone;
+			}
+			finally
+			{
+				_switchingMode = false;
+			}
 			AssistantRequest arg = new AssistantRequest("translate", text3, text4, _quickTarget, "auto", _settings.Tone, chatContextSnapshot, read ? "incoming" : "outgoing");
 			AssistantResult assistantResult;
 			if ((object)cached != null)
@@ -1020,7 +1070,12 @@ public partial class MainWindow : Window
 			ConversationContextTracker.Shared.RecordTranslation(chat, text3, assistantResult.Result, read ? "incoming" : "outgoing");
 			ResultBox.Text = assistantResult.Result;
 			ResultLabel.Text = "Bản dịch";
+			ShowMeaning(null);
 			_detectedLanguage = assistantResult.DetectedLanguage;
+			if (read)
+			{
+				RememberPartner(_detectedLanguage);
+			}
 			DetectedText.Text = ((_detectedLanguage == "und") ? "" : ("Nguồn: " + LanguageCatalog.Find(_detectedLanguage).Name));
 			SaveCurrentSession();
 			bool flag = !read && (_quickCapture?.CanReplace ?? false);
@@ -1044,6 +1099,7 @@ public partial class MainWindow : Window
 				QuickInsertResult quickInsertResult = await _quickInsert.TryReplaceAsync(_quickCapture, _quickText, cancellation);
 				DiagnosticLog.Info("quick.insert.auto", $"app={chat.AppId} result={quickInsertResult} origin={_quickCapture.Origin}");
 				showApply = false;
+				RememberUndo(quickInsertResult);
 				status = ReplaceStatus(quickInsertResult, automatic: true);
 				if (quickInsertResult != QuickInsertResult.Replaced && quickInsertResult != QuickInsertResult.TextChanged && quickInsertResult != QuickInsertResult.FocusChanged && _settings.AutoCopyQuickResult && clipboardSequence == _quickDesktop.ClipboardSequence)
 				{
@@ -1067,7 +1123,12 @@ public partial class MainWindow : Window
 				}
 			}
 			QuickWindow.SetState(_quickTarget, _quickText, status, busy: false, canEdit: true, showApply, _quickContextLabel, showRetry: false, !read);
+			if (_quickUndo.HasValue)
+			{
+				QuickWindow.ShowUndo(show: true);
+			}
 			ApplyQuickChecks(text3, _quickText, read);
+			ShowQuickMeaning(assistantResult, chat);
 			if (_quickDesktop.Foreground == chat.Handle && _quickDesktop.IsCurrent(chat))
 			{
 				QuickWindow.ShowAt(chat, _quickCursor, _quickAnchor);
@@ -1097,7 +1158,7 @@ public partial class MainWindow : Window
 			_quickCancellation?.Dispose();
 			_quickCancellation = null;
 			_quickBusy = false;
-			_quickExpires = DateTime.UtcNow.AddSeconds(18.0);
+			_quickExpires = DateTime.UtcNow.AddSeconds(_quickUndo.HasValue ? 15.0 : 18.0);
 			UpdateButtons();
 			QuickResultWindow quickWindow = _quickWindow;
 			if (quickWindow == null || !quickWindow.IsVisible)
@@ -1210,12 +1271,17 @@ public partial class MainWindow : Window
 			token.ThrowIfCancellationRequested();
 			DiagnosticLog.Info("quick.insert", $"app={_quickCapture.Chat.AppId} result={quickInsertResult} origin={_quickCapture.Origin}");
 			bool keepAvailable = (uint)(quickInsertResult - 4) <= 2u;
+			RememberUndo(quickInsertResult);
 			if (_quickWindow?.IsVisible ?? false)
 			{
 				string status = ((quickInsertResult == QuickInsertResult.Replaced && _quickCapture.Origin == ChatTextOrigin.Selection) ? "Đã thay đoạn chọn · bản dịch đang ở clipboard · chưa gửi" : ReplaceStatus(quickInsertResult, automatic: false));
 				QuickWindow.SetApplyStatus(status, keepAvailable);
+				if (_quickUndo.HasValue)
+				{
+					QuickWindow.ShowUndo(show: true);
+				}
 			}
-			_quickExpires = DateTime.UtcNow.AddSeconds((quickInsertResult == QuickInsertResult.Replaced) ? 8 : 18);
+			_quickExpires = DateTime.UtcNow.AddSeconds(_quickUndo.HasValue ? 15 : ((quickInsertResult == QuickInsertResult.Replaced) ? 8 : 18));
 		}
 		catch (OperationCanceledException)
 		{
@@ -1236,6 +1302,242 @@ public partial class MainWindow : Window
 			_quickApplyCancellation = null;
 			_quickApplying = false;
 		}
+	}
+
+	// When MSTrans opens (a build with an access address): asks the owner's server again, and without access shows
+	// the window to ask for it. Then every half hour.
+	public void StartAccess()
+	{
+		AccessService access = AccessService.Shared;
+		if (!access.Configured)
+		{
+			return;
+		}
+		_accessTimer.Tick += delegate
+		{
+			RefreshAccess();
+		};
+		_accessTimer.Start();
+		if (access.Active || access.Current == AccessService.State.Approved)
+		{
+			RefreshAccess();
+		}
+		else
+		{
+			ShowAccessWindow();
+		}
+	}
+
+	// Without an answer (no network), what was known stays; revoked or refused, MSTrans stops at once.
+	private async void RefreshAccess()
+	{
+		if (_accessRefreshing || _accessWindow != null)
+		{
+			return;
+		}
+		_accessRefreshing = true;
+		bool before = AccessService.Shared.Active;
+		try
+		{
+			await AccessService.Shared.RefreshAsync(AccessService.AppName());
+		}
+		catch (Exception error)
+		{
+			DiagnosticLog.Error("access.refresh", error);
+		}
+		finally
+		{
+			_accessRefreshing = false;
+		}
+		if (_exiting)
+		{
+			return;
+		}
+		RefreshShortcutHints();
+		if (!AccessService.Shared.Active && (before || AccessService.Shared.Current != AccessService.State.Approved))
+		{
+			DismissQuick();
+			ShowAccessWindow();
+		}
+	}
+
+	// MSTrans translates only with the owner's approval (when this build has an access address).
+	private bool EnsureAccess()
+	{
+		AccessService access = AccessService.Shared;
+		if (access.Active)
+		{
+			if (access.Due(TimeSpan.FromMinutes(30.0)))
+			{
+				RefreshAccess();
+			}
+			return true;
+		}
+		ShowAccessWindow();
+		return false;
+	}
+
+	private void ShowAccessWindow()
+	{
+		if (_accessWindow != null)
+		{
+			_accessWindow.Activate();
+			return;
+		}
+		AccessWindow window = new AccessWindow(AccessService.Shared);
+		_accessWindow = window;
+		window.Closed += delegate
+		{
+			_accessWindow = null;
+			if (_exiting)
+			{
+				return;
+			}
+			RefreshShortcutHints();
+			if (AccessService.Shared.Active)
+			{
+				Status("MSTrans đã được cấp quyền.");
+				if (!AssistantClient.HasKey(_settings))
+				{
+					ShowWindowManually();
+					OpenSettings();
+				}
+			}
+		};
+		window.Show();
+		window.Activate();
+	}
+
+	// Hoàn tác is offered when the whole draft in the chat box (not a selection) was replaced by the translation.
+	private void RememberUndo(QuickInsertResult result)
+	{
+		ChatTextCapture capture = _quickCapture;
+		bool replaced = result == QuickInsertResult.Replaced || result == QuickInsertResult.ReplacedUnverified;
+		_quickUndo = (replaced && (object)capture != null && (capture.Origin == ChatTextOrigin.Draft || capture.Origin == ChatTextOrigin.DraftCopy)) ? (capture, _quickText) : null;
+	}
+
+	// Puts the user's own message back: the box must still hold the translation that replaced it, checked the same
+	// way as a replacement (same box, same text, @tags kept).
+	private async void UndoQuick()
+	{
+		if (_quickBusy || _quickApplying || !_quickUndo.HasValue)
+		{
+			return;
+		}
+		(ChatTextCapture capture, string replaced) = _quickUndo.Value;
+		_quickApplying = true;
+		_quickApplyCancellation = new CancellationTokenSource();
+		CancellationToken token = _quickApplyCancellation.Token;
+		QuickWindow.SetApplyBusy(busy: true, "Đang trả lại tin gốc vào ô chat…");
+		try
+		{
+			ChatTextCapture box = capture with
+			{
+				Text = replaced,
+				SurfaceText = replaced
+			};
+			QuickInsertResult result = await _quickInsert.TryReplaceAsync(box, capture.SurfaceText, token);
+			token.ThrowIfCancellationRequested();
+			DiagnosticLog.Info("quick.undo", $"app={capture.Chat.AppId} result={result} origin={capture.Origin}");
+			if (result == QuickInsertResult.Replaced || result == QuickInsertResult.ReplacedUnverified)
+			{
+				_quickUndo = null;
+				if (_quickWindow?.IsVisible ?? false)
+				{
+					QuickWindow.ShowUndo(show: false);
+					QuickWindow.SetApplyStatus((result == QuickInsertResult.Replaced) ? "Đã trả lại tin gốc vào ô chat." : "Đã trả lại tin gốc; xem lại ô chat trước khi gửi.", keepAvailable: true);
+					QuickWindow.ShowApply();
+				}
+			}
+			else if (_quickWindow?.IsVisible ?? false)
+			{
+				QuickWindow.SetApplyStatus(result switch
+				{
+					QuickInsertResult.TextChanged => "Ô chat đã khác bản dịch vừa thay (bạn đã sửa hoặc gửi) nên MSTrans không hoàn tác.",
+					QuickInsertResult.FocusChanged => "Ô chat đã đổi nên MSTrans không hoàn tác, để tránh sửa nhầm.",
+					_ => "Chưa hoàn tác được. Bạn có thể sửa trực tiếp trong ô chat."
+				}, keepAvailable: true);
+			}
+			_quickExpires = DateTime.UtcNow.AddSeconds(18.0);
+		}
+		catch (OperationCanceledException)
+		{
+			DiagnosticLog.Info("quick.undo.cancelled");
+		}
+		catch (Exception error)
+		{
+			DiagnosticLog.Error("quick.undo.failed", error);
+			if (_quickWindow?.IsVisible ?? false)
+			{
+				_quickWindow.SetApplyStatus("Chưa hoàn tác được. Bạn có thể sửa trực tiếp trong ô chat.", keepAvailable: true);
+			}
+			_quickExpires = DateTime.UtcNow.AddSeconds(18.0);
+		}
+		finally
+		{
+			_quickApplyCancellation?.Dispose();
+			_quickApplyCancellation = null;
+			_quickApplying = false;
+		}
+	}
+
+	// "Nghĩa": shown under the quick translation (and in the window) when it comes, after the translation.
+	private async void ShowQuickMeaning(AssistantResult result, ChatWindowInfo chat)
+	{
+		Task<string?> meaning = result.Meaning;
+		if (!meaning.IsCompleted)
+		{
+			_quickWindow?.SetMeaning(null, pending: true);
+		}
+		string? text = null;
+		try
+		{
+			text = await meaning;
+		}
+		catch
+		{
+		}
+		if (_exiting || (object)_quickChat != chat || _quickBusy || !string.Equals(_quickText, result.Result, StringComparison.Ordinal))
+		{
+			return;
+		}
+		_quickWindow?.SetMeaning(text, pending: false);
+		if (string.Equals(ResultBox.Text, result.Result, StringComparison.Ordinal))
+		{
+			ShowMeaning(text);
+		}
+		// Time to read it before the popup goes.
+		if (!string.IsNullOrWhiteSpace(text) && _quickExpires < DateTime.UtcNow.AddSeconds(8.0))
+		{
+			_quickExpires = DateTime.UtcNow.AddSeconds(8.0);
+		}
+	}
+
+	private void ShowMeaning(string? meaning)
+	{
+		_shownMeaning = meaning?.Trim() ?? "";
+		if (MeaningText == null)
+		{
+			return;
+		}
+		MeaningText.Text = (_shownMeaning.Length == 0) ? "" : ("Nghĩa: " + _shownMeaning);
+		MeaningText.Visibility = (_shownMeaning.Length == 0) ? Visibility.Collapsed : Visibility.Visible;
+	}
+
+	// The partner language seen most recently: "Tự động theo đối tác" falls back to it when a chat shows none.
+	private void RememberPartner(string? code)
+	{
+		if (string.IsNullOrEmpty(code) || code == "vi" || code == "und" || code == _settings.LastPartnerLanguage || !LanguageCatalog.All.Any((Language x) => x.Code == code))
+		{
+			return;
+		}
+		_settings.LastPartnerLanguage = code;
+		SavePreferences();
+	}
+
+	private static string AnswerFingerprint(AppSettings settings)
+	{
+		return string.Join("|", settings.Model, settings.MeaningCheckEnabled ? "m" : "", settings.TradeTermsEnabled ? "t" : "", settings.Gender.ToString(System.Globalization.CultureInfo.InvariantCulture), settings.Profile, settings.Addressing);
 	}
 
 	private void RetryQuick()
@@ -1359,11 +1661,13 @@ public partial class MainWindow : Window
 				_modeInitialized = true;
 				DraftSession currentSession = CurrentSession;
 				SourceCombo.SelectedValue = currentSession.Source;
+				TargetCombo.ItemsSource = (readMode ? LanguageCatalog.All : WriteTargets);
 				TargetCombo.SelectedValue = currentSession.Target;
 				ToneCombo.SelectedValue = currentSession.Tone;
 				InputBox.Text = currentSession.Input;
 				ResultBox.Text = currentSession.Result;
 				ResultLabel.Text = currentSession.Label;
+				ShowMeaning(currentSession.Meaning);
 				_detectedLanguage = currentSession.Detected;
 				DetectedText.Text = ((currentSession.Detected == "und") ? "" : ("Nguồn: " + LanguageCatalog.Find(currentSession.Detected).Name));
 			}
@@ -1388,7 +1692,8 @@ public partial class MainWindow : Window
 		currentSession.Result = ResultBox.Text;
 		currentSession.Source = (SourceCombo.SelectedItem as Language)?.Code ?? "auto";
 		currentSession.Target = (TargetCombo.SelectedItem as Language)?.Code ?? (_readMode ? "vi" : "en");
-		currentSession.Tone = (ToneCombo.SelectedItem as ToneChoice)?.Code ?? "natural";
+		currentSession.Tone = (ToneCombo.SelectedItem as ToneChoice)?.Code ?? "polite";
+		currentSession.Meaning = _shownMeaning;
 		currentSession.Label = ResultLabel.Text;
 		currentSession.Detected = _detectedLanguage;
 	}
@@ -1396,7 +1701,7 @@ public partial class MainWindow : Window
 	private void RefreshShortcutHints()
 	{
 		ShortcutHintText.Text = "Đọc tin  " + _settings.ReadShortcut.Display + "   •   Soạn tin  " + _settings.WriteShortcut.Display;
-		ConnectionBadgeText.Text = (_settings.IsConfigured ? "API key đã lưu" : "Chưa cấu hình AI");
+		ConnectionBadgeText.Text = ((!AccessService.Shared.Active) ? "Chưa được cấp quyền" : (_settings.IsConfigured ? "API key đã lưu" : (AssistantClient.HasKey(_settings) ? "Dùng key được cấp" : "Chưa cấu hình AI")));
 		PasteButton.Content = (_readMode ? "Dán & dịch" : "Dán clipboard");
 		ModeHint.Text = (_readMode ? ("Bôi đen tin nhắn trong app chat rồi nhấn " + _settings.ReadShortcut.Display + ". Hoặc dùng nút Dán & dịch với tin đã sao chép.") : ("Trong app chat: gõ tin rồi nhấn " + _settings.WriteShortcut.Display + ", không cần bôi đen. Hoặc viết ở đây rồi bấm Dịch tin."));
 	}
@@ -1417,7 +1722,8 @@ public partial class MainWindow : Window
 		{
 			return;
 		}
-		if (SourceCombo.SelectedItem is Language language)
+		// Only the list the user changed: the other may show a language picked for this message ("Tự động theo đối tác").
+		if (sender == SourceCombo && SourceCombo.SelectedItem is Language language)
 		{
 			if (_readMode)
 			{
@@ -1428,7 +1734,7 @@ public partial class MainWindow : Window
 				_settings.WriteSourceLanguage = language.Code;
 			}
 		}
-		if (TargetCombo.SelectedItem is Language language2)
+		if (sender == TargetCombo && TargetCombo.SelectedItem is Language language2)
 		{
 			if (_readMode)
 			{
@@ -1568,19 +1874,24 @@ public partial class MainWindow : Window
 			Status("Hãy chọn ngôn ngữ trong danh sách.");
 			return;
 		}
-		if (!_settings.IsConfigured)
+		if (!AssistantClient.HasKey(_settings))
 		{
 			Status("Hãy nhập OpenAI API key trong Cài đặt.");
 			OpenSettings();
 			return;
 		}
+		if (!EnsureAccess())
+		{
+			return;
+		}
+		string target = ((language2.Code == "auto") ? PartnerLanguage.Target("auto", CurrentSession.Context, _settings.LastPartnerLanguage) : language2.Code);
 		string text2 = (LanguageCatalog.All.Any((Language x) => x.Code == _detectedLanguage) ? _detectedLanguage : language.Code);
 		if (text2 == "auto" || text2 == "und")
 		{
 			text2 = "auto";
 		}
 		string direction = (_readMode ? "incoming" : "outgoing");
-		AssistantRequest arg = new AssistantRequest(action, text, language.Code, language2.Code, text2, (ToneCombo.SelectedItem as ToneChoice)?.Code ?? "natural", CurrentSession.Context, direction);
+		AssistantRequest arg = new AssistantRequest(action, text, language.Code, target, text2, (ToneCombo.SelectedItem as ToneChoice)?.Code ?? "polite", CurrentSession.Context, direction);
 		_busy = true;
 		_requestCancellation = new CancellationTokenSource();
 		UpdateButtons();
@@ -1591,8 +1902,13 @@ public partial class MainWindow : Window
 			_requestCancellation.Token.ThrowIfCancellationRequested();
 			_detectedLanguage = assistantResult.DetectedLanguage;
 			ResultBox.Text = assistantResult.Result;
-			ResultLabel.Text = "Bản dịch";
+			ResultLabel.Text = ((language2.Code == "auto") ? ("Bản dịch · " + LanguageCatalog.Find(target).Name) : "Bản dịch");
 			DetectedText.Text = ((_detectedLanguage == "und") ? "" : ("Nguồn: " + LanguageCatalog.Find(_detectedLanguage).Name));
+			if (_readMode)
+			{
+				RememberPartner(_detectedLanguage);
+			}
+			ShowMeaning(assistantResult.Meaning.IsCompletedSuccessfully ? assistantResult.Meaning.Result : null);
 			SaveCurrentSession();
 			base.Dispatcher.BeginInvoke((Action)delegate
 			{
@@ -1623,6 +1939,7 @@ public partial class MainWindow : Window
 		if (ResultBox != null)
 		{
 			ResultBox.Clear();
+			ShowMeaning(null);
 			DetectedText.Text = "";
 			_detectedLanguage = "und";
 			CurrentSession.Result = "";

@@ -92,15 +92,43 @@
               </Grid>
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="150" /></Grid.ColumnDefinitions>
-                <TextBlock Text="Giọng văn" VerticalAlignment="Center" FontSize="11" />
+                <TextBlock Text="Giọng văn tin bạn gửi" VerticalAlignment="Center" FontSize="11" />
                 <ComboBox x:Name="ToneSettingCombo" Grid.Column="1" DisplayMemberPath="Name" SelectedValuePath="Code" />
               </Grid>
+              <TextBlock Text="“Tự động theo đối tác” trả lời đúng ngôn ngữ đối tác đang dùng trong khung chat; chưa thấy tin của đối tác thì dùng ngôn ngữ gặp gần nhất."
+                         Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,8,0,0" TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+          <Border Background="{StaticResource CardBrush}" CornerRadius="12" Padding="17" Margin="0,0,0,12">
+            <StackPanel>
+              <TextBlock Text="Về bạn" FontSize="15" FontWeight="SemiBold" />
+              <TextBlock Text="Giúp bản dịch xưng hô đúng và dùng đúng tiểu từ lịch sự (tiếng Thái, Khmer, Nhật…). Thuật ngữ ngành: thêm ở mục Thuật ngữ riêng bên dưới."
+                         Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,12" TextWrapping="Wrap" />
+              <Grid Margin="0,0,0,12">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="150" /></Grid.ColumnDefinitions>
+                <TextBlock Text="Giới tính" VerticalAlignment="Center" FontSize="11" />
+                <ComboBox x:Name="GenderCombo" Grid.Column="1" DisplayMemberPath="Name" SelectedValuePath="Code" />
+              </Grid>
+              <TextBlock Text="Xưng hô" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,5" />
+              <TextBox x:Name="AddressingBox" Height="46" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="300"
+                       VerticalScrollBarVisibility="Auto" ToolTip="Ví dụ: tôi xưng em, gọi đối tác là anh" />
+              <TextBlock Text="Ví dụ: tôi xưng em, gọi đối tác là anh."
+                         Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,4,0,10" TextWrapping="Wrap" />
+              <TextBlock Text="Công việc của bạn" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,5" />
+              <TextBox x:Name="ProfileBox" Height="62" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="600"
+                       VerticalScrollBarVisibility="Auto" ToolTip="Ví dụ: Lan, phụ trách mua hàng, nhập hoa quả từ Trung Quốc" />
+              <TextBlock Text="Ví dụ: Lan, phụ trách mua hàng, nhập hoa quả từ Trung Quốc."
+                         Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" />
             </StackPanel>
           </Border>
 
           <Border Background="{StaticResource CardBrush}" CornerRadius="12" Padding="17" Margin="0,0,0,12">
             <StackPanel>
               <TextBlock Text="Khi dịch" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
+              <CheckBox x:Name="MeaningCheck" Content="Kiểm tra nghĩa (dịch ngược tin bạn gửi)" Margin="0,0,0,4" />
+              <TextBlock Text="Hiện dòng Nghĩa bằng tiếng Việt dưới bản dịch, để bạn đọc lại câu đối tác sẽ nhận. Bản dịch vẫn hiện ngay; dòng Nghĩa đến sau."
+                         Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="22,0,0,9" TextWrapping="Wrap" />
               <CheckBox x:Name="SelectionButtonCheck" Content="Hiện chip Dịch khi bôi đen tin bằng chuột" Margin="0,0,0,9" />
               <CheckBox x:Name="DraftCheck" Content="Phím Soạn tin: không bôi đen thì dịch cả ô soạn" Margin="0,0,0,9" />
               <CheckBox x:Name="FastReplaceCheck" Content="Dịch xong tự thay vào ô chat" Margin="0,0,0,4" />
@@ -138,6 +166,14 @@
         </StackPanel>
 
         <StackPanel x:Name="ConnectionPanel" Visibility="Collapsed">
+          <Border Background="{StaticResource CardBrush}" CornerRadius="12" Padding="17" Margin="0,0,0,12">
+            <StackPanel>
+              <TextBlock Text="Chế độ dịch" FontSize="15" FontWeight="SemiBold" />
+              <TextBlock Text="“Chuẩn nhất” dùng GPT-6.1 Sol, dịch sát nghĩa nhất, khoảng 0,003 USD mỗi tin. “Nhanh” dùng GPT-6 Luna, nhanh hơn và rẻ hơn khoảng 20 lần."
+                         Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,12" TextWrapping="Wrap" />
+              <ComboBox x:Name="ModelCombo" DisplayMemberPath="Name" SelectedValuePath="Code" />
+            </StackPanel>
+          </Border>
           <Border Background="{StaticResource CardBrush}" CornerRadius="12" Padding="17" Margin="0,0,0,12">
             <StackPanel>
               <TextBlock Text="OpenAI API key" FontSize="15" FontWeight="SemiBold" />

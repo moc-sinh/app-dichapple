@@ -7,15 +7,28 @@ namespace TransLinguaWindows;
 // 1.11.0 dropped the settings of removed features (Smart Translate, conversation window, gateway, contact memory,
 // pre-translation, meaning check, economy mode, extra chat apps) and the switches that were always on. Older
 // settings files still load: unknown properties are ignored.
+// 1.12.0 brought the phones' translation settings: model, three tones, "Về bạn", the meaning check and the target
+// that follows the partner's language ("auto" as WriteTarget).
 public sealed class AppSettings
 {
+	public const string SolModel = "gpt-6.1-sol";
+
+	public const string LunaModel = "gpt-6-luna";
+
 	public int SchemaVersion { get; set; }
 
 	public string ProtectedOpenAiKey { get; set; } = "";
 
 	public string ReadTarget { get; set; } = "vi";
 
-	public string WriteTarget { get; set; } = "en";
+	// A language code, or "auto" (LanguageCatalog.Partner) to write in the partner's language.
+	public string WriteTarget { get; set; } = "auto";
+
+	// The partner language seen most recently, used by "auto" when the chat shows none yet.
+	public string LastPartnerLanguage { get; set; } = "zh-Hans";
+
+	// SolModel (Chuẩn nhất, as on the phones) or LunaModel (Nhanh).
+	public string Model { get; set; } = SolModel;
 
 	public string SourceLanguage { get; set; } = "auto";
 
@@ -23,7 +36,18 @@ public sealed class AppSettings
 
 	public string WriteSourceLanguage { get; set; } = "auto";
 
-	public string Tone { get; set; } = "natural";
+	// polite (Lịch sự), formal (Trang trọng) or friendly (Thân mật): outgoing messages only.
+	public string Tone { get; set; } = "polite";
+
+	// "Về bạn": the user's work, how they address partners, and 0 not given / 1 male / 2 female.
+	public string Profile { get; set; } = "";
+
+	public string Addressing { get; set; } = "";
+
+	public int Gender { get; set; }
+
+	// "Nghĩa": an outgoing translation comes back with its meaning in Vietnamese.
+	public bool MeaningCheckEnabled { get; set; } = true;
 
 	public ShortcutBinding ReadShortcut { get; set; } = ShortcutBinding.ReadDefault();
 
@@ -79,10 +103,16 @@ public sealed class AppSettings
 			ProtectedOpenAiKey = ProtectedOpenAiKey,
 			ReadTarget = ReadTarget,
 			WriteTarget = WriteTarget,
+			LastPartnerLanguage = LastPartnerLanguage,
+			Model = Model,
 			SourceLanguage = SourceLanguage,
 			ReadSourceLanguage = ReadSourceLanguage,
 			WriteSourceLanguage = WriteSourceLanguage,
 			Tone = Tone,
+			Profile = Profile,
+			Addressing = Addressing,
+			Gender = Gender,
+			MeaningCheckEnabled = MeaningCheckEnabled,
 			ReadShortcut = (ReadShortcut ?? ShortcutBinding.ReadDefault()).Clone(),
 			WriteShortcut = (WriteShortcut ?? ShortcutBinding.WriteDefault()).Clone(),
 			FastReplaceOutgoing = FastReplaceOutgoing,
@@ -116,11 +146,22 @@ public sealed class AppSettings
 		ReadShortcut ??= ShortcutBinding.ReadDefault();
 		WriteShortcut ??= ShortcutBinding.WriteDefault();
 		ReadTarget = (LanguageCatalog.All.Any((Language x) => x.Code == ReadTarget) ? ReadTarget : "vi");
-		WriteTarget = (LanguageCatalog.All.Any((Language x) => x.Code == WriteTarget) ? WriteTarget : "en");
+		WriteTarget = ((WriteTarget == "auto" || LanguageCatalog.All.Any((Language x) => x.Code == WriteTarget)) ? WriteTarget : "auto");
+		LastPartnerLanguage = ((LastPartnerLanguage != "vi" && LanguageCatalog.All.Any((Language x) => x.Code == LastPartnerLanguage)) ? LastPartnerLanguage : "zh-Hans");
+		Model = ((Model == LunaModel) ? LunaModel : SolModel);
 		ReadSourceLanguage ??= SourceLanguage;
 		ReadSourceLanguage = LanguageCatalog.Find(ReadSourceLanguage ?? "auto").Code;
 		WriteSourceLanguage = LanguageCatalog.Find(WriteSourceLanguage ?? "auto").Code;
-		Tone = ((Tone == "casual" || Tone == "polite") ? Tone : "natural");
+		Tone = Tone switch
+		{
+			"formal" => "formal",
+			"friendly" => "friendly",
+			"casual" => "friendly",
+			_ => "polite"
+		};
+		Profile = Trimmed(Profile, 600);
+		Addressing = Trimmed(Addressing, 300);
+		Gender = Math.Clamp(Gender, 0, 2);
 		ContextMessageLimit = Math.Clamp(ContextMessageLimit, 0, 60);
 		ContextMaxCharacters = Math.Clamp(ContextMaxCharacters, 400, 20000);
 		GlossaryText ??= "";
@@ -140,5 +181,11 @@ public sealed class AppSettings
 		}
 		Width = (double.IsFinite(Width) ? Math.Clamp(Width, 510.0, 1200.0) : 575.0);
 		Height = (double.IsFinite(Height) ? Math.Clamp(Height, 560.0, 1200.0) : 720.0);
+	}
+
+	private static string Trimmed(string? value, int max)
+	{
+		string text = (value ?? "").Trim();
+		return text.Length > max ? text.Substring(0, max) : text;
 	}
 }

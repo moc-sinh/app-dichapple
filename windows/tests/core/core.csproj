@@ -30,5 +30,9 @@
     <Compile Include="../../src/TransLinguaWindows/AppDataPaths.cs" />
     <Compile Include="../../src/TransLinguaWindows/ToolbarPosition.cs" />
     <Compile Include="../../src/TransLinguaWindows/ConversationPolicy.cs" /><Compile Include="../../src/TransLinguaWindows/PixelRect.cs" />
+    <Compile Include="../../src/TransLinguaWindows/TranslationRules.cs" />
+    <Compile Include="../../src/TransLinguaWindows/PartnerLanguage.cs" />
+    <Compile Include="../../src/TransLinguaWindows/AccessService.cs" />
+    <Compile Include="Stubs.cs" />
   </ItemGroup>
 </Project>

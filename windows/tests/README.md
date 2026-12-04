@@ -1,10 +1,11 @@
-# Kiểm thử kèm MSTrans 1.9.5
+# Kiểm thử kèm MSTrans (Windows)
 
-- `ctx/`: 59 bài kiểm thử logic (net8.0, chạy trên Windows/Linux, không gọi API thật — HTTP giả).
-  Chạy: `cd ctx && dotnet run` → phải in `ALL PASS`.
-  - `Program.cs`: 20 bài của 1.9.4 (JSON gửi AI, bộ nhớ dịch, Gateway, nâng cấu hình).
-  - `Tests195.cs`: 39 bài của 1.9.5 (đọc JSON dở dang, streaming SSE, bộ nhớ đệm, 60 tin).
+- `core/`: 78 bài kiểm thử lõi của 1.12.0 (net8.0, chạy được cả trên Windows, Linux, macOS; không gọi API thật mà dùng máy chủ giả).
+  Chạy: `dotnet run --project core` → dòng cuối phải là `… passed, 0 failed`.
+  Kiểm tra: lời dặn AI giống bản điện thoại (cách nói chuyện tiếng Việt, 3 giọng văn, Thái/Lào/Khmer, số tiền, thuật ngữ),
+  chế độ dịch Sol/Luna, dòng "Nghĩa" đến sau bản dịch, key do chủ app cấp, toàn bộ luồng xin quyền dùng,
+  "Tự động theo đối tác", cài đặt cũ được giữ khi nâng cấp.
   - `Stubs.cs` thay `SecretProtector`/`ShortcutBinding` (phụ thuộc Windows).
 - `align_test.py`: thuật toán ghép các lần đọc hội thoại. Chạy: `python align_test.py`.
-
-`mstrans-1.9.4.patch` = 1.9.3 → 1.9.4, `mstrans-1.9.5.patch` = 1.9.4 → 1.9.5 (trên mã dịch ngược; dùng làm tham chiếu khi port vào source thật).
+- Trong app: `MSTrans.exe --self-check` (đặt `MSTRANS_TEST_MODE=1`) chạy 19 mục, gồm cả đọc chữ trên ảnh (OCR) chỉ có trên Windows,
+  rồi ghi kết quả vào `self-check.json`.

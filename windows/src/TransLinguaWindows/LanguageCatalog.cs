@@ -7,6 +7,9 @@ public static class LanguageCatalog
 {
 	public static readonly Language Auto = new Language("auto", "Tự nhận diện");
 
+	// "Tin đi dịch sang": the language the partner writes in (PartnerLanguage), as on the phones.
+	public static readonly Language Partner = new Language("auto", "Tự động theo đối tác");
+
 	public static readonly IReadOnlyList<Language> All = new List<Language>
 	{
 		new Language("en", "Tiếng Anh"),
@@ -33,7 +36,9 @@ public static class LanguageCatalog
 		new Language("it", "Tiếng Ý"),
 		new Language("ja", "Tiếng Nhật"),
 		new Language("kn", "Kannada"),
+		new Language("km", "Khmer (Campuchia)"),
 		new Language("ko", "Tiếng Hàn"),
+		new Language("lo", "Lào"),
 		new Language("lt", "Litva"),
 		new Language("lv", "Latvia"),
 		new Language("ms", "Mã Lai"),
@@ -77,6 +82,12 @@ public static class LanguageCatalog
 		return language;
 	}
 
+	// The name shown for a target that may be "auto" (Partner): "auto" never reads as "Tự nhận diện" there.
+	public static string TargetName(string code)
+	{
+		return code == "auto" ? Partner.Name : Find(code).Name;
+	}
+
 	public static string EnglishName(string code)
 	{
 		return code switch
@@ -84,8 +95,8 @@ public static class LanguageCatalog
 			"ar" => "Arabic", 
 			"bn" => "Bengali", 
 			"bg" => "Bulgarian", 
-			"zh-Hans" => "Simplified Chinese", 
-			"zh-Hant" => "Traditional Chinese", 
+			"zh-Hans" => "Simplified Chinese (Mainland China)", 
+			"zh-Hant" => "Traditional Chinese (Taiwan)", 
 			"hr" => "Croatian", 
 			"cs" => "Czech", 
 			"da" => "Danish", 
@@ -104,7 +115,9 @@ public static class LanguageCatalog
 			"it" => "Italian", 
 			"ja" => "Japanese", 
 			"kn" => "Kannada", 
+			"km" => "Khmer (Cambodian)", 
 			"ko" => "Korean", 
+			"lo" => "Lao", 
 			"lt" => "Lithuanian", 
 			"lv" => "Latvian", 
 			"ms" => "Malay", 

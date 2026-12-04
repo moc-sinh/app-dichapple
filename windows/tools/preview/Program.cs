@@ -1,9 +1,22 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using TransLinguaWindows;
+
+// Answers the access window's requests in place of the owner's server (nothing leaves the machine).
+sealed class FakeAccessServer : HttpMessageHandler
+{
+    public string Status = "verify";
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true,\"status\":\"" + Status + "\"}", Encoding.UTF8, "application/json") });
+}
 
 // Renders MSTrans surfaces with fake text to PNG for visual review. No API, no settings, no chat access.
 static class Preview
@@ -53,6 +66,9 @@ static class Preview
         q = Q(); q.SetState("vi", "", "OpenAI API key không đúng hoặc đã hết hiệu lực.", false, false, false, "", showRetry: true, outgoing: false); q.ShowSettingsAction(); Shot(q, "popup-4-error-key");
         q = Q(); q.SetState("vi", "", "Không kết nối được. Kiểm tra Internet rồi bấm Thử lại.", false, false, false, "15 tin ngữ cảnh · tin cậy cao", showRetry: true, outgoing: false); Shot(q, "popup-6-error-network");
         q = Q(); q.SetState("vi", vi, "Đã sao chép · Ctrl+V để dán", false, true, false, "15 tin ngữ cảnh · tin cậy cao", false, false); q.SetNote("Số trong bản dịch khác bản gốc: 12,5 → 12.5", true); Shot(q, "popup-5-number-warning");
+        const string zh = "老板，我们今天下午4点前把更新后的报价单发给您。FOB价格保持12.5美元/公斤，最小订单2个集装箱。";
+        q = Q(); q.SetState("zh-Hans", zh, "Đã thay bản dịch vào ô chat · chưa gửi", false, true, false, "12 tin ngữ cảnh · tin cậy cao", false, true); q.SetMeaning(null, pending: true); q.ShowUndo(true); Shot(q, "popup-7-meaning-pending-undo");
+        q = Q(); q.SetState("zh-Hans", zh, "Đã thay bản dịch vào ô chat · chưa gửi", false, true, false, "12 tin ngữ cảnh · tin cậy cao", false, true); q.SetMeaning("Sếp ơi, chiều nay trước 4 giờ bên em gửi anh bảng báo giá đã cập nhật. Giá FOB giữ 12,5 USD/kg, đơn tối thiểu 2 container.", pending: false); q.ShowUndo(true); Shot(q, "popup-8-meaning-undo");
         void ShotWindow(Window w, string name)
         {
             w.Left = -32000; w.Top = -32000; w.ShowActivated = false; if (!w.IsVisible) w.Show(); w.UpdateLayout();
@@ -83,6 +99,23 @@ static class Preview
         var sv = FindScroll(sw);
         if (sv != null) { for (int i = 2; i <= 5; i++) { sv.ScrollToVerticalOffset((i - 1) * sv.ViewportHeight * 0.9); sw.UpdateLayout(); ShotWindow(sw, "settings-" + i); } }
         sw.Close();
+        // Xin quyền dùng: the three screens, against the fake server above.
+        string accessFile = Path.Combine(Path.GetTempPath(), "mstrans-preview-access-" + Guid.NewGuid().ToString("N") + ".json");
+        var server = new FakeAccessServer();
+        var access = new AccessService(accessFile, "https://script.google.com/macros/s/PREVIEW/exec", null, new HttpClient(server), x => x, x => x);
+        var aw = new AccessWindow(access);
+        ShotWindow(aw, "access-1-ask");
+        aw.Close();
+        Task.Run(() => access.RequestAsync("Lan", "lan.muahang@gmail.com", "Windows", "Windows 1.12.0")).GetAwaiter().GetResult();
+        aw = new AccessWindow(access);
+        ShotWindow(aw, "access-2-code");
+        aw.Close();
+        server.Status = "pending";
+        Task.Run(() => access.VerifyAsync("123456")).GetAwaiter().GetResult();
+        aw = new AccessWindow(access);
+        ShotWindow(aw, "access-3-waiting");
+        aw.Close();
+        File.Delete(accessFile);
         // Main window in safe mode: no hotkeys, no tray, no chat-app access.
         var main = new MainWindow(new AppSettings(), _ => { }, (s, r, t) => System.Threading.Tasks.Task.FromResult(new AssistantResult("", "und", Array.Empty<string>())), createTray: false, safeMode: true);
         ShotWindow(main, "main-window");

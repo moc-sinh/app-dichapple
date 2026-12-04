@@ -16,9 +16,9 @@
     <SelfContained>false</SelfContained>
     <ApplicationIcon>Assets\mstrans.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.11.0</Version>
-    <AssemblyVersion>1.11.0.0</AssemblyVersion>
-    <FileVersion>1.11.0.0</FileVersion>
+    <Version>1.12.0</Version>
+    <AssemblyVersion>1.12.0.0</AssemblyVersion>
+    <FileVersion>1.12.0.0</FileVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Company>MSTrans</Company>
     <Product>MSTrans</Product>
@@ -31,6 +31,11 @@
     <PackageReference Include="Tesseract" Version="5.2.0" />
     <!-- UIA3 COM client: reaches WhatsApp Desktop's WebView2 content, which System.Windows.Automation cannot see. -->
     <PackageReference Include="Interop.UIAutomationClient" Version="10.19041.0" />
+  </ItemGroup>
+  <!-- The owner's access server (server/MSTransAccess.gs), from the build's MSTRANS_ACCESS_URL (a GitHub secret in CI).
+       Without it the build asks no one, as before. AccessService accepts only an Apps Script address. -->
+  <ItemGroup Condition="'$(MSTRANS_ACCESS_URL)' != ''">
+    <AssemblyMetadata Include="MSTransAccessUrl" Value="$(MSTRANS_ACCESS_URL)" />
   </ItemGroup>
   <ItemGroup>
     <!-- tools/draftprobe drives the chat-box and screen-reading internals against test windows and screenshots. -->
