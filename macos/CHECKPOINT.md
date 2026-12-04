@@ -1,4 +1,4 @@
-# MSTrans cho Mac — Checkpoint 04/12/2026
+# MSTrans cho Mac — Checkpoint 05/12/2026
 
 ## Là gì
 
@@ -15,6 +15,8 @@ Lào/Khmer, Tự động theo đối tác, quyền dùng của chủ app). Mã r
 | `SettingsView.swift` | Cài đặt: Kết nối AI, Khi dịch, Về bạn, Phím tắt và quyền Trợ năng, Quyền dùng. Cùng khoá lưu với iPhone. |
 | `TranslatorView.swift` | Cửa sổ dịch: dán/gõ một tin, dịch hai chiều. |
 | `AccessView.swift` | Xin quyền dùng (tên, email, mã 6 số, chờ duyệt), chữ giống điện thoại. |
+| `ConversationWindow.swift` | Hội thoại (macOS 14+): nghe, dịch lời nói, Tôi nói, đọc to, tóm tắt, cuộc họp đã lưu. |
+| `Theme.swift` | Bộ giao diện Quiet Luxury: màu (sáng/tối), chữ, thẻ, nút, ô nhập, nút chọn, nhãn trạng thái. |
 | `MacInfo.swift` | Phiên bản, tên máy gửi cho chủ app ("macOS 15.1.0 · Mac14,2"), cài đặt riêng của Mac, mở khi đăng nhập. |
 | `SelfCheck.swift` | `--self-check` (không gọi OpenAI, máy chủ quyền dùng giả) và `--screens <thư mục>` (ảnh giao diện, chữ mẫu). |
 
@@ -46,28 +48,32 @@ Phiên bản: `MARKETING_VERSION` trong `project.yml`; số bản = số lượt
 - Dịch thật bằng key OpenAI; luồng duyệt thật với máy chủ của chủ app.
 - Không có Developer ID nên macOS hỏi một lần khi mở (Quyền riêng tư & Bảo mật → Vẫn mở), và sau mỗi bản mới phải bật lại quyền Trợ năng.
 
-## Đang làm: Hội thoại trên Mac (điểm dừng 04/12/2026)
+## Hội thoại và giao diện Quiet Luxury (05/12/2026, đã viết, chờ GitHub dựng thử)
 
-Minh hỏi "Chức năng dịch hội thoại đâu": bản Mac và Windows chưa có tab Hội thoại (nghe micro, dịch lời nói,
-nút Tôi nói, đọc to, Chính xác / Dịch liền / Soniox, lưu và tóm tắt cuộc họp). Đang làm bản Mac trước,
-dùng lại mã iPhone ở `App/Conversation/` (trừ `ConversationView.swift`).
+Minh hỏi "Chức năng dịch hội thoại đâu", rồi muốn giao diện "thật tinh gọn, đẹp mắt", theo bộ "Vietnam Quiet Luxury"
+của Mộc Sinh (`moc-sinh/dnminh`, `src/web/ui/tokens.css`).
 
-Đã xong (chưa dựng thử trên Mac):
-- `MeetingStore.swift`: trên Mac lưu cuộc họp ở Application Support/MSTrans/Meetings.
-- `ConversationModel.swift`: `@available(macOS 14.0, *)` (vì `@Observable`); máy Mac không ngủ khi đang nghe.
-- `AppleVoice.swift`: `@available(macOS 14.0, *)`.
-- `AudioIO.swift`: phần AVAudioSession chỉ cho iPhone; quyền micro trên Mac qua AVCaptureDevice.
+- **Giao diện** (`Theme.swift`): nền giấy sữa, thẻ trắng viền mảnh, xanh ngọc (#1F5A43) chỉ cho một nút chính mỗi màn,
+  màu chỉ để báo trạng thái và luôn kèm chữ, chữ có chân (New York) chỉ cho tiêu đề trang. Sáng và tối.
+  Áp cho khung dịch, Cửa sổ dịch, Xin quyền dùng, Cài đặt (thanh bên: Kết nối AI, Khi dịch, Về bạn, Hội thoại,
+  Phím tắt và quyền, Quyền dùng). `--self-check` kiểm độ tương phản AA (4.5:1) của 10 cặp màu ở cả hai chế độ.
+- **Hội thoại** (`ConversationWindow.swift`, macOS 14 trở lên, ⌃⌥H hoặc menu "Hội thoại…"): dùng lại lõi iPhone
+  `App/Conversation/` (trừ `ConversationView.swift`). Nghe (⌘↩), Tôi nói (giữ nút hoặc phím Space, chạm nhanh để
+  giữ), tiếng đối tác, menu ⋯ (cách dịch, đọc to, chủ đề, thuật ngữ, cỡ chữ, tóm tắt, chép / lưu biên bản, cuộc họp
+  đã lưu), hiện to, đọc lại. Micro bị chặn: nút mở Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Micro.
+  Đóng cửa sổ hoặc mất quyền dùng thì dừng nghe. Key Soniox / Google ở Cài đặt › Hội thoại.
+- `MacInfo.onMac` đổi chữ iPhone sang Mac; `project.yml` 1.1.0, thêm `NSMicrophoneUsageDescription` (chữ của iPhone).
+- `macos.yml` chạy thêm `Tests/Conversation`; `--screens` chụp thêm Hội thoại (lần đầu, cuộc họp mẫu sáng/tối) và
+  Cài đặt từng trang.
+- Hướng dẫn cài (`docs/HUONG-DAN-CAI-MAC.txt`) có mục Hội thoại.
 
-Còn lại:
-1. `macos/Sources/ConversationWindow.swift`: cửa sổ giống tab Hội thoại iPhone (chọn tiếng đối tác, nút nghe,
-   nút Tôi nói giữ/chạm, menu ⋯, tóm tắt, cuộc họp đã lưu, hiện to). Tự định nghĩa màu thương hiệu, Card, NoteBox,
-   chép bằng NSPasteboard. Micro bị chặn: nút mở Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Micro.
-2. `AppDelegate.swift`: mục menu "Hội thoại…" (chỉ macOS 14 trở lên, máy cũ hiện lời nhắn), dừng nghe khi đóng
-   cửa sổ hoặc mất quyền dùng.
-3. `project.yml`: thêm `../App/Conversation` (bỏ `ConversationView.swift`), thêm `NSMicrophoneUsageDescription`.
-4. `SettingsView.swift`: mục "Hội thoại" với key Soniox, key Google (giống iPhone, có dòng "key do chủ app cấp").
-5. `MacInfo.onMac`: đổi chữ iPhone sang Mac ("Cài đặt › MSTrans › Micro", "Cài đặt › Soniox",
-   "Cài đặt › Giọng Google", "Giọng iPhone", "nói gần điện thoại hơn").
-6. `SelfCheck.swift`: thêm kiểm tra Hội thoại; `--screens` chụp cuộc họp mẫu (khoá `conversationDemo`).
-7. `macos.yml`: chạy `Tests/Conversation` như `ios.yml`. Cập nhật hướng dẫn cài (Hội thoại cần macOS 14).
-8. Sau đó: Hội thoại cho Windows (chuyển từ mã Android/iPhone sang C#).
+**Chưa kiểm:** chưa biên dịch lần nào (máy này không có Swift; GitHub dựng khi đẩy lên). Chưa chạy trên máy Mac thật:
+micro, nhận giọng, đọc to, phím Space.
+
+## Tiếp theo
+
+1. Đẩy lên GitHub, sửa lỗi biên dịch nếu có, xem ảnh `--screens`.
+2. **Mã mời** thay cho gõ Gmail + mã 6 số (Minh chọn ngày 05/12/2026): chủ app tạo mã trong Google Sheet, người dùng
+   dán mã là mở khoá; giữ cách xin bằng email làm đường phụ. Cả bốn app và `server/MSTransAccess.gs`. Chờ Minh duyệt
+   bản mô tả trước khi làm.
+3. Hội thoại cho Windows (chuyển từ mã Android/iPhone sang C#).

@@ -12,7 +12,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "1.1.0"
     CURRENT_PROJECT_VERSION: "1"
     MACOSX_DEPLOYMENT_TARGET: "12.0"
     # The owner's access server (docs/HUONG-DAN-CAP-QUYEN.md): CI passes the MSTRANS_ACCESS_URL secret,
@@ -41,6 +41,11 @@ targets:
         excludes:
           - "Brand.swift"
           - "Brand.xcassets"
+      # Hội thoại: the iPhone tab's model, sound and speech services (its iPhone screen is not used:
+      # the Mac's window is Sources/ConversationWindow.swift). macOS 14 and later.
+      - path: ../App/Conversation
+        excludes:
+          - "ConversationView.swift"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mocsinh.mstrans.mac
@@ -58,5 +63,6 @@ targets:
         # Only in the menu bar: no Dock icon, no menu of its own.
         LSUIElement: true
         NSHumanReadableCopyright: "MSTrans · Mộc Sinh"
+        NSMicrophoneUsageDescription: "MSTrans nghe cuộc họp, cuộc nói chuyện để dịch lời mọi người sang tiếng Việt, và nghe câu bạn nói khi bạn bấm Tôi nói để dịch sang tiếng đối tác."
         MSTransAccessURL: $(MSTRANS_ACCESS_URL)
     scheme: {}

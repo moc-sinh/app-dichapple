@@ -14,27 +14,24 @@
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
 
-    <StackPanel Grid.Row="0" Margin="0,0,0,16">
-      <TextBlock Text="Cài đặt" FontSize="23" FontWeight="SemiBold" />
-      <TextBlock Text="Ít thao tác, không cướp focus và không bao giờ tự gửi tin."
-                 Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,5,0,0" />
-    </StackPanel>
+    <TextBlock Grid.Row="0" Text="Cài đặt" Style="{StaticResource PageTitle}" Margin="0,0,0,14" />
 
-    <Grid Grid.Row="1" Margin="0,0,0,16">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*" />
-        <ColumnDefinition Width="8" />
-        <ColumnDefinition Width="*" />
-      </Grid.ColumnDefinitions>
-      <Button x:Name="ShortcutTabButton" Grid.Column="0" Content="Dịch" Click="ShortcutTab_Click" />
-      <Button x:Name="ConnectionTabButton" Grid.Column="2" Content="Kết nối AI" Click="ConnectionTab_Click" />
-    </Grid>
+    <Border Grid.Row="1" Style="{StaticResource SegmentTrack}" Margin="0,0,0,16">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="2" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Button x:Name="ShortcutTabButton" Grid.Column="0" Content="Dịch" Style="{StaticResource SegmentButton}" Click="ShortcutTab_Click" />
+        <Button x:Name="ConnectionTabButton" Grid.Column="2" Content="Kết nối AI" Style="{StaticResource SegmentButton}" Click="ConnectionTab_Click" />
+      </Grid>
+    </Border>
 
     <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel Margin="0,0,4,2">
         <StackPanel x:Name="ShortcutPanel">
-          <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource AccentBrush}"
-                  BorderThickness="1" CornerRadius="12" Padding="17" Margin="0,0,0,12">
+          <Border Style="{StaticResource Card}" Padding="17" Margin="0,0,0,12">
             <StackPanel>
               <TextBlock Text="Phím tắt" FontSize="15" FontWeight="SemiBold" />
               <TextBlock Text="Bôi đen tin của đối tác rồi bấm phím Đọc tin. Gõ tin của bạn rồi bấm phím Soạn tin, không cần bôi đen. Bản dịch hiện ngay cạnh tin và không cướp focus."
@@ -76,7 +73,7 @@
             </StackPanel>
           </Border>
 
-          <Border Background="{StaticResource CardBrush}" CornerRadius="12" Padding="17" Margin="0,0,0,12">
+          <Border Style="{StaticResource Card}" Padding="17" Margin="0,0,0,12">
             <StackPanel>
               <TextBlock Text="Ngôn ngữ" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
               <Grid Margin="0,0,0,12">
@@ -100,7 +97,7 @@
             </StackPanel>
           </Border>
 
-          <Border Background="{StaticResource CardBrush}" CornerRadius="12" Padding="17" Margin="0,0,0,12">
+          <Border Style="{StaticResource Card}" Padding="17" Margin="0,0,0,12">
             <StackPanel>
               <TextBlock Text="Về bạn" FontSize="15" FontWeight="SemiBold" />
               <TextBlock Text="Giúp bản dịch xưng hô đúng và dùng đúng tiểu từ lịch sự (tiếng Thái, Khmer, Nhật…). Thuật ngữ ngành: thêm ở mục Thuật ngữ riêng bên dưới."
@@ -123,7 +120,7 @@
             </StackPanel>
           </Border>
 
-          <Border Background="{StaticResource CardBrush}" CornerRadius="12" Padding="17" Margin="0,0,0,12">
+          <Border Style="{StaticResource Card}" Padding="17" Margin="0,0,0,12">
             <StackPanel>
               <TextBlock Text="Khi dịch" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
               <CheckBox x:Name="MeaningCheck" Content="Kiểm tra nghĩa (dịch ngược tin bạn gửi)" Margin="0,0,0,4" />
@@ -139,7 +136,7 @@
             </StackPanel>
           </Border>
 
-          <Border Background="{StaticResource CardBrush}" CornerRadius="12" Padding="17" Margin="0,0,0,12">
+          <Border Style="{StaticResource Card}" Padding="17" Margin="0,0,0,12">
             <StackPanel>
               <TextBlock Text="Ngữ cảnh &amp; thuật ngữ" FontSize="15" FontWeight="SemiBold" />
               <TextBlock Text="Vài tin gần nhất trong khung chat được gửi kèm để dịch đúng xưng hô, đại từ và thuật ngữ. MSTrans không lưu lịch sử chat."
@@ -166,7 +163,7 @@
         </StackPanel>
 
         <StackPanel x:Name="ConnectionPanel" Visibility="Collapsed">
-          <Border Background="{StaticResource CardBrush}" CornerRadius="12" Padding="17" Margin="0,0,0,12">
+          <Border Style="{StaticResource Card}" Padding="17" Margin="0,0,0,12">
             <StackPanel>
               <TextBlock Text="Chế độ dịch" FontSize="15" FontWeight="SemiBold" />
               <TextBlock Text="“Chuẩn nhất” dùng GPT-6.1 Sol, dịch sát nghĩa nhất, khoảng 0,003 USD mỗi tin. “Nhanh” dùng GPT-6 Luna, nhanh hơn và rẻ hơn khoảng 20 lần."
@@ -174,7 +171,7 @@
               <ComboBox x:Name="ModelCombo" DisplayMemberPath="Name" SelectedValuePath="Code" />
             </StackPanel>
           </Border>
-          <Border Background="{StaticResource CardBrush}" CornerRadius="12" Padding="17" Margin="0,0,0,12">
+          <Border Style="{StaticResource Card}" Padding="17" Margin="0,0,0,12">
             <StackPanel>
               <TextBlock Text="OpenAI API key" FontSize="15" FontWeight="SemiBold" />
               <TextBlock Text="Key được Windows mã hoá cho tài khoản đang đăng nhập và chỉ gửi tới OpenAI."
@@ -182,12 +179,12 @@
               <PasswordBox x:Name="OpenAiKeyBox" PasswordChanged="Credential_Changed"
                            ToolTip="Key đã lưu được điền sẵn và che bằng dấu chấm. Chỉ nhập khi muốn thay key." />
               <TextBlock x:Name="SavedKeyText" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,7,0,0" TextWrapping="Wrap" />
-              <Button x:Name="RemoveKeyButton" Content="Xóa API key đã lưu" Click="RemoveKey_Click"
+              <Button x:Name="RemoveKeyButton" Content="Xóa API key đã lưu" Click="RemoveKey_Click" Style="{StaticResource DangerButton}"
                       HorizontalAlignment="Left" FontSize="11" Padding="8,5" MinHeight="28" Margin="0,8,0,0" />
             </StackPanel>
           </Border>
           <WrapPanel Margin="0,2,0,0">
-            <Button x:Name="ConnectionSaveButton" Content="Lưu kết nối AI" Style="{StaticResource AccentButton}"
+            <Button x:Name="ConnectionSaveButton" Content="Lưu kết nối AI"
                     Click="SaveConnection_Click" Margin="0,0,10,7" />
             <Button x:Name="TestConnectionButton" Content="Kiểm tra kết nối" Click="TestConnection_Click" Margin="0,0,0,7" />
           </WrapPanel>

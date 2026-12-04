@@ -1,8 +1,10 @@
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media;
 
 namespace TransLinguaWindows;
@@ -13,7 +15,9 @@ public sealed class QuickResultWindow : PassiveWindow
 
 	public const double MinAnchoredWidth = 300.0;
 
-	private const byte TranslucentAlpha = 196;
+	// While the pointer is elsewhere the white panel lets a little of the chat show through; 230 keeps even the muted
+	// lines at 4.5:1 over a black chat window (196 left them at 3.3:1).
+	private const byte TranslucentAlpha = 230;
 
 	private readonly Border _root;
 
@@ -27,10 +31,12 @@ public sealed class QuickResultWindow : PassiveWindow
 
 	private PixelRect? _placeAnchor;
 
+	// A small upper-case label ("TIN ĐẾN → TIẾNG VIỆT"), as on the Mac: the translation under it is what matters.
 	private readonly TextBlock _heading = new TextBlock
 	{
 		FontWeight = FontWeights.SemiBold,
-		FontSize = 13.5
+		FontSize = 11.0,
+		Margin = new Thickness(0.0, 2.0, 0.0, 0.0)
 	};
 
 	private readonly TextBlock _meta = new TextBlock
@@ -44,16 +50,16 @@ public sealed class QuickResultWindow : PassiveWindow
 		FontSize = 14.5,
 		LineHeight = 21.0,
 		TextWrapping = TextWrapping.Wrap,
-		Margin = new Thickness(0.0, 11.0, 0.0, 10.0)
+		Margin = new Thickness(0.0, 9.0, 0.0, 10.0)
 	};
 
-	// "Nghĩa": the outgoing translation back in Vietnamese, under it (as on the phones).
+	// "Nghĩa": the outgoing translation back in Vietnamese, under it (as on the phones), in a silk box that shows
+	// and hides with it.
 	private readonly TextBlock _meaning = new TextBlock
 	{
 		FontSize = 12.5,
 		LineHeight = 18.0,
 		TextWrapping = TextWrapping.Wrap,
-		Margin = new Thickness(0.0, -4.0, 0.0, 10.0),
 		Visibility = Visibility.Collapsed
 	};
 
@@ -116,9 +122,9 @@ public sealed class QuickResultWindow : PassiveWindow
 		base.Height = 196.0;
 		base.AllowsTransparency = true;
 		base.Background = Brushes.Transparent;
-		Color color = (FindResource("FloatingBrush") as SolidColorBrush)?.Color ?? Color.FromRgb(32, 34, 38);
+		Color color = (FindResource("FloatingBrush") as SolidColorBrush)?.Color ?? Colors.White;
 		_solid = new SolidColorBrush(Color.FromArgb(byte.MaxValue, color.R, color.G, color.B));
-		_translucent = new SolidColorBrush(Color.FromArgb(196, color.R, color.G, color.B));
+		_translucent = new SolidColorBrush(Color.FromArgb(TranslucentAlpha, color.R, color.G, color.B));
 		_solid.Freeze();
 		_translucent.Freeze();
 		Border border = new Border
@@ -170,6 +176,7 @@ public sealed class QuickResultWindow : PassiveWindow
 				}
 			}
 		};
+		_heading.Foreground = (Brush)FindResource("MutedBrush");
 		StackPanel stackPanel = new StackPanel
 		{
 			Children = { (UIElement)_heading }
@@ -181,6 +188,9 @@ public sealed class QuickResultWindow : PassiveWindow
 		button.Width = 32.0;
 		button.Height = 32.0;
 		button.Padding = new Thickness(0.0);
+		// Centred on the heading's line, its hit area reaching into the panel's corner.
+		button.VerticalAlignment = VerticalAlignment.Top;
+		button.Margin = new Thickness(0.0, -7.0, -6.0, 0.0);
 		button.ToolTip = "Ẩn bản dịch";
 		AutomationProperties.SetName(button, "Ẩn bản dịch nhanh");
 		Grid.SetColumn(button, 2);
@@ -190,7 +200,7 @@ public sealed class QuickResultWindow : PassiveWindow
 		_edit.MinHeight = 26.0;
 		_edit.Height = 26.0;
 		_edit.Padding = new Thickness(8.0, 0.0, 8.0, 0.0);
-		_edit.Margin = new Thickness(0.0, 0.0, 4.0, 0.0);
+		_edit.Margin = new Thickness(0.0, -4.0, 2.0, 0.0);
 		_edit.VerticalAlignment = VerticalAlignment.Top;
 		_edit.ToolTip = "Mở để sửa bản dịch";
 		AutomationProperties.SetName(_edit, "Mở để sửa");
@@ -207,7 +217,19 @@ public sealed class QuickResultWindow : PassiveWindow
 		};
 		Grid.SetRow(_progress, 1);
 		grid.Children.Add(_progress);
-		_meaning.Foreground = (Brush)FindResource("MutedBrush");
+		_meaning.Foreground = (Brush)FindResource("Ink2Brush");
+		Border meaningBox = new Border
+		{
+			Background = (Brush)FindResource("Surface2Brush"),
+			CornerRadius = new CornerRadius(6.0),
+			Padding = new Thickness(9.0, 6.0, 9.0, 7.0),
+			Margin = new Thickness(0.0, -2.0, 0.0, 10.0),
+			Child = _meaning
+		};
+		meaningBox.SetBinding(UIElement.VisibilityProperty, new Binding(nameof(Visibility))
+		{
+			Source = _meaning
+		});
 		_scroll = new ScrollViewer
 		{
 			Content = new StackPanel
@@ -215,7 +237,7 @@ public sealed class QuickResultWindow : PassiveWindow
 				Children =
 				{
 					(UIElement)_text,
-					(UIElement)_meaning
+					(UIElement)meaningBox
 				}
 			},
 			VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -280,6 +302,8 @@ public sealed class QuickResultWindow : PassiveWindow
 		base.Content = border;
 	}
 
+	private static readonly CultureInfo Vietnamese = CultureInfo.GetCultureInfo("vi-VN");
+
 	private static bool CopiedStatus(string? status)
 	{
 		return status?.Contains("Đã sao chép", StringComparison.Ordinal) ?? false;
@@ -288,7 +312,7 @@ public sealed class QuickResultWindow : PassiveWindow
 	public void SetState(string target, string text, string status, bool busy, bool canEdit = true, bool canApply = false, string contextLabel = "", bool showRetry = false, bool outgoing = false)
 	{
 		string name = LanguageCatalog.TargetName(target);
-		_heading.Text = (outgoing ? ("Ô soạn → " + name) : ("Tin đến → " + name));
+		_heading.Text = (outgoing ? ("Ô soạn → " + name) : ("Tin đến → " + name)).ToUpper(Vietnamese);
 		_meta.Text = contextLabel;
 		_meta.Visibility = (string.IsNullOrWhiteSpace(contextLabel) ? Visibility.Collapsed : Visibility.Visible);
 		_text.Text = text;
@@ -342,7 +366,7 @@ public sealed class QuickResultWindow : PassiveWindow
 		else
 		{
 			_note.Text = note;
-			_note.Foreground = (warning ? new SolidColorBrush(Color.FromRgb(232, 150, 60)) : ((Brush)FindResource("MutedBrush")));
+			_note.Foreground = (Brush)FindResource(warning ? "WarningBrush" : "MutedBrush");
 			_note.Visibility = Visibility.Visible;
 		}
 		Relayout(growOnly: false);

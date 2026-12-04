@@ -1,7 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// The two shortcuts, system-wide (Carbon hot keys: no Accessibility permission needed to hear them).
+/// The shortcuts, system-wide (Carbon hot keys: no Accessibility permission needed to hear them).
 final class HotKeys {
     struct Binding {
         let keyCode: UInt32
@@ -14,6 +14,8 @@ final class HotKeys {
     /// Đọc tin: ⌃⌥D. Soạn tin: ⌃⌥S. The function keys are the Mac's brightness and volume keys.
     static let read = Binding(keyCode: UInt32(kVK_ANSI_D), modifiers: UInt32(controlKey | optionKey), label: "⌃⌥D", character: "d")
     static let write = Binding(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(controlKey | optionKey), label: "⌃⌥S", character: "s")
+    /// Hội thoại: ⌃⌥H opens its window from any app.
+    static let conversation = Binding(keyCode: UInt32(kVK_ANSI_H), modifiers: UInt32(controlKey | optionKey), label: "⌃⌥H", character: "h")
 
     static let shared = HotKeys()
 

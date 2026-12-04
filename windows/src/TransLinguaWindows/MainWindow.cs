@@ -325,9 +325,6 @@ public partial class MainWindow : Window
 	[DllImport("user32.dll", SetLastError = true)]
 	private static extern uint SendInput(uint count, [In] KeyboardEvent[] inputs, int size);
 
-	[DllImport("dwmapi.dll")]
-	private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
-
 	public MainWindow()
 		: this(SettingsStore.Load(), SettingsStore.Save, AssistantClient.SendAsync, createTray: true)
 	{
@@ -502,8 +499,7 @@ public partial class MainWindow : Window
 	private void Window_SourceInitialized(object? sender, EventArgs e)
 	{
 		nint handle = new WindowInteropHelper(this).Handle;
-		int value = 1;
-		DwmSetWindowAttribute(handle, 20, ref value, 4);
+		WindowLook.Paper(handle);
 		HwndSource.FromHwnd(handle)?.AddHook(WindowMessageHook);
 		if (_safeMode)
 		{
@@ -1675,10 +1671,9 @@ public partial class MainWindow : Window
 			{
 				_switchingMode = false;
 			}
-			ReadTabButton.Background = (readMode ? ((System.Windows.Media.Brush)FindResource("AccentBrush")) : ((System.Windows.Media.Brush)FindResource("CardBrush")));
-			WriteTabButton.Background = (readMode ? ((System.Windows.Media.Brush)FindResource("CardBrush")) : ((System.Windows.Media.Brush)FindResource("AccentBrush")));
-			ReadTabButton.Foreground = (readMode ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(8, 32, 24)) : ((System.Windows.Media.Brush)FindResource("InkBrush")));
-			WriteTabButton.Foreground = (readMode ? ((System.Windows.Media.Brush)FindResource("InkBrush")) : new SolidColorBrush(System.Windows.Media.Color.FromRgb(8, 32, 24)));
+			// SegmentButton (App.xaml): the chosen tab is raised in white.
+			ReadTabButton.Tag = (readMode ? "on" : null);
+			WriteTabButton.Tag = (readMode ? null : "on");
 			InputLabel.Text = (readMode ? "Tin nhắn nhận được" : "Nội dung bạn muốn gửi");
 			RefreshShortcutHints();
 			UpdateButtons();

@@ -1,4 +1,4 @@
-# MSTrans 1.12 — Checkpoint 04/12/2026
+# MSTrans 1.12 — Checkpoint 05/12/2026
 
 ## Trạng thái
 
@@ -9,6 +9,15 @@
   - Dòng "Nghĩa" (dịch ngược) dưới bản dịch tin gửi đi; "Hoàn tác" trả lại câu tiếng Việt vào ô chat.
   - "Tự động theo đối tác": dịch sang tiếng đối tác đang viết.
   - Khoá quyền dùng của chủ app (cùng máy chủ Google Sheet với điện thoại, `AccessService.cs`), cửa sổ Xin quyền dùng; key do chủ app cấp kèm quyền.
+- **Giao diện "Vietnam Quiet Luxury" của Mộc Sinh (05/12/2026)**, như bản Mac (`moc-sinh/dnminh`, `tokens.css`):
+  - `App.xaml`: nền giấy sữa #F7F4EE, thẻ trắng viền mảnh, chữ mực #1F1E1B, xanh ngọc #1F5A43 chỉ cho nút chính (chữ trắng),
+    nút phụ trắng viền mảnh, nút đỏ cho "Xóa API key", ô nhập và ô chọn bo góc (viền xanh khi đang gõ), ô tích xanh ngọc,
+    tab dạng nút chọn (lựa chọn đang bật nổi trắng trên rãnh nền lụa, `SegmentButton` + `Tag="on"`), tiêu đề Georgia.
+  - Mỗi màn một nút chính: "Sao chép & thu gọn" và "Lưu kết nối AI" thành nút phụ ("Lưu cài đặt" vẫn lưu cả kết nối).
+  - Popup: nhãn nhỏ viết hoa ("TIN ĐẾN → TIẾNG VIỆT"), Nghĩa trong ô nền lụa, cảnh báo số màu vàng nâu; độ đục khi chuột
+    ở ngoài 196 → 230 để chữ phụ vẫn đạt 4,5:1 trên app chat nền đen.
+  - Thanh tiêu đề màu giấy, chữ mực (`WindowLook.cs`, Windows 11) cho cửa sổ chính, Cài đặt, Xin quyền dùng.
+  - 19 cặp chữ/nền đều đạt AA (4,5:1). Ảnh `tools/preview` trước/sau: 18 ảnh, hiển thị đúng.
 - **Đã kiểm:**
   - `tests/core`: 78/78 (cài đặt, câu lệnh, khuôn trả lời, streaming, key của chủ app, quyền dùng với máy chủ giả).
   - `--self-check` trên Windows của GitHub: 19/19 (OCR chỉ cảnh báo); đường link máy chủ quyền dùng có trong EXE (`accessConfigured`).

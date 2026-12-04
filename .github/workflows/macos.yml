@@ -10,6 +10,7 @@ on:
     paths:
       - "macos/**"
       - "Shared/**"
+      - "App/Conversation/**"
       - ".github/workflows/macos.yml"
   workflow_dispatch:
 
@@ -47,6 +48,17 @@ jobs:
           swiftc -O Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/Access.swift \
             Tests/Access/main.swift -o access-tests
           ./access-tests
+
+      # Hội thoại's parts that need no microphone, as the iPhone build tests them: sentence cutting, phantom
+      # text, echo, live translation events, the speech services' forms.
+      - name: Conversation tests
+        run: |
+          swiftc -O Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/LanguageDetector.swift \
+            Shared/Translator.swift App/Conversation/PCM.swift App/Conversation/SpeechSegmenter.swift \
+            App/Conversation/TranscriptFilter.swift App/Conversation/LiveTranslation.swift App/Conversation/SonioxTranslation.swift \
+            App/Conversation/SpeechServices.swift App/Conversation/GoogleVoice.swift App/Conversation/ConversationCost.swift \
+            App/Conversation/Trade.swift Tests/Conversation/main.swift -o conversation-tests
+          ./conversation-tests
 
       - name: Generate project
         working-directory: macos
@@ -134,7 +146,8 @@ jobs:
             grep -q "^ACCESS_BUILT_IN=yes" build/self-check.log || { echo "::error::The app does not see the owner's access address"; exit 1; }
           fi
 
-      # Pictures of the popup, Cài đặt, Cửa sổ dịch and Xin quyền dùng, to look at without a Mac.
+      # Pictures of the popup, each page of Cài đặt, Cửa sổ dịch, Xin quyền dùng and Hội thoại (light and dark),
+      # to look at without a Mac.
       - name: Screens
         working-directory: macos
         continue-on-error: true

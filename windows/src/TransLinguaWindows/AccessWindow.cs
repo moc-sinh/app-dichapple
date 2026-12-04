@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -48,6 +49,10 @@ public sealed class AccessWindow : Window
 		Foreground = (Brush)FindResource("InkBrush");
 		FontFamily = new FontFamily("Segoe UI");
 		UseLayoutRounding = true;
+		SourceInitialized += delegate
+		{
+			WindowLook.Paper(new WindowInteropHelper(this).Handle);
+		};
 		try
 		{
 			Icon = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Assets/mstrans.ico"));
@@ -173,6 +178,7 @@ public sealed class AccessWindow : Window
 		Detail("Mã 6 số đã gửi tới " + _access.Email + ". Mở email (xem cả mục Thư rác, Quảng cáo), rồi nhập mã vào đây. Mã dùng được 15 phút.");
 		TextBox code = Field("Mã 6 số", "", 7);
 		code.FontSize = 22.0;
+		code.FontFamily = new FontFamily("Cascadia Mono, Consolas");
 		code.HorizontalContentAlignment = HorizontalAlignment.Center;
 		Button confirm = null!;
 		confirm = AddButton("Xác nhận", accent: true, async delegate
@@ -305,11 +311,13 @@ public sealed class AccessWindow : Window
 
 	private void Heading(string text)
 	{
+		// Serif, as the access screen of the Mac app and the brand's login screens.
 		_body.Children.Add(new TextBlock
 		{
 			Text = text,
-			FontSize = 19.0,
-			FontWeight = FontWeights.SemiBold,
+			FontFamily = (FontFamily)FindResource("TitleFont"),
+			FontSize = 22.0,
+			FontWeight = FontWeights.Normal,
 			Margin = new Thickness(0.0, 0.0, 0.0, 8.0)
 		});
 	}
@@ -329,18 +337,18 @@ public sealed class AccessWindow : Window
 
 	private void Box(string text)
 	{
+		// A status note: soft red with dark red words (the color is never the only sign; the words say it).
 		_body.Children.Add(new Border
 		{
-			Background = (Brush)FindResource("CardBrush"),
-			BorderBrush = (Brush)FindResource("DangerBrush"),
-			BorderThickness = new Thickness(1.0),
-			CornerRadius = new CornerRadius(10.0),
+			Background = (Brush)FindResource("DangerSoftBrush"),
+			CornerRadius = new CornerRadius(8.0),
 			Padding = new Thickness(12.0, 9.0, 12.0, 9.0),
 			Margin = new Thickness(0.0, 0.0, 0.0, 12.0),
 			Child = new TextBlock
 			{
 				Text = text,
 				FontSize = 12.5,
+				Foreground = (Brush)FindResource("DangerBrush"),
 				TextWrapping = TextWrapping.Wrap
 			}
 		});

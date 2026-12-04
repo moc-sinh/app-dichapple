@@ -39,19 +39,21 @@ struct PopupView: View {
     @ObservedObject var model: PopupModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
-                Text(model.heading)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.secondary)
+                MSLabel(text: model.heading)
                 Spacer(minLength: 8)
-                if model.busy { ProgressView().controlSize(.small) }
+                if model.busy { ProgressView().controlSize(.small).scaleEffect(0.75).frame(width: 16, height: 16) }
                 Button(action: { model.close() }) {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 14))
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(MS.muted)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundColor(.secondary)
                 .help("Đóng")
+                .accessibilityLabel("Đóng")
             }
             if !model.text.isEmpty {
                 if model.text.count > 700 {
@@ -61,53 +63,76 @@ struct PopupView: View {
                 }
             }
             if let meaning = model.meaning {
-                Text(meaning.isEmpty ? "Nghĩa: đang kiểm tra…" : "Nghĩa: " + meaning)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    MSLabel(text: "Nghĩa")
+                    Text(meaning.isEmpty ? "Đang kiểm tra…" : meaning)
+                        .font(.system(size: 13))
+                        .foregroundColor(meaning.isEmpty ? MS.muted : MS.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: MS.radiusSM, style: .continuous).fill(MS.surface2))
             }
             if let note = model.note, !note.isEmpty {
-                Text("Lưu ý: " + note)
-                    .font(.system(size: 12))
-                    .foregroundColor(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                MSNote(text: note, tone: .attention)
             }
             if !model.status.isEmpty {
-                Text(model.status)
-                    .font(.system(size: 11.5))
-                    .foregroundColor(model.failed ? .red : .secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if model.failed {
+                    MSNote(text: model.status, tone: .problem)
+                } else {
+                    Text(model.status)
+                        .font(.system(size: 12))
+                        .foregroundColor(MS.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            if hasButtons {
+            if !buttons.isEmpty {
                 HStack(spacing: 8) {
-                    if model.canApply { Button("Thay vào ô chat") { model.apply() } }
-                    if model.canUndo { Button("Hoàn tác") { model.undo() } }
-                    if model.canCopy { Button("Sao chép") { model.copy() } }
-                    if model.showsAccess { Button("Xin quyền dùng") { model.openAccess() } }
-                    if model.showsAccessibility { Button("Mở cài đặt Trợ năng") { model.openAccessibility() } }
-                    if model.showsSettings { Button("Mở Cài đặt") { model.openSettings() } }
+                    ForEach(buttons, id: \.title) { button in
+                        Button(button.title, action: button.action)
+                            .buttonStyle(MSButtonStyle(kind: button.main ? .primary : .secondary, height: 28))
+                    }
                     Spacer(minLength: 0)
                 }
-                .controlSize(.regular)
+                .padding(.top, 2)
             }
         }
-        .padding(EdgeInsets(top: 12, leading: 16, bottom: 14, trailing: 14))
+        .padding(EdgeInsets(top: 12, leading: 16, bottom: 14, trailing: 12))
         .frame(width: 440, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+        .background(MS.surface)
         .onHover { model.hovering = $0 }
     }
 
     private var translation: some View {
         Text(model.text)
             .font(.system(size: 15))
-            .lineSpacing(2)
+            .foregroundColor(MS.ink)
+            .lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var hasButtons: Bool {
-        model.canApply || model.canUndo || model.canCopy || model.showsAccess || model.showsAccessibility || model.showsSettings
+    /// The buttons shown. The one to press next is filled: putting the translation in, or what unblocks MSTrans;
+    /// with neither, copying an incoming translation. Hoàn tác is never the filled one.
+    private var buttons: [PopupButton] {
+        var list: [PopupButton] = []
+        if model.canApply { list.append(PopupButton(title: "Thay vào ô chat", main: true, action: model.apply)) }
+        if model.showsAccess { list.append(PopupButton(title: "Xin quyền dùng", main: list.isEmpty, action: model.openAccess)) }
+        if model.showsAccessibility { list.append(PopupButton(title: "Mở cài đặt Trợ năng", main: list.isEmpty, action: model.openAccessibility)) }
+        if model.showsSettings { list.append(PopupButton(title: "Mở Cài đặt", main: list.isEmpty, action: model.openSettings)) }
+        if model.canUndo { list.append(PopupButton(title: "Hoàn tác", main: false, action: model.undo)) }
+        if model.canCopy { list.append(PopupButton(title: "Sao chép", main: list.isEmpty, action: model.copy)) }
+        return list
     }
+}
+
+private struct PopupButton {
+    let title: String
+    let main: Bool
+    let action: () -> Void
 }
 
 /// Clicks reach the buttons without MSTrans taking the keyboard from the chat app.
@@ -147,6 +172,7 @@ final class Popup {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
         panel.contentView = hosting
+        panel.backgroundColor = MS.nsSurface
         model.close = { [weak self] in self?.hide() }
     }
 

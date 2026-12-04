@@ -2,7 +2,6 @@ using System;
 using System.ComponentModel;
 using System.Linq;
 using System.Net.Http;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -39,9 +38,6 @@ public partial class SettingsWindow : Window
 	private CancellationTokenSource? _connectionTest;
 
 	public AppSettings? SavedSettings { get; private set; }
-
-	[DllImport("dwmapi.dll")]
-	private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 
 	public SettingsWindow(AppSettings settings, Func<ShortcutBinding, ShortcutBinding, string?> activateShortcuts, Action<AppSettings>? persistSettings = null, Func<AppSettings>? reloadSettings = null, Action? suspendShortcuts = null, Func<AppSettings, string?>? activateAll = null)
 	{
@@ -121,8 +117,7 @@ public partial class SettingsWindow : Window
 
 	private void Window_SourceInitialized(object? sender, EventArgs e)
 	{
-		int value = 1;
-		DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 20, ref value, 4);
+		WindowLook.Paper(new WindowInteropHelper(this).Handle);
 	}
 
 	private void Window_Loaded(object sender, RoutedEventArgs e)
@@ -144,17 +139,11 @@ public partial class SettingsWindow : Window
 	{
 		ShortcutPanel.Visibility = ((!shortcuts) ? Visibility.Collapsed : Visibility.Visible);
 		ConnectionPanel.Visibility = (shortcuts ? Visibility.Collapsed : Visibility.Visible);
-		ShortcutTabButton.Background = (shortcuts ? FindBrush("AccentBrush") : FindBrush("CardBrush"));
-		ConnectionTabButton.Background = (shortcuts ? FindBrush("CardBrush") : FindBrush("AccentBrush"));
-		ShortcutTabButton.Foreground = (shortcuts ? FindBrush("DarkInkBrush") : FindBrush("InkBrush"));
-		ConnectionTabButton.Foreground = (shortcuts ? FindBrush("InkBrush") : FindBrush("DarkInkBrush"));
+		// SegmentButton (App.xaml): the chosen tab is raised in white.
+		ShortcutTabButton.Tag = (shortcuts ? "on" : null);
+		ConnectionTabButton.Tag = (shortcuts ? null : "on");
 		DefaultsButton.Visibility = ((!shortcuts) ? Visibility.Hidden : Visibility.Visible);
 		ErrorText.Text = "";
-	}
-
-	private Brush FindBrush(string key)
-	{
-		return (Brush)FindResource(key);
 	}
 
 	private void Credential_Changed(object sender, RoutedEventArgs e)

@@ -22,11 +22,12 @@
         <ColumnDefinition Width="*" />
         <ColumnDefinition Width="Auto" />
       </Grid.ColumnDefinitions>
-      <Border Grid.Column="0" Width="36" Height="36" Background="White" CornerRadius="7" ClipToBounds="True">
+      <Border Grid.Column="0" Width="36" Height="36" Background="White" BorderBrush="{StaticResource LineBrush}"
+              BorderThickness="1" CornerRadius="8" ClipToBounds="True">
         <Image Source="Assets/mstrans-symbol.png" Stretch="Uniform" />
       </Border>
       <StackPanel Grid.Column="1" Margin="7,0,0,0" VerticalAlignment="Center">
-        <TextBlock Text="MSTrans" FontSize="18" FontWeight="SemiBold" />
+        <TextBlock Text="MSTrans" Style="{StaticResource PageTitle}" FontSize="20" />
         <TextBlock x:Name="ContextText" Text="Dịch khi nhắn tin" Foreground="{StaticResource MutedBrush}" FontSize="11" />
       </StackPanel>
       <StackPanel Grid.Column="2" HorizontalAlignment="Right">
@@ -39,27 +40,28 @@
       </StackPanel>
     </Grid>
 
-    <Border x:Name="ShortcutCard" Grid.Row="1" Background="{StaticResource FieldBrush}" BorderBrush="{StaticResource LineBrush}"
+    <Border x:Name="ShortcutCard" Grid.Row="1" Background="{StaticResource Surface2Brush}" BorderBrush="{StaticResource LineBrush}"
             BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,12">
       <StackPanel>
-        <TextBlock Text="DỊCH NHANH TRONG APP CHAT" Foreground="{StaticResource AccentBrush}"
-                   FontSize="10" FontWeight="SemiBold" />
+        <TextBlock Text="DỊCH NHANH TRONG APP CHAT" Style="{StaticResource SilkLabel}" />
         <TextBlock x:Name="ShortcutHintText" Foreground="{StaticResource InkBrush}"
                    FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap" LineHeight="18" />
       </StackPanel>
     </Border>
 
-    <Grid Grid.Row="2" Margin="0,0,0,13">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*" />
-        <ColumnDefinition Width="9" />
-        <ColumnDefinition Width="*" />
-      </Grid.ColumnDefinitions>
-      <Button x:Name="ReadTabButton" Grid.Column="0" Content="Đọc tin đến"
-              Click="ReadTab_Click" FontWeight="SemiBold" />
-      <Button x:Name="WriteTabButton" Grid.Column="2" Content="Soạn tin đi"
-              Click="WriteTab_Click" FontWeight="SemiBold" />
-    </Grid>
+    <Border Grid.Row="2" Style="{StaticResource SegmentTrack}" Margin="0,0,0,13">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="2" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Button x:Name="ReadTabButton" Grid.Column="0" Content="Đọc tin đến" Style="{StaticResource SegmentButton}"
+                Click="ReadTab_Click" />
+        <Button x:Name="WriteTabButton" Grid.Column="2" Content="Soạn tin đi" Style="{StaticResource SegmentButton}"
+                Click="WriteTab_Click" />
+      </Grid>
+    </Border>
 
     <ScrollViewer x:Name="BodyScroll" Grid.Row="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel Margin="0,0,3,4">
@@ -88,7 +90,7 @@
           </StackPanel>
         </Grid>
 
-        <Border x:Name="InputCard" Background="{StaticResource CardBrush}" CornerRadius="12" Padding="14" Margin="0,0,0,13">
+        <Border x:Name="InputCard" Style="{StaticResource Card}" Padding="14" Margin="0,0,0,13">
           <StackPanel>
             <Grid Margin="0,0,0,8">
               <Grid.ColumnDefinitions>
@@ -128,7 +130,7 @@
           </StackPanel>
         </Grid>
 
-        <Border x:Name="ResultCard" Background="{StaticResource CardBrush}" CornerRadius="12" Padding="14" Margin="0,0,0,10">
+        <Border x:Name="ResultCard" Style="{StaticResource Card}" Padding="14" Margin="0,0,0,10">
           <StackPanel>
             <Grid Margin="0,0,0,8">
               <Grid.ColumnDefinitions>
@@ -164,8 +166,7 @@
         </Grid.ColumnDefinitions>
         <Button x:Name="CopyButton" Grid.Column="0" Content="Sao chép"
                 Click="Copy_Click" Margin="0,0,8,0" />
-        <Button x:Name="BackButton" Grid.Column="2" Content="Sao chép &amp; thu gọn"
-                Style="{StaticResource AccentButton}" Click="Back_Click" />
+        <Button x:Name="BackButton" Grid.Column="2" Content="Sao chép &amp; thu gọn" Click="Back_Click" />
       </Grid>
       <Grid Margin="0,9,0,0">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>

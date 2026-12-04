@@ -2,6 +2,7 @@ MSTrans cho Mac - hướng dẫn cài
 ================================
 
 Cần: macOS 12 (Monterey) trở lên. Chạy được trên cả máy Mac chip Apple (M1, M2, M3, M4...) và máy Mac chip Intel.
+Riêng Hội thoại (nghe và dịch lời nói) cần macOS 14 (Sonoma) trở lên.
 
 MSTrans chỉ nằm trên thanh menu, góc trên bên phải màn hình (biểu tượng bong bóng chữ).
 Không có biểu tượng ở thanh Dock.
@@ -59,6 +60,22 @@ Dùng hằng ngày
 - Cài đặt... -> Kết nối AI -> "Chế độ dịch": Chuẩn nhất (mặc định) hoặc Nhanh.
 - Cài đặt... -> "Mở MSTrans khi đăng nhập máy Mac" (macOS 13 trở lên): MSTrans tự chạy khi bật máy.
 
+Hội thoại (họp, nói chuyện trực tiếp; cần macOS 14 trở lên)
+--------------------------------------------------------
+- Mở: phím Control + Option + H (⌃⌥H), hoặc menu MSTrans -> "Hội thoại...".
+- Lần đầu bấm "Nghe", macOS hỏi quyền Micro -> bấm "Cho phép".
+  Lỡ bấm "Không cho phép": Cài đặt hệ thống -> Quyền riêng tư & Bảo mật -> Micro -> bật MSTrans
+  (trong cửa sổ Hội thoại có nút "Mở cài đặt Micro").
+- Chọn "Tiếng đối tác" (hoặc để Tự động), rồi bấm "Nghe" (Command + Return): lời mọi người hiện
+  thành chữ và được dịch sang tiếng Việt. Bấm "Dừng" để ngừng nghe.
+- Đến lượt bạn nói: giữ phím Space (hoặc giữ nút "Tôi nói") trong lúc nói, thả ra để dịch sang tiếng
+  đối tác. Chạm nhanh một lần thì nút giữ nguyên trạng thái nghe bạn; chạm lần nữa để thôi.
+- Nút ⋯ ở góc trên: cách dịch, đọc to bản dịch, chủ đề cuộc họp, cỡ chữ, tóm tắt, chép biên bản,
+  lưu biên bản thành tệp, cuộc họp mới, cuộc họp đã lưu.
+- Bấm đúp một câu để hiện chữ to cho đối tác đọc. Bấm chuột phải để đọc lại hoặc chép câu.
+- Cuộc họp được lưu trên máy Mac này. Key Soniox / Google (nếu dùng): Cài đặt... -> Hội thoại;
+  chủ app có thể cấp sẵn.
+
 Nâng cấp lên bản mới
 --------------------
 1. Bấm biểu tượng MSTrans trên thanh menu -> "Thoát MSTrans".
@@ -67,7 +84,8 @@ Nâng cấp lên bản mới
 4. Bật lại quyền Trợ năng: mỗi bản mới, macOS coi là một ứng dụng khác, nên công tắc cũ
    có thể vẫn bật mà phím tắt không chạy. Vào Quyền riêng tư & Bảo mật -> Trợ năng,
    chọn MSTrans, bấm dấu "-" để xoá, rồi bấm "+" thêm lại MSTrans và bật công tắc.
-Cài đặt, key, quyền dùng và thuật ngữ riêng được giữ nguyên.
+5. Lần đầu dùng Hội thoại sau khi nâng cấp, macOS có thể hỏi lại quyền Micro: bấm "Cho phép".
+Cài đặt, key, quyền dùng, thuật ngữ riêng và các cuộc họp đã lưu được giữ nguyên.
 
 Nếu phím tắt không chạy
 -----------------------

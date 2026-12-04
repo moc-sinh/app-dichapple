@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var accessTimer: Timer?
     private var refreshing = false
     private var accessModel: AccessModel?
+    /// Hội thoại's meeting (a `ConversationHost`, macOS 14 and later), kept while MSTrans runs.
+    private var conversationHost: AnyObject?
 
     static func main() {
         let arguments = CommandLine.arguments
@@ -35,6 +37,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         buildStatusItem()
         readKeyFree = HotKeys.shared.register(HotKeys.read, id: 1) { Translate.shared.read() }
         writeKeyFree = HotKeys.shared.register(HotKeys.write, id: 2) { Translate.shared.write() }
+        if Conversations.available {
+            HotKeys.shared.register(HotKeys.conversation, id: 3) { AppDelegate.shared?.showConversation() }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appActivated(_:)),
                                                           name: NSWorkspace.didActivateApplicationNotification, object: nil)
         if let front = NSWorkspace.shared.frontmostApplication { ChatBox.wakeAccessibility(of: front) }
@@ -83,6 +88,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let access = Access.shared
             if !access.active && (before || access.state != .approved) {
                 Translate.shared.popup.hide()
+                self.stopConversation()
+                NotificationCenter.default.post(name: .accessLost, object: nil)
                 self.showAccess()
             }
         }
@@ -118,6 +125,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         write.keyEquivalentModifierMask = [.control, .option]
         menu.addItem(.separator())
         add(menu, "Cửa sổ dịch…", #selector(openTranslator))
+        let conversation = add(menu, "Hội thoại…", #selector(openConversation), key: HotKeys.conversation.character)
+        conversation.keyEquivalentModifierMask = [.control, .option]
         add(menu, "Cuộc mới (quên các tin đã nhớ)", #selector(newConversation))
         add(menu, "Cài đặt…", #selector(openSettings), key: ",")
         if Access.shared.configured { add(menu, "Quyền dùng MSTrans…", #selector(openAccess)) }
@@ -153,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc private func readMessage() { Translate.shared.read() }
     @objc private func writeMessage() { Translate.shared.write() }
     @objc private func openTranslator() { showTranslator() }
+    @objc private func openConversation() { showConversation() }
     @objc private func openSettings() { showSettings() }
     @objc private func openAccess() { showAccess() }
     @objc private func quit() { NSApp.terminate(nil) }
@@ -198,11 +208,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     // MARK: Windows
 
     func showSettings() {
-        show("settings", title: "Cài đặt MSTrans", size: NSSize(width: 600, height: 700)) { SettingsView() }
+        show("settings", title: "Cài đặt MSTrans", size: NSSize(width: 840, height: 640)) { SettingsView() }
     }
 
     func showTranslator() {
-        show("translate", title: "Dịch", size: NSSize(width: 560, height: 520)) { TranslatorView() }
+        show("translate", title: "Dịch", size: NSSize(width: 580, height: 560)) { TranslatorView() }
+    }
+
+    /// Hội thoại: the meeting stays when the window closes (listening stops), to come back to.
+    func showConversation() {
+        guard #available(macOS 14.0, *) else {
+            let alert = NSAlert()
+            alert.messageText = "Hội thoại cần macOS 14 (Sonoma) trở lên"
+            alert.informativeText = "Máy Mac này chạy macOS \(ProcessInfo.processInfo.operatingSystemVersionString). Đọc tin, Soạn tin và Cửa sổ dịch vẫn dùng được."
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+            return
+        }
+        let host = (conversationHost as? ConversationHost) ?? ConversationHost()
+        conversationHost = host
+        show("conversation", title: "Hội thoại", size: NSSize(width: 820, height: 720)) { ConversationWindowView(host: host) }
+        if let window = windows["conversation"] {
+            window.minSize = NSSize(width: 620, height: 520)
+            host.attach(to: window)
+        }
+    }
+
+    private func stopConversation() {
+        guard #available(macOS 14.0, *), let host = conversationHost as? ConversationHost else { return }
+        host.stop()
     }
 
     func showAccess() {
@@ -232,6 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = title
+        MSWindow.dress(window)
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(rootView: content())
         window.setContentSize(size)
@@ -249,6 +284,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if name == "access" {
             accessModel?.stop()
             accessModel = nil
+        }
+        if name == "conversation", #available(macOS 14.0, *), let host = conversationHost as? ConversationHost {
+            host.stop()
+            host.detach()
         }
     }
 }

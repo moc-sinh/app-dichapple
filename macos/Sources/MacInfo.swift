@@ -31,6 +31,24 @@ enum MacInfo {
             .replacingOccurrences(of: "iPhone này", with: "máy Mac này")
             .replacingOccurrences(of: "trong app MSTrans", with: "trong Cài đặt MSTrans")
             .replacingOccurrences(of: "Mở app MSTrans để dán key.", with: "Mở Cài đặt MSTrans để dán key.")
+            // Hội thoại: the iPhone's settings and voice, the Mac's.
+            .replacingOccurrences(of: "Cài đặt › MSTrans › Micro", with: "Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Micro")
+            .replacingOccurrences(of: "Cài đặt › Soniox", with: "Cài đặt MSTrans › Hội thoại")
+            .replacingOccurrences(of: "Cài đặt › Giọng Google", with: "Cài đặt MSTrans › Hội thoại")
+            .replacingOccurrences(of: "Cài đặt › Trợ năng › Nội dung được đọc › Giọng nói",
+                                  with: "Cài đặt hệ thống › Trợ năng › Nội dung được đọc › Giọng hệ thống")
+            .replacingOccurrences(of: "iPhone chưa có giọng", with: "Máy Mac chưa có giọng")
+            .replacingOccurrences(of: "Giọng iPhone", with: "Giọng Mac")
+            .replacingOccurrences(of: "giọng iPhone", with: "giọng Mac")
+            .replacingOccurrences(of: "nói gần điện thoại hơn", with: "nói gần máy Mac hơn")
+            .replacingOccurrences(of: "đặt iPhone giữa bàn", with: "đặt máy Mac gần người nói")
+    }
+
+    /// System Settings › Privacy & Security › Microphone.
+    static func openMicrophoneSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     /// Why MSTrans may not translate now (the owner's approval).

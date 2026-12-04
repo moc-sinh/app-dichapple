@@ -91,68 +91,78 @@ struct TranslatorView: View {
     @StateObject private var model = TranslatorModel()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Picker("", selection: $model.outgoing) {
-                Text("Tin của bạn → tiếng đối tác").tag(true)
-                Text("Tin đối tác → tiếng Việt").tag(false)
+        VStack(alignment: .leading, spacing: 16) {
+            MSPageTitle(title: "Dịch") {
+                MSSegmented(selection: $model.outgoing, options: [(true, "Tin của bạn"), (false, "Tin đối tác")])
+                    .frame(width: 250)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            if model.outgoing {
-                Picker("Dịch sang", selection: $model.targetCode) {
-                    Text("Tự động theo đối tác").tag(Language.autoCode)
-                    Divider()
-                    ForEach(Language.all, id: \.code) { language in
-                        Text("\(MacInfo.title(language.name)) · \(language.label)").tag(language.code)
+            HStack(spacing: 8) {
+                Text(model.outgoing ? "Dịch sang" : "Dịch sang tiếng Việt")
+                    .font(.system(size: 13))
+                    .foregroundColor(MS.muted)
+                if model.outgoing {
+                    Picker("Dịch sang", selection: $model.targetCode) {
+                        Text("Tự động theo đối tác").tag(Language.autoCode)
+                        Divider()
+                        ForEach(Language.all, id: \.code) { language in
+                            Text("\(MacInfo.title(language.name)) · \(language.label)").tag(language.code)
+                        }
                     }
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                .frame(maxWidth: 340)
+                Spacer()
             }
-            TextEditor(text: $model.source)
-                .font(.system(size: 14))
-                .frame(minHeight: 110)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.35)))
+            MSEditor(text: $model.source, size: 14, minHeight: 120)
             HStack(spacing: 10) {
                 Button(model.busy ? "Đang dịch…" : "Dịch") { model.run() }
+                    .buttonStyle(MSButtonStyle(kind: .primary))
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(model.busy || model.source.isBlank)
-                Text("⌘↩").foregroundColor(.secondary)
+                Text("⌘↩").font(.system(size: 12)).foregroundColor(MS.muted)
                 if model.busy { ProgressView().controlSize(.small) }
                 Spacer()
             }
             if !model.error.isEmpty {
-                Text(model.error)
-                    .foregroundColor(.red)
-                    .fixedSize(horizontal: false, vertical: true)
+                MSNote(text: model.error, tone: .problem)
             }
             if !model.result.isEmpty {
-                ScrollView {
-                    Text(model.result)
-                        .font(.system(size: 15))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(minHeight: 90)
-                if let meaning = model.meaning, !meaning.isEmpty {
-                    Text("Nghĩa: " + meaning)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-                if let note = model.note, !note.isEmpty {
-                    Text("Lưu ý: " + note)
-                        .foregroundColor(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                HStack {
-                    Button(model.copied ? "Đã chép" : "Sao chép") { model.copy() }
-                        .disabled(model.busy)
-                    Spacer()
+                MSCard {
+                    MSLabel(text: "Bản dịch")
+                    ScrollView {
+                        Text(model.result)
+                            .font(.system(size: 15))
+                            .foregroundColor(MS.ink)
+                            .lineSpacing(3)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(minHeight: 40, maxHeight: 220)
+                    if let meaning = model.meaning, !meaning.isEmpty {
+                        MSDivider()
+                        MSLabel(text: "Nghĩa")
+                        Text(meaning)
+                            .font(.system(size: 13))
+                            .foregroundColor(MS.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    if let note = model.note, !note.isEmpty {
+                        MSNote(text: note, tone: .attention)
+                    }
+                    HStack {
+                        Spacer()
+                        Button(model.copied ? "Đã chép" : "Sao chép") { model.copy() }
+                            .buttonStyle(MSButtonStyle(kind: .secondary))
+                            .disabled(model.busy)
+                    }
                 }
             }
             Spacer(minLength: 0)
         }
-        .padding(18)
-        .frame(minWidth: 480, minHeight: 420)
+        .padding(24)
+        .frame(minWidth: 500, minHeight: 460, alignment: .topLeading)
+        .background(MS.bg)
+        .msControls()
     }
 }

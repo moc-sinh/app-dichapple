@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// "Xin quyền dùng MSTrans", as on the phones and Windows: name and email, the 6-digit code from that email,
@@ -129,109 +130,105 @@ struct AccessView: View {
     @ObservedObject var model: AccessModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 30, height: 30)
+                    .accessibilityHidden(true)
+                MSLabel(text: "MSTrans · Mộc Sinh")
+                Spacer()
+                if model.state == .pending && model.screen == .waiting { MSChip(text: "Chờ duyệt", tone: .attention) }
+            }
             switch model.screen {
             case .ask: askForm
             case .code: codeForm
             case .waiting: waiting
             case .recheck: recheck
             }
-            if !model.message.isEmpty {
-                Text(model.message).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
-            }
-            if !model.note.isEmpty {
-                Text(model.note).foregroundColor(.green).fixedSize(horizontal: false, vertical: true)
-            }
+            if !model.message.isEmpty { MSNote(text: model.message, tone: .problem) }
+            if !model.note.isEmpty { MSNote(text: model.note, tone: .fine) }
             Spacer(minLength: 0)
         }
-        .padding(22)
-        .frame(minWidth: 420, minHeight: 360, alignment: .topLeading)
+        .padding(26)
+        .frame(minWidth: 440, minHeight: 400, alignment: .topLeading)
+        .background(MS.bg)
     }
 
     private var askForm: some View {
         VStack(alignment: .leading, spacing: 12) {
-            heading("Xin quyền dùng MSTrans")
+            heading("Xin quyền dùng")
             if !model.changing && model.state == .revoked {
-                box("Chủ app đã thu hồi quyền dùng MSTrans trên máy Mac này. Muốn dùng lại, gửi yêu cầu mới.")
+                MSNote(text: "Chủ app đã thu hồi quyền dùng trên máy Mac này. Muốn dùng lại, gửi yêu cầu mới.", tone: .problem)
             } else if !model.changing && model.state == .rejected {
-                box("Chủ app chưa đồng ý cho máy Mac này dùng MSTrans. Có thể gửi lại yêu cầu.")
+                MSNote(text: "Chủ app chưa đồng ý cho máy Mac này. Có thể gửi lại yêu cầu.", tone: .problem)
             }
-            detail("MSTrans chỉ chạy khi chủ app (Mộc Sinh) đồng ý. Nhập tên và email của bạn: một mã 6 số sẽ gửi tới email đó để xác minh, rồi yêu cầu được gửi cho chủ app duyệt.")
+            detail("MSTrans chỉ chạy khi chủ app (Mộc Sinh) đồng ý. Mã 6 số sẽ gửi tới email để xác minh, rồi yêu cầu tới chủ app duyệt.")
             field("Tên của bạn", text: $model.name)
             field("Email (Gmail)", text: $model.email)
                 .onSubmit { model.send() }
-            wide(model.busy ? model.working : "Gửi mã xác minh", prominent: true) { model.send() }
-            if model.changing { wide("Huỷ") { model.cancelChange() } }
+            wide(model.busy ? model.working : "Gửi mã xác minh", kind: .primary) { model.send() }
+            if model.changing { wide("Huỷ", kind: .quiet) { model.cancelChange() } }
         }
     }
 
     private var codeForm: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Nhập mã xác minh")
-            detail("Mã 6 số đã gửi tới \(Access.shared.email). Mở email (xem cả mục Thư rác, Quảng cáo), rồi nhập mã vào đây. Mã dùng được 15 phút.")
-            TextField("Mã 6 số", text: $model.code)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 22, design: .monospaced))
+            detail("Mã 6 số đã gửi tới \(Access.shared.email). Xem cả mục Thư rác, Quảng cáo. Mã dùng được 15 phút.")
+            TextField("000000", text: $model.code)
+                .modifier(MSField(height: 48, font: .system(size: 24, weight: .medium, design: .monospaced)))
                 .multilineTextAlignment(.center)
                 .onSubmit { model.verify() }
-            wide(model.busy ? model.working : "Xác nhận", prominent: true) { model.verify() }
-            wide("Gửi lại mã") { model.resend() }
-            wide("Đổi email") { model.changeEmail() }
+            wide(model.busy ? model.working : "Xác nhận", kind: .primary) { model.verify() }
+            HStack(spacing: 8) {
+                wide("Gửi lại mã") { model.resend() }
+                wide("Đổi email") { model.changeEmail() }
+            }
         }
     }
 
     private var waiting: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Đang chờ chủ app duyệt")
-            detail("Email \(Access.shared.email) đã được xác minh và yêu cầu đã gửi cho chủ app. Khi chủ app đồng ý, MSTrans tự mở khoá; không cần làm gì thêm.")
-            ProgressView().progressViewStyle(.linear)
-            wide(model.busy ? model.working : "Kiểm tra lại") { model.check() }
-            wide("Đổi email") { model.changeEmail() }
+            detail("Email \(Access.shared.email) đã xác minh, yêu cầu đã tới chủ app. Khi được duyệt, MSTrans tự mở khoá.")
+            ProgressView().progressViewStyle(.linear).tint(MS.brand)
+            HStack(spacing: 8) {
+                wide(model.busy ? model.working : "Kiểm tra lại") { model.check() }
+                wide("Đổi email", kind: .quiet) { model.changeEmail() }
+            }
         }
     }
 
     private var recheck: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Cần kiểm tra lại quyền dùng")
-            detail("Đã lâu MSTrans chưa kiểm tra được quyền dùng với chủ app. Bật mạng rồi bấm Kiểm tra lại.")
-            wide(model.busy ? model.working : "Kiểm tra lại", prominent: true) { model.check() }
+            detail("Lâu rồi MSTrans chưa kiểm tra được với chủ app. Bật mạng rồi bấm Kiểm tra lại.")
+            wide(model.busy ? model.working : "Kiểm tra lại", kind: .primary) { model.check() }
         }
     }
 
     private func heading(_ text: String) -> some View {
-        Text(text).font(.system(size: 19, weight: .semibold))
+        Text(text).font(MS.title(24)).foregroundColor(MS.ink).accessibilityAddTraits(.isHeader)
     }
 
     private func detail(_ text: String) -> some View {
-        Text(text).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func box(_ text: String) -> some View {
         Text(text)
+            .font(.system(size: 13))
+            .foregroundColor(MS.muted)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.red.opacity(0.7)))
     }
 
     private func field(_ label: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundColor(.secondary)
-            TextField(label, text: text).textFieldStyle(.roundedBorder)
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.system(size: 12, weight: .medium)).foregroundColor(MS.ink2)
+            TextField("", text: text).modifier(MSField(height: 34))
         }
     }
 
-    @ViewBuilder
-    private func wide(_ title: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
-        if prominent {
-            Button(action: action) { Text(title).frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(model.busy)
-        } else {
-            Button(action: action) { Text(title).frame(maxWidth: .infinity) }
-                .controlSize(.large)
-                .disabled(model.busy)
-        }
+    private func wide(_ title: String, kind: MSButtonStyle.Kind = .secondary, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(MSButtonStyle(kind: kind, wide: true, height: 38))
+            .disabled(model.busy)
     }
 }
