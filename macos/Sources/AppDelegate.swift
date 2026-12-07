@@ -16,8 +16,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var accessWasActive = false
     private var refreshing = false
     private var accessModel: AccessModel?
-    /// Hội thoại's meeting (a `ConversationHost`, macOS 14 and later), kept while MSTrans runs.
-    private var conversationHost: AnyObject?
+    /// The main window's tabs and Hội thoại's meeting, kept while MSTrans runs (the window comes and goes).
+    private(set) lazy var mainWindow = MainWindowState()
+    private var keyMonitor: Any?
 
     static func main() {
         let arguments = CommandLine.arguments
@@ -45,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appActivated(_:)),
                                                           name: NSWorkspace.didActivateApplicationNotification, object: nil)
         if let front = NSWorkspace.shared.frontmostApplication { ChatBox.wakeAccessibility(of: front) }
+        watchMainWindowKeys()
         startAccess()
         firstLook()
     }
@@ -223,36 +225,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     // MARK: Windows
 
+    /// Space (Tôi nói on the Hội thoại tab) and Escape (hides the window, not while the microphone is on).
+    private func watchMainWindowKeys() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
+            MainActor.assumeIsolated {
+                guard let app = AppDelegate.shared, let window = app.windows["main"], event.window === window else { return event }
+                return app.mainWindow.handle(event, in: window) ? nil : event
+            }
+        }
+    }
+
     func showSettings() {
         show("settings", title: "Cài đặt MSTrans", size: NSSize(width: 840, height: 640)) { SettingsView() }
     }
 
+    /// Cửa sổ dịch…: the main window on the message tab shown last (Hội thoại, if listening, listens on).
     func showTranslator() {
-        show("translate", title: "Dịch", size: NSSize(width: 580, height: 560)) { TranslatorView() }
+        mainWindow.choose(mainWindow.messageTab)
+        showMain()
     }
 
-    /// Hội thoại: the meeting stays when the window closes (listening stops), to come back to.
+    /// Hội thoại…, ⌃⌥H: the main window on the Hội thoại tab. The meeting stays when the window closes
+    /// (listening stops), to come back to.
     func showConversation() {
-        guard #available(macOS 14.0, *) else {
-            let alert = NSAlert()
-            alert.messageText = "Hội thoại cần macOS 14 (Sonoma) trở lên"
-            alert.informativeText = "Máy Mac này chạy macOS \(ProcessInfo.processInfo.operatingSystemVersionString). Đọc tin, Soạn tin và Cửa sổ dịch vẫn dùng được."
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
-            return
-        }
-        let host = (conversationHost as? ConversationHost) ?? ConversationHost()
-        conversationHost = host
-        show("conversation", title: "Hội thoại", size: NSSize(width: 820, height: 720)) { ConversationWindowView(host: host) }
-        if let window = windows["conversation"] {
-            window.minSize = NSSize(width: 620, height: 520)
-            host.attach(to: window)
-        }
+        mainWindow.choose(.conversation)
+        showMain()
+    }
+
+    private func showMain() {
+        show("main", title: "MSTrans", size: NSSize(width: 780, height: 700)) { MainWindowView(state: mainWindow) }
+        windows["main"]?.minSize = NSSize(width: 600, height: 520)
     }
 
     private func stopConversation() {
-        guard #available(macOS 14.0, *), let host = conversationHost as? ConversationHost else { return }
-        host.abort()
+        mainWindow.abort()
+    }
+
+    /// ⌘H, or Ẩn MSTrans: the microphone stops, the meeting stays.
+    func applicationDidHide(_ notification: Notification) {
+        mainWindow.hidden()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -311,9 +322,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             accessModel?.stop()
             accessModel = nil
         }
-        if name == "conversation", #available(macOS 14.0, *), let host = conversationHost as? ConversationHost {
-            host.stop()
-            host.detach()
+        if name == "main" {
+            // Closed (⌘W, the red button, Escape): the microphone stops, the meeting stays.
+            mainWindow.hidden()
         }
+    }
+
+    /// The main window lost the keyboard: a Space held for Tôi nói is let go somewhere else.
+    func windowDidResignKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === windows["main"] else { return }
+        mainWindow.endTurn()
     }
 }

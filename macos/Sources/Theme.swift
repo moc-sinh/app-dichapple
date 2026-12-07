@@ -372,19 +372,27 @@ private struct ClearEditorBackground: ViewModifier {
     }
 }
 
-/// The web's segmented block: one of a few ways, the chosen one raised on white.
+/// The web's segmented block: one of a few ways, the chosen one raised on white. A marked one has a red dot before
+/// its name (a recording light: Hội thoại's microphone is on), and the mark's words for VoiceOver.
 struct MSSegmented<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [(value: Value, title: String)]
+    var marks: [Value: String] = [:]
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                 let chosen = option.value == selection
+                let mark = marks[option.value]
                 Button {
                     selection = option.value
                 } label: {
-                    Text(option.title)
+                    HStack(spacing: 6) {
+                        if mark != nil {
+                            Circle().fill(MS.danger).frame(width: 7, height: 7).accessibilityHidden(true)
+                        }
+                        Text(option.title)
+                    }
                         .font(.system(size: 13, weight: chosen ? .semibold : .regular))
                         .foregroundColor(chosen ? MS.ink : MS.muted)
                         .lineLimit(1)
@@ -401,6 +409,7 @@ struct MSSegmented<Value: Hashable>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(mark.map { "\(option.title), \($0)" } ?? option.title)
                 .accessibilityAddTraits(chosen ? .isSelected : [])
             }
         }

@@ -59,45 +59,40 @@ final class TalkPress {
     }
 }
 
-/// The meeting while MSTrans runs: closing the window stops listening, the meeting stays to come back to.
+/// The meeting while MSTrans runs: made the first time the Hội thoại tab is opened. Closing or hiding the main
+/// window stops listening; the meeting stays to come back to. Another tab leaves the microphone on.
 @available(macOS 14.0, *)
 @MainActor
 final class ConversationHost {
     let model: ConversationModel
     let press: TalkPress
-    private var monitor: Any?
+    private let allowed: @MainActor () -> Bool
+    private var failures: NSObjectProtocol?
 
-    init() {
-        model = ConversationModel(hasAccess: { Conversations.allowed })
+    init(model: ConversationModel, allowed: @escaping @MainActor () -> Bool) {
+        self.model = model
+        self.allowed = allowed
         press = TalkPress()
+        // Also while another tab is shown: the problem waits on the Hội thoại tab.
+        failures = NotificationCenter.default.addObserver(forName: MeetingStore.failureNotification, object: nil,
+                                                          queue: .main) { [weak self] notification in
+            let message = notification.userInfo?["message"] as? String
+            MainActor.assumeIsolated {
+                if let message { self?.model.problem = message }
+            }
+        }
+    }
+
+    convenience init() {
+        self.init(model: ConversationModel(hasAccess: { Conversations.allowed }), allowed: { Conversations.allowed })
     }
 
     /// Dịch liền cannot speak every language: Tôi nói waits for Chính xác then.
     var canTalk: Bool { !model.finishingCapture && !(model.engine == .live && !model.liveSpeaksPartner) }
 
-    /// Space held down in the Hội thoại window is Tôi nói (not while typing in one of its boxes).
-    func attach(to window: NSWindow) {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self, weak window] event in
-            let handled: Bool = MainActor.assumeIsolated {
-                guard let self, let window, event.window === window, event.keyCode == 49,
-                      event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
-                      !(window.firstResponder is NSTextView) else { return false }
-                guard self.canTalk else { return true }
-                if event.type == .keyDown {
-                    if !event.isARepeat { self.talk(down: true) }
-                } else {
-                    self.talk(down: false)
-                }
-                return true
-            }
-            return handled ? nil : event
-        }
-    }
-
     func talk(down: Bool) {
         if down {
-            guard Conversations.allowed else {
+            guard allowed() else {
                 AppDelegate.shared?.showAccess()
                 return
             }
@@ -108,7 +103,7 @@ final class ConversationHost {
     }
 
     func listen() {
-        guard Conversations.allowed else {
+        guard allowed() else {
             AppDelegate.shared?.showAccess()
             return
         }
@@ -126,9 +121,11 @@ final class ConversationHost {
         model.abort()
     }
 
-    func detach() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
+    /// The tab or the window went out of sight: a held or tapped Tôi nói is translated as it stands, and its key
+    /// or button, let go elsewhere, cannot leave it on.
+    func endTurn() {
+        press.reset()
+        model.talk(false)
     }
 }
 
@@ -147,8 +144,10 @@ private enum ConversationSheet: Identifiable {
     }
 }
 
-/// The Hội thoại window: what the others say comes up as Vietnamese, read aloud too with Đọc to; Tôi nói (or Space)
-/// turns the user's Vietnamese into the partners' language, read aloud. The iPhone tab's model, the Mac's layout.
+/// The Hội thoại tab: what the others say comes up as Vietnamese, read aloud too with Đọc to; Tôi nói (or Space)
+/// turns the user's Vietnamese into the partners' language, read aloud. The iPhone tab's model, laid out as on the
+/// phone: the state and two menus (Cuộc họp, Tuỳ chọn) on top, then who is spoken with and how, the transcript,
+/// and Nghe and Tôi nói at the bottom with the meeting's name and cost.
 @available(macOS 14.0, *)
 struct ConversationWindowView: View {
     let host: ConversationHost
@@ -171,12 +170,13 @@ struct ConversationWindowView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            choices
             MSDivider()
             transcript
             controls
         }
         .background(MS.bg)
-        .frame(minWidth: 620, minHeight: 520)
+        .frame(minWidth: 560, minHeight: 440)
         .msControls()
         .sheet(item: $sheet) { which in
             switch which {
@@ -189,96 +189,136 @@ struct ConversationWindowView: View {
         .onChange(of: model.talking) { _, talking in
             if !talking, !model.starting { host.press.reset() }
         }
+        // Another tab chosen, or the window closed: a held Tôi nói cannot be let go here any more.
+        .onDisappear { host.endTurn() }
         .onReceive(NotificationCenter.default.publisher(for: .accessLost)) { _ in host.abort() }
-        .onReceive(NotificationCenter.default.publisher(for: MeetingStore.failureNotification)) { notification in
-            if let message = notification.userInfo?["message"] as? String { model.problem = message }
-        }
     }
 
     private var entries: [ConversationModel.Entry] { demo ?? model.entries }
 
     // MARK: Header
 
+    /// What Hội thoại is doing on the left; the meeting's menu and the options on the right.
     private var header: some View {
-        HStack(spacing: 12) {
-            Text("Hội thoại")
-                .font(MS.title(22))
-                .foregroundColor(MS.ink)
-                .accessibilityAddTraits(.isHeader)
+        HStack(spacing: 8) {
             ConversationStatusChip(model: model, sentences: demo?.count)
             Spacer(minLength: 12)
-            Text("Tiếng đối tác").font(.system(size: 12)).foregroundColor(MS.muted)
-            Picker("Tiếng đối tác", selection: $model.partnerCode) {
-                Text("Tự động · \(MacInfo.title(model.partnerLanguage.name))").tag(Language.autoCode)
-                Divider()
-                ForEach(Language.all, id: \.code) { language in
-                    Text("\(MacInfo.title(language.name)) · \(language.label)").tag(language.code)
-                }
-            }
-            .labelsHidden()
-            .fixedSize()
-            moreMenu
+            menuButton("Cuộc họp", symbol: "doc.text") { meetingMenu }
+            menuButton("Tuỳ chọn", symbol: "slider.horizontal.3") { optionsMenu }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
     }
 
-    private var moreMenu: some View {
-        Menu {
-            Picker("Cách dịch", selection: $model.engine) {
-                ForEach(ConversationModel.Engine.allCases) { Text($0.title).tag($0) }
-            }
-            .disabled(model.running || model.starting || model.finishingCapture)
-            Picker("Dịch lời đối phương", selection: $model.quality) {
-                ForEach(ConversationModel.Quality.allCases) { Text($0.title).tag($0) }
-            }
-            Toggle("Đọc to lời đối phương", isOn: $model.readAloud)
-            Button(model.topic.isEmpty ? "Chủ đề cuộc họp…" : "Chủ đề: \(model.topic)") { sheet = .topic }
-            Toggle("Thuật ngữ đông lạnh, hoa quả", isOn: $model.trade)
-            Picker("Ngừng bao lâu là hết câu", selection: $model.silence) {
-                ForEach(ConversationModel.silenceChoices, id: \.self) { seconds in
-                    Text(String(format: "%.1f giây", seconds).replacingOccurrences(of: ".", with: ",")).tag(seconds)
+    /// Chosen before a meeting: who is spoken with, how, and whether the translation is read aloud. The rest is in
+    /// Tuỳ chọn.
+    private var choices: some View {
+        HStack(alignment: .bottom, spacing: 14) {
+            choice("Tiếng đối tác") {
+                Picker("Tiếng đối tác", selection: $model.partnerCode) {
+                    Text("Tự động · \(MacInfo.title(model.partnerLanguage.name))").tag(Language.autoCode)
+                    Divider()
+                    ForEach(Language.all, id: \.code) { language in
+                        Text("\(MacInfo.title(language.name)) · \(language.label)").tag(language.code)
+                    }
                 }
+                .labelsHidden()
+                .fixedSize()
             }
-            Picker("Giọng đọc", selection: $model.voice) {
-                ForEach(ConversationModel.voices, id: \.id) { Text(MacInfo.onMac($0.name)).tag($0.id) }
+            choice("Cách dịch") {
+                Picker("Cách dịch", selection: $model.engine) {
+                    ForEach(ConversationModel.Engine.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .disabled(model.running || model.starting || model.finishingCapture)
+                .help(model.running ? "Dừng nghe để đổi cách dịch" : "Cách nghe và dịch lời mọi người")
             }
-            Picker("Cỡ chữ", selection: $model.textSize) {
-                ForEach(ConversationModel.TextSize.allCases) { Text($0.title).tag($0) }
-            }
-            Toggle("Hiện câu gốc", isOn: $model.showsOriginal)
-            Divider()
-            Button("Tóm tắt cuộc họp") {
-                sheet = .summary
-                Task { await model.summarizeCurrent() }
-            }
-            .disabled(model.meeting.lines.isEmpty)
-            Button("Chép biên bản") { ChatBox.copy(model.meeting.transcript) }
-                .disabled(model.meeting.lines.isEmpty)
-            Button("Lưu biên bản thành tệp…") { MinutesFile.save(model.meeting) }
-                .disabled(model.meeting.lines.isEmpty)
-            Button("Cuộc họp mới") { model.newMeeting() }
-                .disabled(!model.canStartNewMeeting)
-            Button("Cuộc họp đã lưu…") { sheet = .saved }
-            Divider()
-            Button("Cài đặt Hội thoại…") {
-                SettingsNavigation.shared.page = .conversation
-                AppDelegate.shared?.showSettings()
-            }
-            Button("Sao chép nhật ký tốc độ") { ChatBox.copy(model.speedLogText) }
-            Divider()
-            Text("Cuộc họp này: \(CostMeter.text(model.spent)) (ước tính)")
+            Toggle("Đọc to", isOn: $model.readAloud)
+                .toggleStyle(.checkbox)
+                .font(.system(size: 13))
+                .foregroundColor(MS.ink)
+                .padding(.bottom, 3)
+                .help("Đọc to bản dịch lời đối tác. Máy đọc lúc phòng ngừng nói, để micro không nghe lại tiếng loa.")
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 12)
+    }
+
+    private func choice<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 12)).foregroundColor(MS.muted)
+            content()
+        }
+    }
+
+    /// A menu that looks like the window's other buttons: white with a hairline, its name and an arrow.
+    private func menuButton<Items: View>(_ title: String, symbol: String, @ViewBuilder items: () -> Items) -> some View {
+        Menu {
+            items()
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 15))
-                .foregroundColor(MS.ink2)
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 12))
+                Text(title).font(.system(size: 13, weight: .medium))
+            }
+            .foregroundColor(MS.ink)
         }
         .menuStyle(.button)
         .buttonStyle(.borderless)
-        .menuIndicator(.hidden)
+        .menuIndicator(.visible)
         .fixedSize()
-        .help("Tuỳ chọn")
-        .accessibilityLabel("Tuỳ chọn")
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(RoundedRectangle(cornerRadius: MS.radiusMD, style: .continuous).fill(MS.surface))
+        .overlay(RoundedRectangle(cornerRadius: MS.radiusMD, style: .continuous).strokeBorder(MS.line, lineWidth: 1))
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
+    /// The meeting itself: a new one, the saved ones, what it is about, its summary and minutes.
+    @ViewBuilder private var meetingMenu: some View {
+        Button("Cuộc họp mới") { model.newMeeting() }
+            .disabled(!model.canStartNewMeeting)
+        Button("Cuộc họp đã lưu…") { sheet = .saved }
+        Button(model.topic.isEmpty ? "Chủ đề cuộc họp…" : "Chủ đề: \(model.topic)") { sheet = .topic }
+        Divider()
+        Button("Tóm tắt cuộc họp") {
+            sheet = .summary
+            Task { await model.summarizeCurrent() }
+        }
+        .disabled(model.meeting.lines.isEmpty)
+        Button("Chép biên bản") { ChatBox.copy(model.meeting.transcript) }
+            .disabled(model.meeting.lines.isEmpty)
+        Button("Lưu biên bản thành tệp…") { MinutesFile.save(model.meeting) }
+            .disabled(model.meeting.lines.isEmpty)
+    }
+
+    /// How the others' words are translated and read, how the transcript looks, and Hội thoại's settings.
+    @ViewBuilder private var optionsMenu: some View {
+        Picker("Dịch lời đối phương", selection: $model.quality) {
+            ForEach(ConversationModel.Quality.allCases) { Text($0.title).tag($0) }
+        }
+        Picker("Giọng đọc", selection: $model.voice) {
+            ForEach(ConversationModel.voices, id: \.id) { Text(MacInfo.onMac($0.name)).tag($0.id) }
+        }
+        Toggle("Thuật ngữ đông lạnh, hoa quả", isOn: $model.trade)
+        Picker("Ngừng bao lâu là hết câu", selection: $model.silence) {
+            ForEach(ConversationModel.silenceChoices, id: \.self) { seconds in
+                Text(String(format: "%.1f giây", seconds).replacingOccurrences(of: ".", with: ",")).tag(seconds)
+            }
+        }
+        Picker("Cỡ chữ", selection: $model.textSize) {
+            ForEach(ConversationModel.TextSize.allCases) { Text($0.title).tag($0) }
+        }
+        Toggle("Hiện câu gốc", isOn: $model.showsOriginal)
+        Divider()
+        Button("Cài đặt Hội thoại…") {
+            SettingsNavigation.shared.page = .conversation
+            AppDelegate.shared?.showSettings()
+        }
+        Button("Sao chép nhật ký tốc độ") { ChatBox.copy(model.speedLogText) }
     }
 
     // MARK: Transcript
@@ -407,7 +447,7 @@ struct ConversationWindowView: View {
         case .accurate:
             way = "Chính xác, chữ hiện sau mỗi câu, dùng thuật ngữ và ngữ cảnh cuộc họp"
         }
-        return "Cách dịch: \(way). Đổi trong menu ⋯."
+        return "Cách dịch: \(way). Đổi ở ô Cách dịch phía trên."
     }
 
     /// What keeps the chosen way from working, each with the way to fix it.
@@ -419,10 +459,10 @@ struct ConversationWindowView: View {
         }
         if model.engine == .soniox {
             if SharedStore.sonioxKey == nil { notes.append("Chưa có key Soniox. Dán key trong Cài đặt › Hội thoại.") }
-            if !model.sonioxHearsPartner { notes.append("Soniox chưa nghe được \(partner). Đổi Cách dịch sang Chính xác (menu ⋯).") }
+            if !model.sonioxHearsPartner { notes.append("Soniox chưa nghe được \(partner). Đổi Cách dịch sang Chính xác (ô Cách dịch phía trên).") }
         }
         if model.engine == .live, !model.liveSpeaksPartner {
-            notes.append("Dịch liền chưa đọc được \(partner). Muốn nói, đổi Cách dịch sang Chính xác (menu ⋯).")
+            notes.append("Dịch liền chưa đọc được \(partner). Muốn nói, đổi Cách dịch sang Chính xác (ô Cách dịch phía trên).")
         }
         if GoogleVoice.name(of: model.voice) != nil, SharedStore.googleKey == nil {
             notes.append("Chưa có key Google nên đang đọc bằng giọng Mac. Dán key trong Cài đặt › Hội thoại.")
@@ -444,6 +484,12 @@ struct ConversationWindowView: View {
     }
 
     // MARK: Controls
+
+    /// What the user wrote it was about (Chủ đề cuộc họp), or when it started.
+    private var meetingName: String {
+        if let topic = model.meeting.topic, !topic.isEmpty { return topic }
+        return "Cuộc họp \(model.meeting.title)"
+    }
 
     private var controls: some View {
         VStack(spacing: 10) {
@@ -468,9 +514,27 @@ struct ConversationWindowView: View {
                 ListenControl(model: model) { host.listen() }
                 TalkControl(model: model, press: host.press, enabled: host.canTalk) { host.talk(down: $0) }
             }
+            // Under the buttons, as on the phone: the meeting and what it has cost so far.
+            HStack(spacing: 6) {
+                Text(meetingName)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(MS.ink2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text("·").font(.system(size: 12)).foregroundColor(MS.muted).accessibilityHidden(true)
+                Text("Chi phí \(CostMeter.text(model.spent)) (ước tính)")
+                    .font(.system(size: 12))
+                    .foregroundColor(MS.muted)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .help("Ước tính tham khảo, chưa đối chiếu hoá đơn. \(costLine)")
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 2)
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 12)
         .frame(maxWidth: .infinity)
         .background(MS.surface)
         .overlay(alignment: .top) { MSDivider() }

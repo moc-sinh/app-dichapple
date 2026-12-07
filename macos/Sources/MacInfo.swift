@@ -42,6 +42,8 @@ enum MacInfo {
             .replacingOccurrences(of: "giọng iPhone", with: "giọng Mac")
             .replacingOccurrences(of: "nói gần điện thoại hơn", with: "nói gần máy Mac hơn")
             .replacingOccurrences(of: "đặt iPhone giữa bàn", with: "đặt máy Mac gần người nói")
+            // Cách dịch and Tiếng đối tác are in the Hội thoại tab's row of choices, not behind a ⋯ menu.
+            .replacingOccurrences(of: "(menu ⋯)", with: "(hàng chọn phía trên)")
     }
 
     /// System Settings › Privacy & Security › Microphone.

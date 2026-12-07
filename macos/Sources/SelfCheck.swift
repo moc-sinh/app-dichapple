@@ -74,6 +74,7 @@ enum SelfCheck {
         for (ok, name) in checkConversation() { check(ok, name) }
         for (ok, name) in MacMeetingChecks.run() { check(ok, name) }
         for (ok, name) in await MacInteractionChecks.run() { check(ok, name) }
+        for (ok, name) in await MacMainWindowChecks.run() { check(ok, name) }
         if #available(macOS 14.0, *) {
             for (ok, name) in await MacConversationChecks.run() { check(ok, name) }
         }
@@ -229,8 +230,8 @@ enum SelfCheck {
     }
 }
 
-/// `MSTrans --screens <folder>`: pictures of the popup, each page of Cài đặt, Cửa sổ dịch, Xin quyền dùng and Hội thoại
-/// (light and dark) with sample
+/// `MSTrans --screens <folder>`: pictures of the popup, each page of Cài đặt, the main window's three tabs (Đọc tin đến,
+/// Soạn tin đi, Hội thoại light and dark), Xin quyền dùng, with sample
 /// text, to look at without a Mac. Nothing is translated or sent.
 @MainActor
 enum Screens {
@@ -277,14 +278,25 @@ enum Screens {
         }
         shoot(SettingsView(navigation: SettingsNavigation(page: .translating)), "settings-translating-dark", in: folder,
               width: 840, height: 640, dark: true)
-        shoot(TranslatorView(), "translator", in: folder, width: 580, height: 560)
+        // The main window: Đọc tin đến, Soạn tin đi (and with Hội thoại listening: its red dot), Hội thoại.
+        shoot(MainWindowView(state: MainWindowState(tab: .read)), "main-1-read", in: folder, width: 780, height: 700)
+        shoot(MainWindowView(state: MainWindowState(tab: .write)), "main-2-write", in: folder, width: 780, height: 700)
+        let listening = MainWindowState(tab: .write)
+        listening.micShown = true
+        shoot(MainWindowView(state: listening), "main-3-write-while-listening", in: folder, width: 780, height: 700)
         captureAccess(in: folder)
         if #available(macOS 14.0, *) {
             let host = ConversationHost()
-            shoot(ConversationWindowView(host: host, demo: []), "conversation-1-first-time", in: folder, width: 820, height: 720)
-            shoot(ConversationWindowView(host: host, demo: sampleMeeting()), "conversation-2-meeting", in: folder, width: 820, height: 720)
-            shoot(ConversationWindowView(host: host, demo: sampleMeeting()), "conversation-3-meeting-dark", in: folder,
-                  width: 820, height: 720, dark: true)
+            let state = MainWindowState(tab: .conversation, makeHost: { host })
+            shoot(MainWindowView(state: state, conversationDemo: [ConversationModel.Entry]()), "conversation-1-first-time", in: folder,
+                  width: 780, height: 700)
+            shoot(MainWindowView(state: state, conversationDemo: sampleMeeting()), "conversation-2-meeting", in: folder,
+                  width: 780, height: 700)
+            shoot(MainWindowView(state: state, conversationDemo: sampleMeeting()), "conversation-3-meeting-dark", in: folder,
+                  width: 780, height: 700, dark: true)
+            // The smallest the window goes.
+            shoot(MainWindowView(state: state, conversationDemo: sampleMeeting()), "conversation-4-meeting-small", in: folder,
+                  width: 600, height: 520)
         }
         exit(0)
     }
