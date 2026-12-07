@@ -18,6 +18,7 @@ import vn.mocsinh.mstrans.core.conversation.MyVoiceFilter
 import vn.mocsinh.mstrans.core.conversation.LiveSession
 import vn.mocsinh.mstrans.core.conversation.PCM
 import vn.mocsinh.mstrans.core.conversation.SonioxEvent
+import vn.mocsinh.mstrans.core.conversation.SonioxSession
 import vn.mocsinh.mstrans.core.conversation.SonioxToken
 import vn.mocsinh.mstrans.core.conversation.SonioxTranscript
 import vn.mocsinh.mstrans.core.conversation.SpeechSegmenter
@@ -219,7 +220,9 @@ class ConversationPartsTest {
     @Test
     fun liveEventsAndServices() {
         val c = Checks()
-        c.check(LiveEvent.parse("""{"type":"session.created","session":{}}""") == LiveEvent.Ready, "session.created")
+        // Ready once the session took what was asked (whisper included), as on the iPhone and Windows.
+        c.check(LiveEvent.parse("""{"type":"session.updated","session":{}}""") == LiveEvent.Ready, "session.updated")
+        c.check(LiveEvent.parse("""{"type":"session.created","session":{}}""") == null, "session.created is not yet ready")
         c.check(LiveEvent.parse("""{"type":"session.input_transcript.delta","delta":"你好"}""") == LiveEvent.Source("你好"), "source delta")
         c.check(LiveEvent.parse("""{"type":"session.output_transcript.delta","delta":"Xin chào"}""") == LiveEvent.Target("Xin chào"), "target delta")
         val audio = LiveEvent.parse("""{"type":"session.output_audio.delta","delta":"AQACAA=="}""")
@@ -232,6 +235,15 @@ class ConversationPartsTest {
         c.check(LiveEvent.appendMessage(PCM.data(shortArrayOf(1, 2))) == """{"type":"session.input_audio_buffer.append","audio":"AQACAA=="}""",
             "append message")
         c.check(runCatching { Json.parseToJsonElement(LiveEvent.languageMessage("vi")) }.isSuccess, "language message is JSON")
+        // What was said is written down too (gpt-realtime-whisper), so GPT can translate the caption again.
+        val update = Json.parseToJsonElement(LiveEvent.languageMessage("vi")).jsonObject
+        val sound = update["session"]!!.jsonObject["audio"]!!.jsonObject
+        c.check(update["type"]!!.jsonPrimitive.content == "session.update" &&
+            sound["input"]!!.jsonObject["transcription"]!!.jsonObject["model"]!!.jsonPrimitive.content == "gpt-realtime-whisper" &&
+            sound["output"]!!.jsonObject["language"]!!.jsonPrimitive.content == "vi", "session.update asks for whisper: $update")
+        c.check(LiveEvent.languageMessage("zh") ==
+            """{"type":"session.update","session":{"audio":{"input":{"transcription":{"model":"gpt-realtime-whisper"}},"output":{"language":"zh"}}}}""",
+            "the same message as the iPhone app's")
         c.check(LiveSession.outputCode(Language.named("zh-Hant")!!) == "zh" && LiveSession.outputCode(Language.named("th")!!) == null,
             "live output languages")
 
@@ -472,8 +484,11 @@ class ConversationPartsTest {
         c.check(SonioxEvent.parse("""{"tokens":[],"total_audio_proc_ms":100}""") == listOf(SonioxEvent.Tokens(emptyList())) &&
             SonioxEvent.parse("not json").isEmpty(), "an empty list is told (Soniox's guess taken back), garbage is not")
 
-        val config = Json.parseToJsonElement(SonioxEvent.configMessage("k", "stt-rt-v5", "vi", listOf("zh", "vi"),
+        val config = Json.parseToJsonElement(SonioxEvent.configMessage("k", SonioxSession.models.first(), "vi", listOf("zh", "vi"),
             listOf("报价"), listOf("报价" to "báo giá"))).jsonObject
+        // Soniox retires stt-rt-v5 on 15/12/2026: v6 first (as the iPhone, Mac and Windows apps), v5 only as a way back.
+        c.check(SonioxSession.models == listOf("stt-rt-v6", "stt-rt-v5"), "v6, then v5: ${SonioxSession.models}")
+        c.check(config["model"]!!.jsonPrimitive.content == "stt-rt-v6", "the model asked for first")
         c.check(config["audio_format"]!!.jsonPrimitive.content == "pcm_s16le" && config["sample_rate"]!!.jsonPrimitive.int == 24_000 &&
             config["num_channels"]!!.jsonPrimitive.int == 1, "the sound as the microphone gives it")
         val translation = config["translation"]!!.jsonObject
@@ -485,12 +500,12 @@ class ConversationPartsTest {
         c.check(SonioxEvent.code(Language.named("zh-Hant")!!) == "zh" && SonioxEvent.code(Language.vietnamese) == "vi", "language codes")
         c.check(SonioxEvent.parse("""{"tokens":[{"text":"好","is_final":true,"language":"zh","speaker":"2","start_ms":1700,"end_ms":1840}]}""") ==
             listOf(SonioxEvent.Tokens(listOf(SonioxToken("好", true, false, "zh", "2", 1700, 1840)))), "who said it, and when, is read")
-        val room = Json.parseToJsonElement(SonioxEvent.configMessage("k", "stt-rt-v5", "vi", listOf("zh", "vi"), emptyList(), emptyList(),
+        val room = Json.parseToJsonElement(SonioxEvent.configMessage("k", SonioxSession.models.first(), "vi", listOf("zh", "vi"), emptyList(), emptyList(),
             speakers = true, about = listOf("setting" to "Business meeting", "topic" to "báo giá máy CNC"))).jsonObject
         c.check(room["enable_speaker_diarization"]!!.jsonPrimitive.boolean, "each word says who said it")
         c.check(room["context"].toString() == """{"general":[{"key":"setting","value":"Business meeting"},{"key":"topic","value":"báo giá máy CNC"}]}""",
             "what the meeting is about goes to Soniox's general context: ${room["context"]}")
-        val alone = SonioxEvent.configMessage("k", "stt-rt-v5", "zh", listOf("vi"), emptyList(), emptyList())
+        val alone = SonioxEvent.configMessage("k", SonioxSession.models.first(), "zh", listOf("vi"), emptyList(), emptyList())
         c.check(!alone.contains("diarization") && !alone.contains("context"), "the user's turn is one person, no glossary sent empty")
 
         val glossary = "báo giá = 报价\nMộc Sinh = Mộc Sinh\nFOB = giá FOB\n\n"
@@ -520,7 +535,7 @@ class ConversationPartsTest {
         for (extra in listOf(Trade.pairs("zh"), Trade.pairs("en"))) {
             for (intoVietnamese in listOf(true, false)) {
                 val full = SonioxEvent.glossary(glossary, intoVietnamese, extra)
-                val config = SonioxEvent.configMessage("k", "stt-rt-v5", "vi", listOf("zh", "vi"), full.first, full.second, true, about)
+                val config = SonioxEvent.configMessage("k", SonioxSession.models.first(), "vi", listOf("zh", "vi"), full.first, full.second, true, about)
                 val sources = full.second.map { it.first }.toSet()
                 c.check(config.length < 8_000 && extra.all { (if (intoVietnamese) it.second else it.first) in sources },
                     "the whole trade fits: ${config.length} characters")
@@ -528,9 +543,22 @@ class ConversationPartsTest {
         }
         val longGlossary = (1..400).joinToString("\n") { "thuật ngữ số $it = 术语$it" }
         val crowded = SonioxEvent.glossary(longGlossary, intoVietnamese = true, extra = Trade.pairs("en"))
-        val crowdedConfig = SonioxEvent.configMessage("k", "stt-rt-v5", "vi", listOf("en", "vi"), crowded.first, crowded.second, true, about)
+        val crowdedConfig = SonioxEvent.configMessage("k", SonioxSession.models.first(), "vi", listOf("en", "vi"), crowded.first, crowded.second, true, about)
         c.check(crowdedConfig.length < 8_500 && crowded.second.first().first == "术语1" && crowded.first.first() == "thuật ngữ số 1",
             "a very long glossary: its first lines kept, the context under Soniox's limit: ${crowdedConfig.length} characters")
+        // The worst case (the Windows app once lost the connection to a glossary too long): thousands of lines, every side
+        // as long as a term may be, the longest topic and "Về bạn", with v6 too.
+        val worst = SonioxEvent.glossary((1..3_000).joinToString("\n") { "${"đ".repeat(36)}$it = ${"价".repeat(36)}$it" },
+            intoVietnamese = true, extra = Trade.pairs("zh"))
+        val longest = listOf("setting" to "Business meeting or talk between a Vietnamese professional and foreign partners", Trade.about,
+            "topic" to "t".repeat(ConversationModel.LONGEST_TOPIC), "user" to "u".repeat(300))
+        for (model in SonioxSession.models) {
+            val worstConfig = Json.parseToJsonElement(SonioxEvent.configMessage("k", model, "vi", listOf("zh", "vi"),
+                worst.first, worst.second, true, longest)).jsonObject
+            val context = worstConfig["context"].toString()
+            c.check(worstConfig["model"]!!.jsonPrimitive.content == model && context.length < 8_000 && worst.second.isNotEmpty(),
+                "$model: the context stays under Soniox's 10,000 characters however long the glossary: ${context.length}")
+        }
 
         val transcript = SonioxTranscript("vi")
         c.check(transcript.take(listOf(token("这个", final = false))).isEmpty() && transcript.current.text == "这个", "the guess shows at once")
