@@ -267,6 +267,8 @@ struct ConversationWindowView: View {
         }
         .menuStyle(.button)
         .buttonStyle(.borderless)
+        // A borderless menu takes the window's tint for its words: the emerald readable on white and in the dark.
+        .tint(MS.brandInk)
         .menuIndicator(.visible)
         .fixedSize()
         .padding(.horizontal, 10)
