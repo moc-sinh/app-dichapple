@@ -779,8 +779,11 @@ class SonioxSession(
     companion object {
         const val URL = "wss://stt-rt.soniox.com/transcribe-websocket"
 
-        /** Newest first: the next is tried when Soniox no longer knows the one before. */
-        val models = listOf("stt-rt-v5", "stt-rt-v4")
+        /**
+         * Newest first: the next is tried when Soniox refuses the one before. v6 is what the iPhone, Mac and
+         * Windows apps use; v5 stays only as a way back (Soniox retires it on 15/12/2026).
+         */
+        val models = listOf("stt-rt-v6", "stt-rt-v5")
     }
 
     var onEvent: ((SonioxEvent) -> Unit)? = null

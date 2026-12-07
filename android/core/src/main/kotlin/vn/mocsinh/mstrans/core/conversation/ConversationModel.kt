@@ -430,6 +430,8 @@ class ConversationModel(
     var appVersion = "?"
     /** Where Soniox is reached (a test's own server, in a test). */
     var sonioxUrl = SonioxSession.URL
+    /** Where Dịch liền is reached (a test's own server, in a test). */
+    var liveUrl = LiveSession.URL
 
     private fun changed() {
         onChange?.invoke()
@@ -1476,7 +1478,7 @@ class ConversationModel(
 
     private fun makeSession(code: String): LiveSession? {
         val apiKey = apiKey ?: return null
-        val session = LiveSession(apiKey, code, scope)
+        val session = LiveSession(apiKey, code, scope, liveUrl)
         session.onEvent = { live(it, session) }
         session.open()
         return session
