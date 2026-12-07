@@ -1,3 +1,17 @@
+# Hội thoại như bản điện thoại + thẻ Hội thoại — Windows 1.13.0 — 07/12/2026
+
+- Nguồn: `D:/Claude/worktrees/mstrans-desktop-hoithoai`, nhánh `claude/desktop-hoithoai` (từ `180952e`). Chưa commit, chưa đẩy lúc ghi.
+- Lõi Hội thoại chuyển theo Android (Chính xác từng câu, chờ phòng ngừng nói, Dịch liền có chữ gốc `gpt-realtime-whisper`,
+  Soniox `stt-rt-v6` lùi về v5, lọc giọng mình, đọc nhanh giữ giọng). Lỗi đã sửa: lời chào Soniox bị mã hoá chữ (vượt
+  giới hạn), bắt tay đóng WebSocket.
+- Giao diện: `ConversationWindow` thành `ConversationView`, thẻ thứ ba của `MainWindow` (khay, Ctrl+Alt+H mở thẻ này).
+  Sang thẻ khác giữ micrô (chấm đỏ trên thẻ); ẩn/đóng cửa sổ tắt micrô; Esc không ẩn khi micrô bật. Ảnh trước/sau:
+  trang duyệt "Duyệt thẻ Hội thoại" (artifact riêng tư của chủ).
+- Kiểm tra: core 248, streaming 10, conversation 6, audio + thẻ Hội thoại (cửa sổ chính thật, có thử làm hỏng), EXE 25.
+  Chi tiết dùng/giới hạn ở `DOC-TRUOC-1.13.0-HOI-THOAI.md`.
+- Còn lại ngoài Windows: Android vẫn `stt-rt-v5`/`v4` (v5 bị bỏ 15/12/2026) và chưa bật chữ gốc Dịch liền; Mac chưa có thẻ.
+
+---
 # Tiếp tục bằng Codex — Hội thoại Windows 05/12/2026
 
 - Source mới trên ổ D: `D:/Claude/worktrees/mstrans-windows-conversation`, nhánh `codex/mstrans-windows-conversation`, nối từ15bf8c8. Worktree checkpoint gốc được giữ nguyên.

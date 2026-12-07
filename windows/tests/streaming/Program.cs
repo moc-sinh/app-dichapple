@@ -5,396 +5,386 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using TransLinguaWindows.Conversation;
 
+// Dịch liền's and Soniox's sessions over a scripted socket and a loopback server: no real key, no outside service.
 var tests = new (string Name, Func<Task> Run)[]
 {
-    ("OpenAI enables source captions and drains fragmented UTF-8 captions and audio", LiveDrain),
-    ("Soniox sends binary PCM and drains final tokens after an empty text frame", SonioxDrain),
-    ("Soniox room uses one-way translation, normalized language hints and speaker tags", SonioxRoom),
-    ("Soniox emits an empty token snapshot to retract the previous guesses", SonioxRetraction),
-    ("The receive limit rejects oversized fragmented messages", ReceiveLimit),
-    ("Slow writes are bounded and cancellation aborts the socket", SlowWrites),
-    ("Disposing during upgrade cancels the connection", CancelUpgrade),
-    ("Cancelling startup interrupts a socket awaiting configuration", CancelStartup),
-    ("Graceful stop cancellation interrupts a server that never acknowledges", CancelStop),
-    ("Concurrent repeated disposal and subsequent stop leave one closed session", RepeatedDisposal),
-    ("Service errors report one failure and one closed event", ServiceError),
-    ("ClientWebSocket uses bearer authorization and exchanges a real close handshake", LoopbackLive),
-    ("ClientWebSocket maps an authorization failure during upgrade", LoopbackAuthFailure),
+	("Dịch liền: the language first, sound as appends, events in order, the last words heard after closing", LiveSessionFlow),
+	("Dịch liền: a refused key is told once, then closed", LiveRefused),
+	("Dịch liền: a dropped network is told as such", LiveDropped),
+	("Soniox: the greeting first (stt-rt-v6, one way, key), sound as binary copies, finalize, an empty text to end", SonioxFlow),
+	("Soniox: a model Soniox no longer knows: the next one, unseen", SonioxOlderModel),
+	("Soniox: refusals (no credit, wrong key) are told by their code", SonioxRefused),
+	("A connection that cannot keep up is dropped at 16 MB queued", QueueLimit),
+	("Cancelled: nothing more is told", Cancelled),
+	("Real socket: bearer key, the language first, the last caption before the close handshake", LoopbackLive),
+	("Real socket: a 401 on upgrade is a wrong key", LoopbackRefused),
 };
 
+int failed = 0;
 foreach (var test in tests)
 {
-    await test.Run().WaitAsync(TimeSpan.FromSeconds(5));
-    Console.WriteLine($"PASS {test.Name}");
+	try
+	{
+		await test.Run().WaitAsync(TimeSpan.FromSeconds(15));
+		Console.WriteLine("PASS " + test.Name);
+	}
+	catch (Exception error)
+	{
+		failed++;
+		Console.WriteLine("FAIL " + test.Name + ": " + error.Message);
+	}
 }
-Console.WriteLine($"Streaming checks passed ({tests.Length}).");
+Console.WriteLine($"{tests.Length - failed} passed, {failed} failed");
+return failed == 0 ? 0 : 1;
 
-static async Task LiveDrain()
+static async Task LiveSessionFlow()
 {
-    var socket = new ScriptSocket();
-    await using var live = new LiveSession("zh-Hant", _ => Task.FromResult<WebSocket>(socket));
-    var events = new ConcurrentQueue<StreamingSpeechEvent>();
-    live.EventReceived += events.Enqueue;
-
-    socket.Feed("""{"type":"session.created"}""");
-    Task start = live.StartAsync();
-    using var config = JsonDocument.Parse((await socket.Take()).Data);
-    Check(!start.IsCompleted, "Start completed before OpenAI acknowledged the target language.");
-    var audio = config.RootElement.GetProperty("session").GetProperty("audio");
-    Check(audio.GetProperty("output").GetProperty("language").GetString() == "zh", "Wrong normalized target language.");
-    Check(audio.GetProperty("input").GetProperty("transcription").GetProperty("model").GetString() == "gpt-realtime-whisper", "Source transcription was not enabled.");
-    socket.Feed("""{"type":"session.updated"}""");
-    await start;
-
-    await live.SendAsync(new byte[] { 0x00, 0x10, 0x00, 0x20 });
-    using var append = JsonDocument.Parse((await socket.Take()).Data);
-    Check(append.RootElement.GetProperty("type").GetString() == "session.input_audio_buffer.append", "Wrong append event.");
-    Check(append.RootElement.GetProperty("audio").GetString() == "ABAAIA==", "Incorrect audio encoding.");
-    Task stop = live.StopAsync();
-    using var close = JsonDocument.Parse((await socket.Take()).Data);
-    Check(close.RootElement.GetProperty("type").GetString() == "session.close" && !stop.IsCompleted, "Stop must wait for the server to flush.");
-
-    socket.Feed("""{"type":"session.input_transcript.delta","delta":"xin chào"}""", splitInsideUtf8: true);
-    socket.Feed("""{"type":"session.output_transcript.delta","delta":"你好"}""", splitInsideUtf8: true);
-    socket.Feed("""{"type":"session.output_audio.delta","delta":"!!!"}""");
-    socket.Feed("""{"type":"session.output_audio.delta","delta":"AAECAw==","sample_rate":24000,"channels":1,"format":"pcm16"}""");
-    socket.Feed("""{"type":"session.closed"}""");
-    await stop;
-
-    Check(events.OfType<StreamingSpeechEvent.Ready>().Count() == 1, "Expected exactly one ready event.");
-    Check(events.OfType<StreamingSpeechEvent.Source>().Single().Text == "xin chào", "Fragmented source text corrupted.");
-    Check(events.OfType<StreamingSpeechEvent.Target>().Single().Text == "你好", "Fragmented translated text corrupted.");
-    Check(events.OfType<StreamingSpeechEvent.Audio>().Single().Pcm.SequenceEqual(new byte[] { 0, 1, 2, 3 }), "Wrong translated PCM.");
-    Check(events.Last() is StreamingSpeechEvent.Closed && events.OfType<StreamingSpeechEvent.Closed>().Count() == 1, "Expected one final closed event.");
-    Check(socket.CloseSent, "WebSocket closing frame was omitted after session closure.");
-}
-
-static async Task SonioxDrain()
-{
-    var socket = new ScriptSocket();
-    await using var speech = new SonioxSession("vi", "zh-Hans", new Dictionary<string, string> { ["báo giá"] = "报价" }, _ => Task.FromResult<WebSocket>(socket));
-    var events = new ConcurrentQueue<StreamingSpeechEvent>();
-    speech.EventReceived += events.Enqueue;
-    await speech.StartAsync();
-    using var config = JsonDocument.Parse((await socket.Take()).Data);
-    var start = config.RootElement;
-    Check(start.GetProperty("model").GetString() == "stt-rt-v6" && !start.TryGetProperty("api_key", out _), "Incorrect model/authentication fields.");
-    Check(start.GetProperty("audio_format").GetString() == "pcm_s16le" && start.GetProperty("sample_rate").GetInt32() == 24_000 && start.GetProperty("num_channels").GetInt32() == 1, "Incorrect raw audio format.");
-    var translation = start.GetProperty("translation");
-    Check(translation.GetProperty("type").GetString() == "two_way" && translation.GetProperty("language_b").GetString() == "zh", "Wrong Soniox translation mode or language.");
-    Check(start.GetProperty("context").GetProperty("translation_terms")[0].GetProperty("target").GetString() == "报价", "Configured translation glossary was dropped.");
-
-    byte[] owned = [0x02, 0x04];
-    await speech.SendAsync(owned);
-    owned[0] = 0xff;
-    var input = await socket.Take();
-    Check(input.Type == WebSocketMessageType.Binary && input.Data.SequenceEqual(new byte[] { 0x02, 0x04 }), "PCM should be copied and sent as binary.");
-    await speech.FinalizeAsync();
-    Check(Encoding.UTF8.GetString((await socket.Take()).Data) == """{"type":"finalize"}""", "Missing manual finalization.");
-    Task stop = speech.StopAsync();
-    var end = await socket.Take();
-    Check(end.Type == WebSocketMessageType.Text && end.Data.Length == 0 && !stop.IsCompleted, "Soniox must get an empty text frame before waiting for final tokens.");
-    socket.Feed("""{"tokens":[{"text":"报价","is_final":true,"translation_status":"original","language":"zh","speaker":2,"start_ms":100,"end_ms":320},{"text":"báo giá","is_final":true,"translation_status":"translation","language":"vi","source_language":"zh"},{"text":"<fin>","is_final":true}],"final_audio_proc_ms":320,"total_audio_proc_ms":450}""", splitInsideUtf8: true);
-    socket.Feed("""{"tokens":[],"final_audio_proc_ms":450,"total_audio_proc_ms":450,"finished":true}""");
-    await stop;
-    IReadOnlyList<SonioxToken> tokens = events.OfType<StreamingSpeechEvent.Tokens>().Single().Items;
-    Check(tokens[0] is { Text: "报价", IsFinal: true, IsTranslation: false, Speaker: "2", Language: "zh", StartMs: 100, EndMs: 320 }, "Soniox original token metadata lost.");
-    Check(tokens[1] is { Text: "báo giá", IsTranslation: true, SourceLanguage: "zh", StartMs: null, EndMs: null } &&
-        tokens[2].IsFin && tokens[2].EndsSentence, "Soniox translated token metadata or final marker lost.");
-    Check(events.OfType<StreamingSpeechEvent.Processed>().First() is { FinalMs: 320, TotalMs: 450 }, "Incorrect billing/processing counters.");
-    Check(events.ElementAt(events.Count - 2) is StreamingSpeechEvent.Finished && events.Last() is StreamingSpeechEvent.Closed, "Final tokens must precede finished and closed.");
+	using var model = new ModelContext("kiểm thử");
+	var socket = new ScriptSocket();
+	string? bearer = null;
+	var events = new EventLog<LiveEvent>();
+	var live = new LiveSession("sk-test", "vi", On(model), (url, key, _) => { bearer = key; return Task.FromResult<WebSocket>(socket); });
+	model.Run(() =>
+	{
+		live.OnEvent = events.Add;
+		live.Open();
+		live.Send(new byte[] { 1, 2, 3, 4 });
+	});
+	var first = await socket.Take();
+	Check(first.Type == WebSocketMessageType.Text && Encoding.UTF8.GetString(first.Data) == LiveEvent.LanguageMessage("vi"), "language message first");
+	var update = JsonNode.Parse(Encoding.UTF8.GetString(first.Data))!;
+	Check((string)update["session"]!["audio"]!["output"]!["language"]! == "vi" &&
+		(string)update["session"]!["audio"]!["input"]!["transcription"]!["model"]! == "gpt-realtime-whisper",
+		"the speaker's own words are asked for (OpenAI sends them only then)");
+	var append = JsonNode.Parse(Encoding.UTF8.GetString((await socket.Take()).Data))!;
+	Check((string)append["type"]! == "session.input_audio_buffer.append" && (string)append["audio"]! == Convert.ToBase64String(new byte[] { 1, 2, 3, 4 }), "sound as base64 append");
+	Check(bearer == "sk-test", "the key goes as the bearer");
+	socket.Feed("""{"type":"session.created"}""");
+	socket.Feed("""{"type":"session.input_transcript.delta","delta":"你好"}""", splitInsideUtf8: true);
+	socket.Feed("""{"type":"session.output_transcript.delta","delta":"Xin chào"}""");
+	socket.Feed("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + Convert.ToBase64String(new byte[] { 9, 9, 9 }) + "\"}");
+	await events.Wait(4);
+	var seen = events.All;
+	Check(seen[0] is LiveEvent.Ready && seen[1] is LiveEvent.Source { Delta: "你好" } && seen[2] is LiveEvent.Target { Delta: "Xin chào" } &&
+		seen[3] is LiveEvent.Audio { Pcm.Length: 2 }, "events in order, odd byte trimmed: " + string.Join(",", seen));
+	model.Run(live.Close);
+	Check(Encoding.UTF8.GetString((await socket.Take()).Data) == LiveEvent.CloseMessage, "close asked for");
+	socket.Feed("""{"type":"session.output_transcript.delta","delta":" anh"}""");
+	socket.Feed("""{"type":"session.closed"}""");
+	socket.FeedClose();
+	await events.Wait(7);
+	seen = events.All;
+	Check(seen[4] is LiveEvent.Target { Delta: " anh" } && seen[5] is LiveEvent.Closed && seen[6] is LiveEvent.Closed &&
+		!seen.OfType<LiveEvent.Failed>().Any(), "the last words after closing, no failure: " + string.Join(",", seen));
+	Check(model.Run(() => !live.IsOpen), "closed");
 }
 
-static async Task SonioxRetraction()
+static async Task LiveRefused()
 {
-    var socket = new ScriptSocket();
-    await using var speech = new SonioxSession("vi", "en", null, _ => Task.FromResult<WebSocket>(socket));
-    var events = new ConcurrentQueue<StreamingSpeechEvent>();
-    speech.EventReceived += events.Enqueue;
-    await speech.StartAsync();
-    socket.Feed("""{"tokens":[{"text":"probably","is_final":false}]}""");
-    socket.Feed("""{"tokens":[]}""");
-    socket.Feed("""{"tokens":[],"finished":true}""");
-    await speech.StopAsync();
-    var snapshots = events.OfType<StreamingSpeechEvent.Tokens>().ToArray();
-    Check(snapshots.Length == 2 && snapshots[0].Items.Single().Text == "probably" && snapshots[1].Items.Count == 0, "Soniox provisional words must be retractable.");
+	using var model = new ModelContext("kiểm thử");
+	var events = new EventLog<LiveEvent>();
+	var live = new LiveSession("sk-bad", "vi", On(model), (_, _, _) => throw new SocketLink.Refused(401));
+	model.Run(() => { live.OnEvent = events.Add; live.Open(); });
+	await events.Wait(2);
+	await Task.Delay(100);
+	var seen = events.All;
+	Check(seen.Count == 2 && seen[0] is LiveEvent.Failed { Code: "invalid_api_key" } && seen[1] is LiveEvent.Closed, "refused: " + string.Join(",", seen));
+	var forbidden = new EventLog<LiveEvent>();
+	var other = new LiveSession("sk", "vi", On(model), (_, _, _) => throw new SocketLink.Refused(403));
+	model.Run(() => { other.OnEvent = forbidden.Add; other.Open(); });
+	await forbidden.Wait(2);
+	Check(forbidden.All[0] is LiveEvent.Failed { Code: "model_not_available" }, "a key without live translation");
 }
 
-static async Task SonioxRoom()
+static async Task LiveDropped()
 {
-    var socket = new ScriptSocket();
-    await using var speech = new SonioxSession("vi", new[] { "vi", "zh-Hant", "pt-BR", "lo" }, true, null,
-        _ => Task.FromResult<WebSocket>(socket));
-    await speech.StartAsync();
-    using var config = JsonDocument.Parse((await socket.Take()).Data);
-    var root = config.RootElement;
-    var hints = root.GetProperty("language_hints").EnumerateArray().Select(x => x.GetString());
-    Check(hints.SequenceEqual(new[] { "vi", "zh", "pt" }), "Room hints should use supported Soniox language codes once each.");
-    Check(root.GetProperty("enable_speaker_diarization").GetBoolean(), "Room captions require speaker labels.");
-    var translation = root.GetProperty("translation");
-    Check(translation.GetProperty("type").GetString() == "one_way" && translation.GetProperty("target_language").GetString() == "vi", "Room translation should always target Vietnamese.");
+	using var model = new ModelContext("kiểm thử");
+	var socket = new ScriptSocket();
+	var events = new EventLog<LiveEvent>();
+	var live = new LiveSession("sk", "vi", On(model), (_, _, _) => Task.FromResult<WebSocket>(socket));
+	model.Run(() => { live.OnEvent = events.Add; live.Open(); });
+	await socket.Take();
+	socket.Break();
+	await events.Wait(2);
+	var seen = events.All;
+	Check(seen[0] is LiveEvent.Failed { Code: "network", Message: "Mất kết nối mạng." } && seen[1] is LiveEvent.Closed, "dropped: " + string.Join(",", seen));
 }
 
-static async Task ReceiveLimit()
+static async Task SonioxFlow()
 {
-    var socket = new ScriptSocket();
-    await using var speech = new SonioxSession("vi", "en", null, _ => Task.FromResult<WebSocket>(socket));
-    var failure = new TaskCompletionSource<StreamingSpeechEvent.Failed>(TaskCreationOptions.RunContinuationsAsynchronously);
-    speech.EventReceived += e => { if (e is StreamingSpeechEvent.Failed failed) failure.TrySetResult(failed); };
-    await speech.StartAsync();
-    for (int i = 0; i < 280; i++) socket.Feed(new byte[4096], endOfMessage: false);
-    Check((await failure.Task).Code == "message_too_large", "Oversized receive message was not reported.");
+	using var model = new ModelContext("kiểm thử");
+	var socket = new ScriptSocket();
+	var events = new EventLog<SonioxEvent>();
+	var session = new SonioxSession("soniox-test", "vi", new[] { "zh", "vi" }, "báo giá = 报价", On(model), speakers: true,
+		connect: (_, _, _) => Task.FromResult<WebSocket>(socket));
+	byte[] sound = { 1, 2, 3, 4 };
+	model.Run(() =>
+	{
+		session.OnEvent = events.Add;
+		session.Open();
+		session.Send(sound);
+		sound[0] = 99;
+		session.Settle();
+	});
+	var greeting = await socket.Take();
+	var config = JsonNode.Parse(Encoding.UTF8.GetString(greeting.Data))!;
+	Check(greeting.Type == WebSocketMessageType.Text && (string)config["model"]! == "stt-rt-v6" && (string)config["api_key"]! == "soniox-test" &&
+		(string)config["translation"]!["type"]! == "one_way" && (bool)config["enable_speaker_diarization"]!, "the greeting");
+	Check(Encoding.UTF8.GetString(greeting.Data).Contains("báo giá"), "the glossary as written, not escaped");
+	var pcm = await socket.Take();
+	Check(pcm.Type == WebSocketMessageType.Binary && pcm.Data.SequenceEqual(new byte[] { 1, 2, 3, 4 }), "sound sent as a copy");
+	Check(Encoding.UTF8.GetString((await socket.Take()).Data) == SonioxEvent.FinalizeMessage, "finalize");
+	socket.Feed("""{"tokens":[{"text":"你好","is_final":true,"language":"zh"}],"final_audio_proc_ms":500,"total_audio_proc_ms":600}""");
+	await events.Wait(2);
+	Check(events.All[0] is SonioxEvent.Processed { FinalMs: 500 } && events.All[1] is SonioxEvent.Tokens t && t.Items[0].Text == "你好", "tokens read");
+	model.Run(session.Close);
+	var end = await socket.Take();
+	Check(end.Type == WebSocketMessageType.Text && end.Data.Length == 0, "an empty text ends it");
+	socket.Feed("""{"tokens":[{"text":"Xin chào","is_final":true,"language":"vi","translation_status":"translation"}],"finished":true}""");
+	socket.FeedClose();
+	await events.Wait(5);
+	var seen = events.All;
+	Check(seen[2] is SonioxEvent.Tokens && seen[3] is SonioxEvent.Finished && seen[4] is SonioxEvent.Closed && !seen.OfType<SonioxEvent.Failed>().Any(),
+		"its last words after closing: " + string.Join(",", seen));
 }
 
-static async Task SlowWrites()
+static async Task SonioxOlderModel()
 {
-    var socket = new ScriptSocket();
-    await using var speech = new SonioxSession("vi", "en", null, _ => Task.FromResult<WebSocket>(socket));
-    await speech.StartAsync();
-    await socket.Take();
-    socket.BlockWrites = true;
-    await speech.SendAsync(new byte[] { 0, 0 });
-    await socket.WriteEntered.Task;
+	using var model = new ModelContext("kiểm thử");
+	var sockets = new Queue<ScriptSocket>(new[] { new ScriptSocket(), new ScriptSocket() });
+	var opened = new List<ScriptSocket>();
+	var events = new EventLog<SonioxEvent>();
+	var session = new SonioxSession("k", "vi", new[] { "zh" }, "", On(model),
+		connect: (_, _, _) => { var s = sockets.Dequeue(); lock (opened) opened.Add(s); return Task.FromResult<WebSocket>(s); });
+	model.Run(() => { session.OnEvent = events.Add; session.Open(); });
+	var firstGreeting = JsonNode.Parse(Encoding.UTF8.GetString((await Opened(opened, 0).Take()).Data))!;
+	Check((string)firstGreeting["model"]! == "stt-rt-v6", "the newest first");
+	Opened(opened, 0).Feed("""{"error_code":400,"error_message":"Invalid model: stt-rt-v6"}""");
+	await Until(() => { lock (opened) return opened.Count == 2; });
+	var second = JsonNode.Parse(Encoding.UTF8.GetString((await Opened(opened, 1).Take()).Data))!;
+	Check((string)second["model"]! == "stt-rt-v5" && model.Run(() => session.Model) == "stt-rt-v5", "then the one before");
+	await Task.Delay(200);
+	Check(events.All.Count == 0, "the user is not told: " + string.Join(",", events.All));
+	model.Run(session.Close);
 
-    bool full = false;
-    for (int i = 0; i < 128; i++)
-    {
-        try { await speech.SendAsync(new byte[] { 0, 0 }); }
-        catch (InvalidOperationException) { full = true; break; }
-    }
-    Check(full, "Slow socket allowed an unbounded audio backlog.");
-    await speech.DisposeAsync();
-    Check(socket.State == WebSocketState.Closed, "Cancellation did not release the socket.");
+	static ScriptSocket Opened(List<ScriptSocket> list, int i) { lock (list) return list[i]; }
 }
 
-static async Task CancelUpgrade()
+static async Task SonioxRefused()
 {
-    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    await using var live = new LiveSession("en", async cancel =>
-    {
-        entered.TrySetResult();
-        await Task.Delay(Timeout.InfiniteTimeSpan, cancel);
-        throw new InvalidOperationException("Connection should have been cancelled.");
-    });
-    Task start = live.StartAsync();
-    await entered.Task;
-    await live.DisposeAsync();
-    await Throws<OperationCanceledException>(start);
+	using var model = new ModelContext("kiểm thử");
+	foreach (var (status, code) in new[] { (402, 402), (403, 401), (401, 401), (500, -1) })
+	{
+		var events = new EventLog<SonioxEvent>();
+		var session = new SonioxSession("k", "vi", new[] { "zh" }, "", On(model), connect: (_, _, _) => throw new SocketLink.Refused(status));
+		model.Run(() => { session.OnEvent = events.Add; session.Open(); });
+		await events.Wait(2);
+		Check(events.All[0] is SonioxEvent.Failed f && f.Code == code && events.All[1] is SonioxEvent.Closed, $"HTTP {status}: " + string.Join(",", events.All));
+	}
 }
 
-static async Task CancelStop()
+static async Task QueueLimit()
 {
-    var socket = new ScriptSocket();
-    await using var speech = new SonioxSession("vi", "en", null, _ => Task.FromResult<WebSocket>(socket));
-    await speech.StartAsync();
-    await socket.Take();
-    using var cancellation = new CancellationTokenSource();
-    Task stop = speech.StopAsync(cancellation.Token);
-    await socket.Take();
-    cancellation.Cancel();
-    await Throws<OperationCanceledException>(stop);
-    Check(socket.State == WebSocketState.Closed, "Stop returned before cancelling the pending receive.");
+	using var model = new ModelContext("kiểm thử");
+	var socket = new ScriptSocket { BlockWrites = true };
+	var ended = new TaskCompletionSource<(int?, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
+	var link = new SocketLink(On(model)) { OnEnded = (status, message) => ended.TrySetResult((status, message)) };
+	link.Open(new Uri("wss://example.invalid/"), "k", (_, _, _) => Task.FromResult<WebSocket>(socket));
+	byte[] megabyte = new byte[1024 * 1024];
+	for (int i = 0; i < 18; i++) link.SendBinary(megabyte);
+	var (code, why) = await ended.Task;
+	Check(code == 0 && why == "Đường truyền quá chậm, kết nối bị ngắt.", $"dropped: {code} {why}");
 }
 
-static async Task CancelStartup()
+static async Task Cancelled()
 {
-    var socket = new ScriptSocket();
-    await using var live = new LiveSession("vi", _ => Task.FromResult<WebSocket>(socket));
-    using var cancellation = new CancellationTokenSource();
-    Task start = live.StartAsync(cancellation.Token);
-    await socket.Take();
-    cancellation.Cancel();
-    await Throws<OperationCanceledException>(start);
-    Check(socket.State == WebSocketState.Closed, "Startup cancellation returned while the socket was open.");
-}
-
-static async Task ServiceError()
-{
-    var socket = new ScriptSocket();
-    await using var live = new LiveSession("en", _ => Task.FromResult<WebSocket>(socket));
-    var events = new ConcurrentQueue<StreamingSpeechEvent>();
-    live.EventReceived += events.Enqueue;
-    Task start = live.StartAsync();
-    await socket.Take();
-    socket.Feed("""{"type":"error","error":{"code":"invalid_api_key","message":"bad key"}}""");
-    await Throws<InvalidOperationException>(start);
-    await live.StopAsync();
-    Check(events.OfType<StreamingSpeechEvent.Failed>().Single().Code == "invalid_api_key", "OpenAI error code lost.");
-    Check(events.OfType<StreamingSpeechEvent.Closed>().Count() == 1, "Closure must only be published once.");
-}
-
-static async Task RepeatedDisposal()
-{
-    var socket = new ScriptSocket();
-    await using var speech = new SonioxSession("vi", "en", null, _ => Task.FromResult<WebSocket>(socket));
-    var events = new ConcurrentQueue<StreamingSpeechEvent>();
-    speech.EventReceived += events.Enqueue;
-    await speech.StartAsync();
-    await Task.WhenAll(
-        Task.Run(async () => await speech.DisposeAsync()),
-        Task.Run(async () => await speech.DisposeAsync()));
-    await speech.StopAsync();
-    Check(socket.State == WebSocketState.Closed && events.OfType<StreamingSpeechEvent.Closed>().Count() == 1,
-        "Repeated cleanup published an extra event or failed to close the socket.");
-    await Throws<ObjectDisposedException>(speech.StartAsync());
+	using var model = new ModelContext("kiểm thử");
+	var socket = new ScriptSocket();
+	int told = 0;
+	var link = new SocketLink(On(model)) { OnText = _ => Interlocked.Increment(ref told), OnEnded = (_, _) => Interlocked.Increment(ref told) };
+	link.Open(new Uri("wss://example.invalid/"), "k", (_, _, _) => Task.FromResult<WebSocket>(socket));
+	link.SendText("x");
+	await socket.Take();
+	link.Cancel();
+	socket.Feed("""{"late":true}""");
+	await Task.Delay(300);
+	Check(told == 0, $"told {told} times after cancel");
 }
 
 static async Task LoopbackLive()
 {
-    using var listener = new TcpListener(IPAddress.Loopback, 0);
-    listener.Start();
-    Uri endpoint = LoopbackEndpoint(listener);
-    await using var live = new LiveSession("local-test-value", "vi", endpoint);
-    var events = new ConcurrentQueue<StreamingSpeechEvent>();
-    var closeArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var allowCloseReply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    live.EventReceived += events.Enqueue;
-    Task server = Serve();
-    await live.StartAsync();
-    Task stop = live.StopAsync();
-    await closeArrived.Task;
-    try
-    {
-        Task deadline = Task.Delay(TimeSpan.FromMilliseconds(100));
-        Check(await Task.WhenAny(stop, deadline) == deadline, "Client disposed the transport before the peer could acknowledge close.");
-    }
-    finally { allowCloseReply.TrySetResult(); }
-    await stop;
-    await server;
-    Check(events.OfType<StreamingSpeechEvent.Target>().Single().Text == "xin chào", "Real socket lost the final caption.");
+	using var listener = new TcpListener(IPAddress.Loopback, 0);
+	listener.Start();
+	using var model = new ModelContext("kiểm thử");
+	var events = new EventLog<LiveEvent>();
+	var live = new LiveSession("local-test-value", "vi", On(model), url: Endpoint(listener));
+	Task server = Serve();
+	model.Run(() => { live.OnEvent = events.Add; live.Open(); });
+	await server;
+	await events.Wait(3);
+	var seen = events.All;
+	Check(seen[0] is LiveEvent.Target { Delta: "xin chào" } && seen[1] is LiveEvent.Closed && seen[2] is LiveEvent.Closed &&
+		!seen.OfType<LiveEvent.Failed>().Any(), "over a real socket: " + string.Join(",", seen));
 
-    async Task Serve()
-    {
-        using TcpClient connection = await listener.AcceptTcpClientAsync();
-        await using NetworkStream stream = connection.GetStream();
-        var headers = await ReadUpgrade(stream);
-        string accept = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(
-            headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(
-            $"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"));
-        using WebSocket serverSocket = WebSocket.CreateFromStream(stream, isServer: true, subProtocol: null, keepAliveInterval: Timeout.InfiniteTimeSpan);
-        byte[] frame = new byte[2048];
-        var read = await serverSocket.ReceiveAsync(frame.AsMemory(), CancellationToken.None);
-        using var config = JsonDocument.Parse(frame.AsMemory(0, read.Count));
-        Check(config.RootElement.GetProperty("type").GetString() == "session.update", "Real socket did not send configuration first.");
-        await SendText(serverSocket, """{"type":"session.updated"}""");
-        read = await serverSocket.ReceiveAsync(frame.AsMemory(), CancellationToken.None);
-        using var close = JsonDocument.Parse(frame.AsMemory(0, read.Count));
-        Check(close.RootElement.GetProperty("type").GetString() == "session.close", "Real socket did not request graceful application close.");
-        await SendText(serverSocket, """{"type":"session.output_transcript.delta","delta":"xin chào"}""");
-        await SendText(serverSocket, """{"type":"session.closed"}""");
-        read = await serverSocket.ReceiveAsync(frame.AsMemory(), CancellationToken.None);
-        Check(read.MessageType == WebSocketMessageType.Close, "Real socket skipped the transport close handshake.");
-        closeArrived.TrySetResult();
-        await allowCloseReply.Task;
-        await serverSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
-    }
+	async Task Serve()
+	{
+		using TcpClient connection = await listener.AcceptTcpClientAsync();
+		await using NetworkStream stream = connection.GetStream();
+		var headers = await ReadUpgrade(stream);
+		Check(headers["Authorization"] == "Bearer local-test-value", "bearer authorization");
+		string accept = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+		await stream.WriteAsync(Encoding.ASCII.GetBytes(
+			$"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"));
+		using WebSocket server = WebSocket.CreateFromStream(stream, isServer: true, subProtocol: null, keepAliveInterval: Timeout.InfiniteTimeSpan);
+		byte[] frame = new byte[4096];
+		var read = await server.ReceiveAsync(frame.AsMemory(), CancellationToken.None);
+		Check(Encoding.UTF8.GetString(frame, 0, read.Count) == LiveEvent.LanguageMessage("vi"), "the language first over a real socket");
+		model.Run(live.Close);
+		read = await server.ReceiveAsync(frame.AsMemory(), CancellationToken.None);
+		Check(Encoding.UTF8.GetString(frame, 0, read.Count) == LiveEvent.CloseMessage, "close asked for over a real socket");
+		await SendText(server, """{"type":"session.output_transcript.delta","delta":"xin chào"}""");
+		await SendText(server, """{"type":"session.closed"}""");
+		await server.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
+		read = await server.ReceiveAsync(frame.AsMemory(), CancellationToken.None);
+		Check(read.MessageType == WebSocketMessageType.Close, "the client answers the close handshake");
+	}
 }
 
-static async Task LoopbackAuthFailure()
+static async Task LoopbackRefused()
 {
-    using var listener = new TcpListener(IPAddress.Loopback, 0);
-    listener.Start();
-    await using var live = new LiveSession("local-test-value", "vi", LoopbackEndpoint(listener));
-    var events = new ConcurrentQueue<StreamingSpeechEvent>();
-    live.EventReceived += events.Enqueue;
-    Task start = live.StartAsync();
-    using TcpClient connection = await listener.AcceptTcpClientAsync();
-    await using NetworkStream stream = connection.GetStream();
-    await ReadUpgrade(stream);
-    await stream.WriteAsync("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray());
-    await Throws<InvalidOperationException>(start);
-    Check(events.OfType<StreamingSpeechEvent.Failed>().Single().Code == "invalid_api_key", "Handshake errors must retain authorization status.");
+	using var listener = new TcpListener(IPAddress.Loopback, 0);
+	listener.Start();
+	using var model = new ModelContext("kiểm thử");
+	var events = new EventLog<LiveEvent>();
+	var live = new LiveSession("local-test-value", "vi", On(model), url: Endpoint(listener));
+	model.Run(() => { live.OnEvent = events.Add; live.Open(); });
+	using TcpClient connection = await listener.AcceptTcpClientAsync();
+	await using NetworkStream stream = connection.GetStream();
+	await ReadUpgrade(stream);
+	await stream.WriteAsync("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray());
+	await events.Wait(2);
+	Check(events.All[0] is LiveEvent.Failed { Code: "invalid_api_key" }, "401 on upgrade: " + string.Join(",", events.All));
 }
 
-static Uri LoopbackEndpoint(TcpListener listener) =>
-    new($"ws://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/v1/realtime/translations?model=gpt-realtime-translate");
+static string Endpoint(TcpListener listener) =>
+	$"ws://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/v1/realtime/translations?model=gpt-realtime-translate";
 
 static async Task<Dictionary<string, string>> ReadUpgrade(NetworkStream stream)
 {
-    using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-    string? request = await reader.ReadLineAsync();
-    Check(request == "GET /v1/realtime/translations?model=gpt-realtime-translate HTTP/1.1", "Wrong request URI.");
-    var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-    while (await reader.ReadLineAsync() is { Length: > 0 } line)
-    {
-        int colon = line.IndexOf(':');
-        headers.Add(line[..colon], line[(colon + 1)..].Trim());
-    }
-    Check(headers["Authorization"] == "Bearer local-test-value", "Missing bearer authorization.");
-    return headers;
+	using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+	string? request = await reader.ReadLineAsync();
+	Check(request == "GET /v1/realtime/translations?model=gpt-realtime-translate HTTP/1.1", "request line: " + request);
+	var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+	while (await reader.ReadLineAsync() is { Length: > 0 } line)
+	{
+		int colon = line.IndexOf(':');
+		headers[line[..colon]] = line[(colon + 1)..].Trim();
+	}
+	return headers;
 }
 
-static ValueTask SendText(WebSocket socket, string text) => socket.SendAsync(
-    Encoding.UTF8.GetBytes(text).AsMemory(), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
+static ValueTask SendText(WebSocket socket, string text) =>
+	socket.SendAsync(Encoding.UTF8.GetBytes(text).AsMemory(), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
 
-static async Task Throws<T>(Task task) where T : Exception
+static async Task Until(Func<bool> condition)
 {
-    try { await task; }
-    catch (T) { return; }
-    throw new InvalidOperationException($"Expected {typeof(T).Name}.");
+	for (int i = 0; i < 300 && !condition(); i++) await Task.Delay(10);
+	Check(condition(), "timed out waiting");
 }
+
+static Action<Action> On(ModelContext model) => action => model.Post(_ => action(), null);
 
 static void Check(bool condition, string message)
 {
-    if (!condition) throw new InvalidOperationException(message);
+	if (!condition) throw new InvalidOperationException(message);
 }
 
+/// <summary>Events told on the meeting's thread, read from the test's.</summary>
+sealed class EventLog<T>
+{
+	private readonly List<T> _items = new();
+
+	public void Add(T item)
+	{
+		lock (_items) _items.Add(item);
+	}
+
+	public List<T> All
+	{
+		get { lock (_items) return _items.ToList(); }
+	}
+
+	public async Task Wait(int count)
+	{
+		for (int i = 0; i < 500 && All.Count < count; i++) await Task.Delay(10);
+		if (All.Count < count) throw new InvalidOperationException($"{All.Count} of {count} events: " + string.Join(",", All));
+	}
+}
+
+/// <summary>A socket whose server is the test: what it says is fed, what the app sends is taken.</summary>
 sealed class ScriptSocket : WebSocket
 {
-    private readonly Channel<(byte[] Data, bool End)> incoming = Channel.CreateUnbounded<(byte[], bool)>();
-    private readonly Channel<(WebSocketMessageType Type, byte[] Data)> outgoing = Channel.CreateUnbounded<(WebSocketMessageType, byte[])>();
-    private volatile WebSocketState state = WebSocketState.Open;
-    public bool BlockWrites { get; set; }
-    public bool CloseSent { get; private set; }
-    public TaskCompletionSource WriteEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public override WebSocketState State => state;
-    public override WebSocketCloseStatus? CloseStatus => null;
-    public override string? CloseStatusDescription => null;
-    public override string? SubProtocol => null;
+	private readonly Channel<(byte[] Data, bool End, WebSocketMessageType Type)> _incoming = Channel.CreateUnbounded<(byte[], bool, WebSocketMessageType)>();
+	private readonly Channel<(WebSocketMessageType Type, byte[] Data)> _outgoing = Channel.CreateUnbounded<(WebSocketMessageType, byte[])>();
+	private volatile WebSocketState _state = WebSocketState.Open;
+	public bool BlockWrites { get; set; }
+	public override WebSocketState State => _state;
+	public override WebSocketCloseStatus? CloseStatus => null;
+	public override string? CloseStatusDescription => null;
+	public override string? SubProtocol => null;
 
-    public void Feed(string text, bool splitInsideUtf8 = false)
-    {
-        byte[] data = Encoding.UTF8.GetBytes(text);
-        if (!splitInsideUtf8) { Feed(data); return; }
-        int cut = Array.FindIndex(data, b => b > 127) + 1;
-        Feed(data[..cut], endOfMessage: false);
-        Feed(data[cut..]);
-    }
+	public void Feed(string text, bool splitInsideUtf8 = false)
+	{
+		byte[] data = Encoding.UTF8.GetBytes(text);
+		if (!splitInsideUtf8)
+		{
+			_incoming.Writer.TryWrite((data, true, WebSocketMessageType.Text));
+			return;
+		}
+		int cut = Array.FindIndex(data, b => b > 127) + 1;
+		_incoming.Writer.TryWrite((data[..cut], false, WebSocketMessageType.Text));
+		_incoming.Writer.TryWrite((data[cut..], true, WebSocketMessageType.Text));
+	}
 
-    public void Feed(byte[] bytes, bool endOfMessage = true) => incoming.Writer.TryWrite((bytes, endOfMessage));
-    public ValueTask<(WebSocketMessageType Type, byte[] Data)> Take() => outgoing.Reader.ReadAsync();
+	public void FeedClose() => _incoming.Writer.TryWrite((Array.Empty<byte>(), true, WebSocketMessageType.Close));
 
-    public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
-    {
-        var message = await incoming.Reader.ReadAsync(cancellationToken);
-        message.Data.AsSpan().CopyTo(buffer.AsSpan());
-        return new WebSocketReceiveResult(message.Data.Length, WebSocketMessageType.Text, message.End);
-    }
+	public void Break() => _incoming.Writer.TryComplete(new WebSocketException("reset"));
 
-    public override async Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
-    {
-        if (BlockWrites)
-        {
-            WriteEntered.TrySetResult();
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-        }
-        await outgoing.Writer.WriteAsync((messageType, buffer.ToArray()), cancellationToken);
-    }
+	public ValueTask<(WebSocketMessageType Type, byte[] Data)> Take() => _outgoing.Reader.ReadAsync();
 
-    public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
-    {
-        CloseSent = true;
-        state = WebSocketState.CloseSent;
-        return Task.CompletedTask;
-    }
+	public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancel)
+	{
+		(byte[] Data, bool End, WebSocketMessageType Type) message;
+		try
+		{
+			message = await _incoming.Reader.ReadAsync(cancel);
+		}
+		catch (ChannelClosedException closed) when (closed.InnerException is WebSocketException broken)
+		{
+			throw broken;
+		}
+		message.Data.AsSpan().CopyTo(buffer.AsSpan());
+		if (message.Type == WebSocketMessageType.Close) _state = WebSocketState.CloseReceived;
+		return new WebSocketReceiveResult(message.Data.Length, message.Type, message.End);
+	}
 
-    public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) =>
-        CloseOutputAsync(closeStatus, statusDescription, cancellationToken);
+	public override async Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType type, bool endOfMessage, CancellationToken cancel)
+	{
+		if (BlockWrites) await Task.Delay(Timeout.InfiniteTimeSpan, cancel);
+		await _outgoing.Writer.WriteAsync((type, buffer.ToArray()), cancel);
+	}
 
-    public override void Abort() => state = WebSocketState.Aborted;
-    public override void Dispose() => state = WebSocketState.Closed;
+	public override Task CloseOutputAsync(WebSocketCloseStatus status, string? description, CancellationToken cancel)
+	{
+		_state = WebSocketState.CloseSent;
+		return Task.CompletedTask;
+	}
+
+	public override Task CloseAsync(WebSocketCloseStatus status, string? description, CancellationToken cancel) => CloseOutputAsync(status, description, cancel);
+	public override void Abort() => _state = WebSocketState.Aborted;
+	public override void Dispose() => _state = WebSocketState.Closed;
 }

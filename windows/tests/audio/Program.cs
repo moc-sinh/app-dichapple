@@ -1,59 +1,103 @@
 using System;
-using System.Reflection;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using TransLinguaWindows;
+using TransLinguaWindows.Conversation;
 
-// Contracts that can be checked in CI without a microphone, speakers, account or API call.
-using var audio = new WindowsConversationAudio();
-using var canceled = new CancellationTokenSource();
-canceled.Cancel();
-await Expect<OperationCanceledException>(() => audio.PlayAsync(new byte[2], canceled.Token));
-await Expect<OperationCanceledException>(() => audio.SpeakAsync("Kiểm thử", "vi", canceled.Token));
-await Expect<ArgumentException>(() => audio.PlayAsync(new byte[1], CancellationToken.None));
-audio.StopCapture();
-audio.StopPlayback();
-await audio.PlayAsync(Array.Empty<byte>(), CancellationToken.None);
-await audio.SpeakAsync("", "vi", CancellationToken.None);
-await CheckQueue(audio);
-audio.Dispose();
-audio.Dispose();
-await Expect<ObjectDisposedException>(() => audio.PlayAsync(new byte[2], CancellationToken.None));
-Console.WriteLine("Windows conversation audio contracts passed (no devices opened).");
-
-WindowChecks.Run();
-Console.WriteLine("Windows conversation WPF and credential contracts passed (fake services, no devices opened).");
-
-static async Task CheckQueue(WindowsConversationAudio audio)
+// Windows' sound for Hội thoại: the microphone is never opened; only silence is played (inaudible),
+// so the checks pass with or without a speaker.
+int failed = 0;
+void Check(bool ok, string name)
 {
-    // Use the two playback entry points' shared scheduling path with fake work instead of speakers.
-    MethodInfo queue = typeof(WindowsConversationAudio).GetMethod("PlaySeriallyAsync", BindingFlags.Instance | BindingFlags.NonPublic)
-        ?? throw new Exception("The shared playback scheduling path is missing.");
-    Task Enqueue(Action<CancellationToken> operation) => (Task)queue.Invoke(audio, new object[] { operation, CancellationToken.None })!;
-    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    Task playing = Enqueue(cancel =>
+    Console.WriteLine((ok ? "PASS " : "FAIL ") + name);
+    if (!ok) failed++;
+}
+
+static bool Within(Func<bool> condition, int milliseconds)
+{
+    var clock = Stopwatch.StartNew();
+    while (!condition() && clock.ElapsedMilliseconds < milliseconds) Thread.Sleep(10);
+    return condition();
+}
+
+using (var audio = new WindowsConversationAudio())
+{
+    Check(!audio.CancelsEcho, "no echo cancelling: the room is muted while the computer speaks");
+
+    var order = new List<int>();
+    int caller = Environment.CurrentManagedThreadId;
+    int? worker = null;
+    var all = new ManualResetEventSlim();
+    for (int i = 0; i < 5; i++)
     {
-        started.SetResult();
-        cancel.WaitHandle.WaitOne(3000);
-        cancel.ThrowIfCancellationRequested();
-    });
-    await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
-    Task waiting = Enqueue(_ => throw new InvalidOperationException("Canceled queued audio should never reach the speaker."));
+        int n = i;
+        audio.OnAudioThread(() =>
+        {
+            lock (order) order.Add(n);
+            worker ??= Environment.CurrentManagedThreadId;
+            if (n == 4) all.Set();
+        });
+    }
+    Check(all.Wait(2000) && string.Join(",", order) == "0,1,2,3,4" && worker != caller, "work for the audio thread runs in order, off the caller's thread");
+
+    var heard = new ManualResetEventSlim();
+    audio.Play(new byte[Pcm.Rate / 2 * 2], heard.Set);
+    Check(heard.Wait(4000), "half a second of silence is heard (or let go of without a speaker)");
+    Check(Within(() => audio.Backlog < 0.01, 1000), $"nothing left to hear: {audio.Backlog:0.00} s");
+
+    var dropped = new ManualResetEventSlim();
+    audio.Play(new byte[Pcm.Rate * 2 * 10], dropped.Set);
+    Thread.Sleep(150);
     audio.StopPlayback();
-    await Expect<OperationCanceledException>(() => playing.WaitAsync(TimeSpan.FromSeconds(3)));
-    await Expect<OperationCanceledException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(3)));
-    await audio.PlayAsync(Array.Empty<byte>(), CancellationToken.None);
+    Check(audio.Backlog < 0.01, $"stopped: nothing counted as waiting ({audio.Backlog:0.00} s)");
+    Check(dropped.Wait(1500), "stopped: ten seconds of sound are let go of at once");
+
+    var afterStop = new ManualResetEventSlim();
+    audio.Play(new byte[4_800], afterStop.Set);
+    Check(afterStop.Wait(3000), "sound given right after a stop is still played");
+
+    audio.SetRate(5f);
+    audio.SetRate(float.NaN);
+    audio.SetRate(1.35f);
+    var faster = new ManualResetEventSlim();
+    var odd = new ManualResetEventSlim();
+    audio.Play(new byte[Pcm.Rate], faster.Set);
+    audio.Play(new byte[3], odd.Set);
+    audio.Play(Array.Empty<byte>(), () => { });
+    Check(faster.Wait(3000) && odd.Wait(3000), "faster, an odd byte, nothing at all: each is heard and told");
+    audio.SetRate(1f);
+
+    var alone = new ManualResetEventSlim();
+    audio.PlayAlone(new byte[Pcm.Rate * 2 * 5], alone.Set);
+    Thread.Sleep(100);
+    audio.StopAlone();
+    Check(alone.Wait(1500), "Đọc lại stopped: told at once");
+
+    audio.Stop();
+    audio.SetEchoCancelling(true);
+    audio.Dispose();
+    var late = new ManualResetEventSlim();
+    audio.Play(new byte[960], late.Set);
+    Check(late.Wait(1000), "after closing, sound given is told as done (never left waiting)");
+    bool refused = false;
+    try { audio.Start(false); }
+    catch (ObjectDisposedException) { refused = true; }
+    catch (ConversationAudioException) { refused = true; }
+    Check(refused, "after closing, the microphone is not opened");
+    audio.Dispose();
 }
 
-static async Task Expect<T>(Func<Task> action) where T : Exception
+try
 {
-    try
-    {
-        await action();
-    }
-    catch (T)
-    {
-        return;
-    }
-    throw new Exception($"Expected {typeof(T).Name}.");
+    WindowChecks.Run();
+    Check(true, "the Hội thoại tab: Space, Tôi nói, other tabs, Escape, hiding, closing while the microphone opens, access lost (fake services)");
 }
+catch (Exception error)
+{
+    Check(false, "the Hội thoại tab: " + error.Message);
+}
+
+Console.WriteLine($"{(failed == 0 ? "all" : failed + " failed")}");
+return failed == 0 ? 0 : 1;

@@ -1,497 +1,861 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
-using System.Threading.Channels;
-using System.Threading.Tasks;
 using TransLinguaWindows.Conversation;
 
 namespace TransLinguaWindows;
 
-/// <summary>Default Windows microphone and speakers. Construction does not open a device.</summary>
+/// <summary>
+/// Windows' default microphone and speaker for Hội thoại (winmm), as the phones' audio. The microphone is
+/// read on a thread of its own as Windows fills each buffer, so a busy moment loses nothing; what it hears,
+/// and what the model asks to run there, goes one thing at a time, in order, to the audio thread. The
+/// translations play one after another on a speaker kept open, without a gap, read faster (the pitch
+/// kept) while behind. Windows' microphone does not take the computer's voice out (<see cref="CancelsEcho"/>
+/// is false). Construction opens no device and starts no thread.
+/// </summary>
 public sealed class WindowsConversationAudio : IConversationAudio
 {
-    private const uint DefaultDevice = uint.MaxValue;
-    private const int FrameSamples = Pcm.Rate / 25;
-    private const int FrameBytes = FrameSamples * sizeof(short);
-    private const uint HeaderDone = 1;
-    private const uint InvalidHandle = 5;
-    private static readonly uint HeaderSize = (uint)Marshal.SizeOf<WaveHeader>();
+	private const uint WaveMapper = uint.MaxValue;
+	private const uint CallbackEvent = 0x0005_0000;
+	private const uint HeaderDone = 1;
+	private const uint NoError = 0;
+	private const uint InvalidHandle = 5;
+	private static readonly uint HeaderSize = (uint)Marshal.SizeOf<WaveHeader>();
 
-    private readonly object _gate = new();
-    private readonly object _deliveryGate = new();
-    private readonly SemaphoreSlim _speaker = new(1, 1);
-    private CancellationTokenSource _playback = new();
-    private Capture? _capture;
-    private int _captureGeneration;
-    private bool _disposed;
+	private readonly object _gate = new();
+	private readonly BlockingCollection<Action> _work = new();
+	private Thread? _worker;
+	private readonly Player _player = new("MSTrans loa");
+	private readonly Player _alone = new("MSTrans loa đọc lại");
+	private Capture? _capture;
+	private volatile Action<short[]>? _onSamples;
+	private volatile Action<string>? _onFailure;
+	private bool _disposed;
 
-    public event Action<short[]>? Samples;
-    public event Action? CaptureFailed;
+	public Action<short[]>? OnSamples
+	{
+		get => _onSamples;
+		set => _onSamples = value;
+	}
 
-    public void StartCapture()
-    {
-        lock (_deliveryGate)
-        lock (_gate)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_capture != null)
-                return;
-            WaveFormat format = WaveFormat.Pcm24k;
-            CheckCapture(waveInOpen(out nint handle, DefaultDevice, ref format, 0, 0, 0));
-            var capture = new Capture(handle, ++_captureGeneration);
-            try
-            {
-                for (int index = 0; index < 6; index++)
-                {
-                    var buffer = new WaveBuffer(FrameBytes);
-                    capture.Buffers.Enqueue(buffer);
-                    CheckCapture(waveInPrepareHeader(handle, buffer.Header, HeaderSize));
-                    buffer.Prepared = true;
-                    CheckCapture(waveInAddBuffer(handle, buffer.Header, HeaderSize));
-                }
-                CheckCapture(waveInStart(handle));
-                _capture = capture;
-                _ = Task.Run(() => ReadMicrophoneAsync(capture));
-                _ = Task.Run(() => DeliverFramesAsync(capture));
-            }
-            catch
-            {
-                if (_capture == capture)
-                    _capture = null;
-                capture.Release();
-                throw;
-            }
-        }
-    }
+	public Action<string>? OnFailure
+	{
+		get => _onFailure;
+		set => _onFailure = value;
+	}
 
-    public void StopCapture()
-    {
-        lock (_gate)
-        {
-            _captureGeneration++;
-            ReleaseCapture();
-        }
-    }
+	public bool CancelsEcho => false;
 
-    private void ReleaseCapture()
-    {
-        Capture? capture = _capture;
-        _capture = null;
-        capture?.Release();
-    }
+	public double Backlog => _player.Backlog;
 
-    private async Task ReadMicrophoneAsync(Capture capture)
-    {
-        long lastFrame = Stopwatch.GetTimestamp();
-        while (true)
-        {
-            await Task.Delay(16).ConfigureAwait(false);
-            lock (_gate)
-            {
-                if (_capture != capture)
-                    return;
+	public void Start(bool echoCancelling)
+	{
+		lock (_gate)
+		{
+			ObjectDisposedException.ThrowIf(_disposed, this);
+			if (_capture != null) return;
+			StartWorker();
+			var capture = new Capture(this);
+			capture.Open();
+			_capture = capture;
+		}
+	}
 
-                try
-                {
-                    // Read in driver order, including when completions wrap around the ring.
-                    while (capture.Buffers.TryPeek(out WaveBuffer? buffer) && buffer.IsDone)
-                    {
-                        int count = checked((int)buffer.Value.BytesRecorded) / sizeof(short);
-                        if (count > FrameSamples)
-                            throw new InvalidOperationException("Windows trả về khung âm thanh không hợp lệ.");
-                        if (count > 0)
-                        {
-                            var samples = new short[count];
-                            Marshal.Copy(buffer.Data, samples, 0, count);
-                            if (!capture.Frames.Writer.TryWrite(samples))
-                                throw new InvalidOperationException("Ứng dụng không theo kịp âm thanh từ micrô.");
-                            lastFrame = Stopwatch.GetTimestamp();
-                        }
-                        CheckCapture(waveInAddBuffer(capture.Handle, buffer.Header, HeaderSize));
-                        capture.Buffers.Enqueue(capture.Buffers.Dequeue());
-                    }
+	/// <summary>Windows' microphone has no echo cancelling to turn on or off.</summary>
+	public void SetEchoCancelling(bool on)
+	{
+	}
 
-                    if (Stopwatch.GetElapsedTime(lastFrame) > TimeSpan.FromSeconds(3))
-                        throw new InvalidOperationException("Micrô ngừng gửi âm thanh.");
-                }
-                catch (Exception error)
-                {
-                    DiagnosticLog.Error("conversation.capture", error);
-                    ReleaseCapture();
-                    break;
-                }
-            }
-        }
+	/// <summary>The microphone closes once the sound it had is read and handed on (the audio thread gets it before anything asked after).</summary>
+	public void Stop()
+	{
+		Capture? capture;
+		lock (_gate)
+		{
+			capture = _capture;
+			_capture = null;
+		}
+		capture?.Stop();
+	}
 
-        if (capture.Generation == Volatile.Read(ref _captureGeneration))
-            CaptureFailed?.Invoke();
-    }
+	public void OnAudioThread(Action block)
+	{
+		lock (_gate)
+		{
+			if (_disposed) return;
+			StartWorker();
+		}
+		Hand(block);
+	}
 
-    private async Task DeliverFramesAsync(Capture capture)
-    {
-        await foreach (short[] frame in capture.Frames.Reader.ReadAllAsync().ConfigureAwait(false))
-        {
-            lock (_deliveryGate)
-            {
-                if (capture.Closed || capture.Generation != Volatile.Read(ref _captureGeneration))
-                    return;
-                // A new capture waits out the previous frame delivery. StopCapture only takes _gate.
-                Samples?.Invoke(frame);
-            }
-        }
-    }
+	public void Play(byte[] pcm, Action done) => _player.Play(pcm, done);
 
-    public Task PlayAsync(byte[] pcm, CancellationToken token)
-    {
-        ArgumentNullException.ThrowIfNull(pcm);
-        if (pcm.Length % sizeof(short) != 0)
-            throw new ArgumentException("Âm thanh phải đủ mẫu PCM 16 bit.", nameof(pcm));
-        return PlaySeriallyAsync(cancel => PlayPcm(pcm, cancel), token);
-    }
+	public void SetRate(float rate) => _player.SetRate(rate);
 
-    public Task SpeakAsync(string text, string language, CancellationToken token) =>
-        PlaySeriallyAsync(cancel => Speak(text, language, cancel), token);
+	public void StopPlayback() => _player.Stop();
 
-    private async Task PlaySeriallyAsync(Action<CancellationToken> play, CancellationToken token)
-    {
-        CancellationTokenSource linked;
-        lock (_gate)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            linked = CancellationTokenSource.CreateLinkedTokenSource(token, _playback.Token);
-        }
-        using (linked)
-        {
-            // Native PCM and SAPI share one output lane. Cancellation drops queued audio as well.
-            await _speaker.WaitAsync(linked.Token).ConfigureAwait(false);
-            try
-            {
-                await Task.Run(() => play(linked.Token), linked.Token).ConfigureAwait(false);
-            }
-            finally
-            {
-                _speaker.Release();
-            }
-        }
-    }
+	public void PlayAlone(byte[] pcm, Action done)
+	{
+		_alone.Stop();
+		_alone.Play(pcm, done);
+	}
 
-    public void StopPlayback()
-    {
-        lock (_gate)
-        {
-            if (_disposed)
-                return;
-            _playback.Cancel();
-            _playback.Dispose();
-            _playback = new CancellationTokenSource();
-        }
-    }
+	public void StopAlone() => _alone.Stop();
 
-    public void Dispose()
-    {
-        lock (_gate)
-        {
-            if (_disposed)
-                return;
-            _disposed = true;
-            _captureGeneration++;
-            ReleaseCapture();
-            _playback.Cancel();
-            _playback.Dispose();
-        }
-    }
+	public void Dispose()
+	{
+		Capture? capture;
+		Thread? worker;
+		lock (_gate)
+		{
+			if (_disposed) return;
+			_disposed = true;
+			capture = _capture;
+			_capture = null;
+			worker = _worker;
+		}
+		capture?.Stop();
+		_player.Dispose();
+		_alone.Dispose();
+		_work.CompleteAdding();
+		if (worker != null && worker != Thread.CurrentThread) worker.Join(TimeSpan.FromSeconds(1));
+	}
 
-    private static void PlayPcm(byte[] pcm, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        if (pcm.Length == 0)
-            return;
-        WaveFormat format = WaveFormat.Pcm24k;
-        CheckPlayback(waveOutOpen(out nint handle, DefaultDevice, ref format, 0, 0, 0));
-        WaveBuffer? buffer = null;
-        try
-        {
-            buffer = new WaveBuffer(pcm.Length);
-            Marshal.Copy(pcm, 0, buffer.Data, pcm.Length);
-            CheckPlayback(waveOutPrepareHeader(handle, buffer.Header, HeaderSize));
-            buffer.Prepared = true;
-            CheckPlayback(waveOutWrite(handle, buffer.Header, HeaderSize));
-            long started = Stopwatch.GetTimestamp();
-            TimeSpan deadline = TimeSpan.FromSeconds(Pcm.Seconds(pcm) + 5);
-            while (!buffer.IsDone)
-            {
-                token.ThrowIfCancellationRequested();
-                if (Stopwatch.GetElapsedTime(started) > deadline)
-                    throw new ConversationAudioException("Loa Windows ngừng phát âm thanh. Kiểm tra thiết bị đầu ra rồi thử lại.");
-                token.WaitHandle.WaitOne(15);
-            }
-            token.ThrowIfCancellationRequested();
-        }
-        finally
-        {
-            waveOutReset(handle);
-            bool unprepared = buffer == null || !buffer.Prepared || waveOutUnprepareHeader(handle, buffer.Header, HeaderSize) == 0;
-            uint closed = waveOutClose(handle);
-            if (unprepared || closed == 0 || closed == InvalidHandle)
-                buffer?.Free();
-        }
-    }
+	private void StartWorker()
+	{
+		if (_worker != null) return;
+		_worker = new Thread(Work) { IsBackground = true, Name = "MSTrans âm thanh" };
+		_worker.Start();
+	}
 
-    private static void Speak(string text, string language, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(text))
-            return;
+	private void Work()
+	{
+		foreach (Action action in _work.GetConsumingEnumerable())
+		{
+			try
+			{
+				action();
+			}
+			catch (Exception error)
+			{
+				DiagnosticLog.Error("conversation.audio", error);
+			}
+		}
+	}
 
-        const int AsyncSpeak = 1;
-        const int Purge = 2;
-        const int PlainText = 16;
-        Type? type = Type.GetTypeFromProgID("SAPI.SpVoice");
-        if (type == null)
-            throw new ConversationAudioException("Windows chưa có bộ giọng đọc. Cài giọng nói trong Cài đặt Windows hoặc đổi giọng đọc.");
-        object? voiceObject = null;
-        object? voices = null;
-        object? selected = null;
-        try
-        {
-            voiceObject = Activator.CreateInstance(type)!;
-            dynamic voice = voiceObject;
-            voices = voice.GetVoices("", "");
-            dynamic installed = voices;
-            int best = 0;
-            for (int index = 0; index < (int)installed.Count; index++)
-            {
-                token.ThrowIfCancellationRequested();
-                object candidate = installed.Item(index);
-                try
-                {
-                    string languages;
-                    try { languages = (string)((dynamic)candidate).GetAttribute("Language"); }
-                    catch (COMException) { continue; }
-                    int fit = VoiceMatch(language, languages);
-                    if (fit > best)
-                    {
-                        ReleaseCom(selected);
-                        selected = candidate;
-                        candidate = null;
-                        best = fit;
-                    }
-                }
-                finally
-                {
-                    ReleaseCom(candidate);
-                }
-            }
-            if (selected == null)
-                throw new ConversationAudioException($"Windows chưa có giọng đọc cho {ConversationLanguage.DisplayName(language)}. Cài giọng nói trong Cài đặt Windows hoặc đổi giọng đọc.");
+	private void Hand(Action action)
+	{
+		try
+		{
+			_work.Add(action);
+		}
+		catch (InvalidOperationException)
+		{
+			// Closed: nothing more runs.
+		}
+	}
 
-            voice.Voice = selected;
-            token.ThrowIfCancellationRequested();
-            voice.Speak(text, AsyncSpeak | Purge | PlainText);
-            long started = Stopwatch.GetTimestamp();
-            TimeSpan deadline = TimeSpan.FromSeconds(Math.Clamp(text.Length / 6.0 + 8, 15, 120));
-            bool finished = false;
-            try
-            {
-                while (!(bool)voice.WaitUntilDone(45))
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (Stopwatch.GetElapsedTime(started) > deadline)
-                        throw new ConversationAudioException("Giọng Windows dừng giữa chừng. Kiểm tra loa hoặc thử giọng đọc khác.");
-                }
-                finished = true;
-                token.ThrowIfCancellationRequested();
-            }
-            finally
-            {
-                if (!finished || token.IsCancellationRequested)
-                {
-                    try { voice.Speak("", AsyncSpeak | Purge | PlainText); }
-                    catch (COMException) { }
-                }
-            }
-        }
-        catch (COMException error)
-        {
-            throw new ConversationAudioException("Windows không phát được giọng đọc. Kiểm tra loa hoặc đổi giọng đọc.", error);
-        }
-        finally
-        {
-            ReleaseCom(selected);
-            ReleaseCom(voices);
-            ReleaseCom(voiceObject);
-        }
-    }
+	/// <summary>The microphone's sound, to whoever listens at the time it gets there.</summary>
+	private void Heard(short[] samples) => Hand(() => _onSamples?.Invoke(samples));
 
-    private static int VoiceMatch(string requested, string languageIds)
-    {
-        int best = 0;
-        foreach (string id in languageIds.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            if (!int.TryParse(id, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int lcid))
-                continue;
-            CultureInfo culture;
-            try { culture = CultureInfo.GetCultureInfo(lcid); }
-            catch (CultureNotFoundException) { continue; }
+	private void Failed(Capture capture, string message)
+	{
+		lock (_gate)
+		{
+			if (_capture != capture) return;
+			_capture = null;
+		}
+		try
+		{
+			_onFailure?.Invoke(message);
+		}
+		catch (Exception error)
+		{
+			DiagnosticLog.Error("conversation.capture", error);
+		}
+	}
 
-            if (culture.Name.Equals(requested, StringComparison.OrdinalIgnoreCase))
-                return 3;
-            string root = requested.Split('-')[0];
-            if (!culture.TwoLetterISOLanguageName.Equals(root, StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (root.Equals("zh", StringComparison.OrdinalIgnoreCase))
-            {
-                bool wantsTraditional = requested.Contains("Hant", StringComparison.OrdinalIgnoreCase) || requested is "zh-TW" or "zh-HK" or "zh-MO";
-                bool hasTraditional = culture.Parent.Name == "zh-Hant" || culture.Name is "zh-Hant" or "zh-TW" or "zh-HK" or "zh-MO";
-                if (wantsTraditional != hasTraditional)
-                    continue;
-            }
-            best = Math.Max(best, culture.Parent.Name.Equals(requested, StringComparison.OrdinalIgnoreCase) ? 2 : 1);
-        }
-        return best;
-    }
+	private static string CaptureProblem(uint result) => result switch
+	{
+		2 or 6 => "Không thấy micrô. Cắm micrô (hoặc bật micrô trong Cài đặt Windows › Âm thanh) rồi bấm Nghe.",
+		4 => "Micrô đang được ứng dụng khác dùng riêng. Đóng ứng dụng đó rồi bấm Nghe.",
+		_ => $"Không mở được micrô (mã Windows {result}). Kiểm tra micrô và quyền micrô của ứng dụng máy tính trong Cài đặt Windows › Quyền riêng tư › Micrô.",
+	};
 
-    private static void ReleaseCom(object? value)
-    {
-        if (value != null && Marshal.IsComObject(value))
-            Marshal.ReleaseComObject(value);
-    }
+	/// <summary>The microphone, open: twelve buffers of 40 ms, given back to Windows as soon as read.</summary>
+	private sealed class Capture
+	{
+		private const int BufferSamples = Pcm.Rate / 25;
+		private const int Buffers = 12;
+		private static readonly TimeSpan Silent = TimeSpan.FromSeconds(3);
+		private static readonly TimeSpan LastWait = TimeSpan.FromMilliseconds(120);
 
-    private static void CheckCapture(uint result)
-    {
-        if (result != 0)
-            throw new ConversationAudioException($"Không mở hoặc đọc được micrô (mã Windows {result}). Kiểm tra micrô và quyền truy cập của ứng dụng desktop.");
-    }
+		private readonly WindowsConversationAudio _owner;
+		private readonly AutoResetEvent _event = new(false);
+		private readonly Queue<WaveBuffer> _ring = new();
+		private readonly List<WaveBuffer> _all = new();
+		private nint _handle;
+		private Thread? _thread;
+		private volatile bool _stopping;
 
-    private static void CheckPlayback(uint result)
-    {
-        if (result != 0)
-            throw new ConversationAudioException($"Không phát được âm thanh (mã Windows {result}). Kiểm tra loa mặc định.");
-    }
+		public Capture(WindowsConversationAudio owner)
+		{
+			_owner = owner;
+		}
 
-    private sealed class Capture(nint handle, int generation)
-    {
-        public nint Handle { get; } = handle;
-        public int Generation { get; } = generation;
-        public Queue<WaveBuffer> Buffers { get; } = new();
-        public Channel<short[]> Frames { get; } = Channel.CreateBounded<short[]>(new BoundedChannelOptions(16)
-        {
-            SingleReader = true,
-            SingleWriter = true
-        });
-        public volatile bool Closed;
+		public void Open()
+		{
+			WaveFormat format = WaveFormat.Pcm24k;
+			uint opened = waveInOpen(out nint handle, WaveMapper, ref format, _event.SafeWaitHandle.DangerousGetHandle(), 0, CallbackEvent);
+			if (opened != NoError) throw new ConversationAudioException(CaptureProblem(opened));
+			_handle = handle;
+			try
+			{
+				for (int index = 0; index < Buffers; index++)
+				{
+					var buffer = new WaveBuffer(BufferSamples * sizeof(short));
+					_all.Add(buffer);
+					Queue(buffer);
+				}
+				Check(waveInStart(_handle));
+			}
+			catch
+			{
+				Close();
+				throw;
+			}
+			_thread = new Thread(Run) { IsBackground = true, Name = "MSTrans micrô", Priority = ThreadPriority.AboveNormal };
+			_thread.Start();
+		}
 
-        public void Release()
-        {
-            if (Closed)
-                return;
-            Closed = true;
-            Frames.Writer.TryComplete();
-            waveInReset(Handle);
-            foreach (WaveBuffer buffer in Buffers)
-            {
-                if (buffer.Prepared && waveInUnprepareHeader(Handle, buffer.Header, HeaderSize) == 0)
-                    buffer.Prepared = false;
-            }
-            uint closed = waveInClose(Handle);
-            foreach (WaveBuffer buffer in Buffers)
-            {
-                // A failing driver may still own a prepared buffer. Only release memory it returned.
-                if (!buffer.Prepared || closed == 0 || closed == InvalidHandle)
-                    buffer.Free();
-            }
-        }
-    }
+		public void Stop()
+		{
+			_stopping = true;
+			_event.Set();
+			Thread? thread = _thread;
+			if (thread != null && thread != Thread.CurrentThread) thread.Join(TimeSpan.FromSeconds(2));
+		}
 
-    private sealed class WaveBuffer
-    {
-        public nint Data { get; }
-        public nint Header { get; }
-        public bool Prepared { get; set; }
-        public WaveHeader Value => Marshal.PtrToStructure<WaveHeader>(Header);
-        public bool IsDone => (Value.Flags & HeaderDone) != 0;
+		private void Run()
+		{
+			string? failure = null;
+			long last = Stopwatch.GetTimestamp();
+			try
+			{
+				while (!_stopping)
+				{
+					_event.WaitOne(100);
+					if (Collect(requeue: !_stopping)) last = Stopwatch.GetTimestamp();
+					else if (!_stopping && Stopwatch.GetElapsedTime(last) > Silent)
+					{
+						failure = "Micrô đã ngắt kết nối hoặc ngừng gửi âm thanh. Kiểm tra thiết bị rồi bấm Nghe để thử lại.";
+						break;
+					}
+				}
+				if (failure == null)
+				{
+					// Stopping: the buffer being filled comes back with what it has (the empty ones stay), and
+					// what was heard goes on before anything asked after.
+					waveInStop(_handle);
+					long stoppedAt = Stopwatch.GetTimestamp();
+					while (_ring.Count > 0 && !_ring.Peek().IsDone && Stopwatch.GetElapsedTime(stoppedAt) < LastWait) _event.WaitOne(10);
+					Collect(requeue: false);
+				}
+			}
+			catch (Exception error)
+			{
+				DiagnosticLog.Error("conversation.capture", error);
+				failure = error is ConversationAudioException ? error.Message
+					: "Micrô đã ngắt kết nối. Kiểm tra thiết bị rồi bấm Nghe để thử lại.";
+			}
+			finally
+			{
+				Close();
+			}
+			if (failure != null && !_stopping) _owner.Failed(this, failure);
+		}
 
-        public WaveBuffer(int bytes)
-        {
-            Data = Marshal.AllocHGlobal(bytes);
-            try
-            {
-                Header = Marshal.AllocHGlobal((int)HeaderSize);
-                Marshal.StructureToPtr(new WaveHeader { Data = Data, BufferLength = checked((uint)bytes) }, Header, false);
-            }
-            catch
-            {
-                Marshal.FreeHGlobal(Header);
-                Marshal.FreeHGlobal(Data);
-                throw;
-            }
-        }
+		/// <summary>Hands on what the filled buffers hold, in order; true when there was sound.</summary>
+		private bool Collect(bool requeue)
+		{
+			bool heard = false;
+			while (_ring.Count > 0 && _ring.Peek().IsDone)
+			{
+				WaveBuffer buffer = _ring.Dequeue();
+				int count = Math.Min((int)buffer.BytesRecorded / sizeof(short), BufferSamples);
+				if (count > 0)
+				{
+					var samples = new short[count];
+					Marshal.Copy(buffer.Data, samples, 0, count);
+					_owner.Heard(samples);
+					heard = true;
+				}
+				if (requeue) Queue(buffer);
+			}
+			return heard;
+		}
 
-        public void Free()
-        {
-            Marshal.FreeHGlobal(Header);
-            Marshal.FreeHGlobal(Data);
-        }
-    }
+		/// <summary>The buffer, emptied, back to Windows to fill.</summary>
+		private void Queue(WaveBuffer buffer)
+		{
+			if (buffer.Prepared && waveInUnprepareHeader(_handle, buffer.Header, HeaderSize) == NoError) buffer.Prepared = false;
+			buffer.Reset(BufferSamples * sizeof(short));
+			Check(waveInPrepareHeader(_handle, buffer.Header, HeaderSize));
+			buffer.Prepared = true;
+			Check(waveInAddBuffer(_handle, buffer.Header, HeaderSize));
+			_ring.Enqueue(buffer);
+		}
 
-    [StructLayout(LayoutKind.Sequential, Pack = 2)]
-    private struct WaveFormat
-    {
-        public ushort Format;
-        public ushort Channels;
-        public uint SamplesPerSecond;
-        public uint BytesPerSecond;
-        public ushort BlockAlignment;
-        public ushort BitsPerSample;
-        public ushort ExtraBytes;
+		private void Close()
+		{
+			if (_handle == 0) return;
+			waveInReset(_handle);
+			bool released = true;
+			foreach (WaveBuffer buffer in _all)
+			{
+				if (buffer.Prepared && waveInUnprepareHeader(_handle, buffer.Header, HeaderSize) == NoError) buffer.Prepared = false;
+				released &= !buffer.Prepared;
+			}
+			uint closed = waveInClose(_handle);
+			_handle = 0;
+			// A failing driver may still hold a buffer: only what it gave back is freed.
+			if (released && closed is NoError or InvalidHandle)
+			{
+				foreach (WaveBuffer buffer in _all) buffer.Free();
+			}
+			_all.Clear();
+			_ring.Clear();
+		}
 
-        public static WaveFormat Pcm24k => new()
-        {
-            Format = 1, Channels = 1, SamplesPerSecond = Pcm.Rate,
-            BytesPerSecond = Pcm.Rate * sizeof(short), BlockAlignment = sizeof(short), BitsPerSample = 16
-        };
-    }
+		private static void Check(uint result)
+		{
+			if (result != NoError) throw new ConversationAudioException(CaptureProblem(result));
+		}
+	}
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WaveHeader
-    {
-        public nint Data;
-        public uint BufferLength;
-        public uint BytesRecorded;
-        public nuint User;
-        public uint Flags;
-        public uint Loops;
-        public nint Next;
-        public nuint Reserved;
-    }
+	/// <summary>
+	/// A speaker that plays what it is given one after another, without a gap: a tenth of a second at a
+	/// time, three ahead, through <see cref="SpeechStretcher"/> at the rate asked. Opened when there is
+	/// something to play, closed after a few quiet seconds.
+	/// </summary>
+	private sealed class Player : IDisposable
+	{
+		private const int BufferSamples = Pcm.Rate / 10;
+		private const int Ahead = 3;
+		private const int Pool = Ahead + 1;
+		private static readonly TimeSpan Quiet = TimeSpan.FromSeconds(5);
+		private static readonly TimeSpan Retry = TimeSpan.FromSeconds(2);
 
-    [DllImport("winmm.dll")]
-    private static extern uint waveInOpen(out nint handle, uint device, ref WaveFormat format, nint callback, nint instance, uint flags);
-    [DllImport("winmm.dll")]
-    private static extern uint waveInPrepareHeader(nint handle, nint header, uint size);
-    [DllImport("winmm.dll")]
-    private static extern uint waveInUnprepareHeader(nint handle, nint header, uint size);
-    [DllImport("winmm.dll")]
-    private static extern uint waveInAddBuffer(nint handle, nint header, uint size);
-    [DllImport("winmm.dll")]
-    private static extern uint waveInStart(nint handle);
-    [DllImport("winmm.dll")]
-    private static extern uint waveInReset(nint handle);
-    [DllImport("winmm.dll")]
-    private static extern uint waveInClose(nint handle);
-    [DllImport("winmm.dll")]
-    private static extern uint waveOutOpen(out nint handle, uint device, ref WaveFormat format, nint callback, nint instance, uint flags);
-    [DllImport("winmm.dll")]
-    private static extern uint waveOutPrepareHeader(nint handle, nint header, uint size);
-    [DllImport("winmm.dll")]
-    private static extern uint waveOutUnprepareHeader(nint handle, nint header, uint size);
-    [DllImport("winmm.dll")]
-    private static extern uint waveOutWrite(nint handle, nint header, uint size);
-    [DllImport("winmm.dll")]
-    private static extern uint waveOutReset(nint handle);
-    [DllImport("winmm.dll")]
-    private static extern uint waveOutClose(nint handle);
+		private sealed class Item(short[] samples, Action done, long end)
+		{
+			public short[] Samples { get; } = samples;
+			public Action Done { get; } = done;
+			/// <summary>Where it ends among all the samples given to play.</summary>
+			public long End { get; } = end;
+			public int Read;
+		}
+
+		private readonly string _name;
+		private readonly object _gate = new();
+		private readonly AutoResetEvent _wake = new(false);
+		// Shared, under _gate.
+		private readonly Queue<Item> _items = new();
+		private readonly List<Item> _playing = new();
+		private readonly List<Item> _dropped = new();
+		private long _queuedEnd;
+		private long _heardEnd;
+		private long _stopAt;
+		private bool _stopRequested;
+		private float _rate = 1f;
+		private bool _disposed;
+		private Thread? _thread;
+		// The speaker's thread only.
+		private readonly SpeechStretcher _stretcher = new();
+		private readonly List<short> _out = new();
+		private readonly short[] _chunk = new short[BufferSamples];
+		/// <summary>Once the sound made reaches `Output`, what was given to play has been heard up to `Input`.</summary>
+		private readonly Queue<(long Output, long Input)> _marks = new();
+		private readonly WaveBuffer?[] _buffers = new WaveBuffer?[Pool];
+		private readonly Queue<WaveBuffer> _queued = new();
+		private long _written;
+		private long _writtenInput;
+		private nint _handle;
+		private long _quietSince;
+		private long _failedAt;
+		private uint _lastFailure;
+
+		public Player(string name)
+		{
+			_name = name;
+		}
+
+		/// <summary>Seconds given to play and not heard yet (as made).</summary>
+		public double Backlog
+		{
+			get
+			{
+				lock (_gate) return (_queuedEnd - _heardEnd) / (double)Pcm.Rate;
+			}
+		}
+
+		public void SetRate(float rate)
+		{
+			lock (_gate) _rate = float.IsFinite(rate) ? Math.Clamp(rate, 1f, 1.35f) : 1f;
+		}
+
+		public void Play(byte[] pcm, Action done)
+		{
+			short[] samples = Pcm.Samples(pcm, pcm.Length / 2 * 2);
+			bool closed;
+			lock (_gate)
+			{
+				closed = _disposed;
+				if (!closed)
+				{
+					_queuedEnd += samples.Length;
+					_items.Enqueue(new Item(samples, done, _queuedEnd));
+					if (_thread == null)
+					{
+						_thread = new Thread(Run) { IsBackground = true, Name = _name, Priority = ThreadPriority.AboveNormal };
+						_thread.Start();
+					}
+				}
+			}
+			if (closed) ThreadPool.QueueUserWorkItem(_ => Call(done));
+			else _wake.Set();
+		}
+
+		/// <summary>What is playing stops, and what waits to play is let go of (each told it is done).</summary>
+		public void Stop()
+		{
+			bool running;
+			lock (_gate)
+			{
+				if (_disposed) return;
+				_dropped.AddRange(_playing);
+				_dropped.AddRange(_items);
+				_items.Clear();
+				_playing.Clear();
+				_stopAt = _queuedEnd;
+				_heardEnd = Math.Max(_heardEnd, _stopAt);
+				_stopRequested = true;
+				running = _thread != null;
+			}
+			if (running) _wake.Set();
+		}
+
+		public void Dispose()
+		{
+			Thread? thread;
+			lock (_gate)
+			{
+				if (_disposed) return;
+				_disposed = true;
+				_dropped.AddRange(_playing);
+				_dropped.AddRange(_items);
+				_items.Clear();
+				_playing.Clear();
+				thread = _thread;
+			}
+			_wake.Set();
+			if (thread != null && thread != Thread.CurrentThread) thread.Join(TimeSpan.FromSeconds(1));
+		}
+
+		private void Run()
+		{
+			while (true)
+			{
+				_wake.WaitOne(_queued.Count > 0 ? 40 : _handle != 0 ? 250 : Timeout.Infinite);
+				List<Item>? dropped = null;
+				bool stop;
+				bool disposed;
+				long stopAt;
+				float rate;
+				lock (_gate)
+				{
+					disposed = _disposed;
+					stop = _stopRequested;
+					_stopRequested = false;
+					stopAt = _stopAt;
+					if (_dropped.Count > 0)
+					{
+						dropped = new List<Item>(_dropped);
+						_dropped.Clear();
+					}
+					rate = _rate;
+				}
+				if (disposed)
+				{
+					try
+					{
+						Close();
+					}
+					catch (Exception error)
+					{
+						DiagnosticLog.Error("conversation.playback", error);
+					}
+					Done(dropped);
+					return;
+				}
+				try
+				{
+					if (stop) Silence(stopAt);
+					Done(dropped);
+					Reap();
+					Fill(rate);
+					Complete();
+					CloseWhenQuiet();
+				}
+				catch (Exception error)
+				{
+					DiagnosticLog.Error("conversation.playback", error);
+					Fail();
+				}
+			}
+		}
+
+		/// <summary>The speaker stops at once; nothing it held is heard, and what is given next begins at `stopAt`.</summary>
+		private void Silence(long stopAt)
+		{
+			if (_handle != 0) waveOutReset(_handle);
+			while (_queued.Count > 0) Unprepare(_queued.Dequeue());
+			_out.Clear();
+			_marks.Clear();
+			_stretcher.Reset(stopAt);
+			_written = 0;
+			_writtenInput = stopAt;
+		}
+
+		/// <summary>The parts the speaker has played: what ends in them has been heard.</summary>
+		private void Reap()
+		{
+			long heard = -1;
+			while (_queued.Count > 0 && _queued.Peek().IsDone)
+			{
+				WaveBuffer buffer = _queued.Dequeue();
+				heard = buffer.InputEnd;
+				Unprepare(buffer);
+			}
+			if (heard < 0) return;
+			lock (_gate) _heardEnd = Math.Max(_heardEnd, heard);
+		}
+
+		/// <summary>Each sound given to play that has been heard to its end is told so.</summary>
+		private void Complete()
+		{
+			List<Item>? done = null;
+			lock (_gate)
+			{
+				for (int index = 0; index < _playing.Count; index++)
+				{
+					if (_playing[index].End > _heardEnd) continue;
+					(done ??= new List<Item>()).Add(_playing[index]);
+					_playing.RemoveAt(index--);
+				}
+			}
+			Done(done);
+		}
+
+		/// <summary>Up to three parts ahead in the speaker, from what is given to play, at the rate asked.</summary>
+		private void Fill(float rate)
+		{
+			_stretcher.Tempo = rate;
+			while (_queued.Count < Ahead)
+			{
+				while (_out.Count < BufferSamples && Take(out ArraySegment<short> piece))
+				{
+					_stretcher.Push(piece);
+					_stretcher.Process(_out);
+					Mark();
+				}
+				bool more;
+				lock (_gate) more = _items.Count > 0 && !_stopRequested;
+				// Nothing more given for now: what the stretcher holds goes out before the speaker runs dry.
+				if (_out.Count < BufferSamples && !more && _stretcher.Held > 0 && _queued.Count <= 1)
+				{
+					_stretcher.Flush(_out);
+					Mark();
+				}
+				if (_out.Count == 0) break;
+				// A short part only when the speaker would otherwise run dry.
+				if (_out.Count < BufferSamples && _queued.Count > 1) break;
+				if (!Write(Math.Min(BufferSamples, _out.Count))) break;
+			}
+		}
+
+		/// <summary>The next piece given to play (a fifth of a second at most); none while a stop waits to be done.</summary>
+		private bool Take(out ArraySegment<short> piece)
+		{
+			lock (_gate)
+			{
+				while (!_stopRequested && !_disposed && _items.Count > 0)
+				{
+					Item item = _items.Peek();
+					int left = item.Samples.Length - item.Read;
+					if (left <= 0)
+					{
+						_playing.Add(_items.Dequeue());
+						continue;
+					}
+					int count = Math.Min(left, BufferSamples * 2);
+					piece = new ArraySegment<short>(item.Samples, item.Read, count);
+					item.Read += count;
+					if (item.Read >= item.Samples.Length) _playing.Add(_items.Dequeue());
+					return true;
+				}
+			}
+			piece = default;
+			return false;
+		}
+
+		/// <summary>The sound made so far reaches this far into what was given to play.</summary>
+		private void Mark() => _marks.Enqueue((_written + _out.Count, _stretcher.Rendered));
+
+		private bool Write(int count)
+		{
+			if (!OpenIfNeeded()) return false;
+			WaveBuffer? buffer = Array.Find(_buffers, candidate => candidate is { Prepared: false });
+			if (buffer == null) return false;
+			_out.CopyTo(0, _chunk, 0, count);
+			_out.RemoveRange(0, count);
+			_written += count;
+			while (_marks.Count > 0 && _marks.Peek().Output <= _written) _writtenInput = _marks.Dequeue().Input;
+			buffer.InputEnd = _writtenInput;
+			Marshal.Copy(_chunk, 0, buffer.Data, count);
+			buffer.Reset(count * sizeof(short));
+			CheckPlayback(waveOutPrepareHeader(_handle, buffer.Header, HeaderSize));
+			buffer.Prepared = true;
+			uint written = waveOutWrite(_handle, buffer.Header, HeaderSize);
+			if (written != NoError)
+			{
+				Unprepare(buffer);
+				CheckPlayback(written);
+			}
+			_queued.Enqueue(buffer);
+			_quietSince = Stopwatch.GetTimestamp();
+			return true;
+		}
+
+		private bool OpenIfNeeded()
+		{
+			if (_handle != 0) return true;
+			if (_failedAt != 0 && Stopwatch.GetElapsedTime(_failedAt) < Retry)
+			{
+				// No speaker a moment ago: what was given is let go of rather than kept waiting.
+				DropAll();
+				return false;
+			}
+			WaveFormat format = WaveFormat.Pcm24k;
+			uint opened = waveOutOpen(out nint handle, WaveMapper, ref format, _wake.SafeWaitHandle.DangerousGetHandle(), 0, CallbackEvent);
+			if (opened != NoError)
+			{
+				if (opened != _lastFailure) DiagnosticLog.Warn("conversation.playback", $"{_name}: waveOutOpen {opened}");
+				_lastFailure = opened;
+				_failedAt = Stopwatch.GetTimestamp();
+				DropAll();
+				return false;
+			}
+			_failedAt = 0;
+			_lastFailure = 0;
+			_handle = handle;
+			_quietSince = Stopwatch.GetTimestamp();
+			for (int index = 0; index < _buffers.Length; index++) _buffers[index] ??= new WaveBuffer(BufferSamples * sizeof(short));
+			return true;
+		}
+
+		private void CloseWhenQuiet()
+		{
+			if (_handle == 0 || _queued.Count > 0 || _out.Count > 0 || _stretcher.Held > 0) return;
+			lock (_gate)
+			{
+				if (_items.Count > 0) return;
+			}
+			if (Stopwatch.GetElapsedTime(_quietSince) > Quiet) Close();
+		}
+
+		private void Close()
+		{
+			if (_handle == 0) return;
+			waveOutReset(_handle);
+			while (_queued.Count > 0) Unprepare(_queued.Dequeue());
+			uint closed = waveOutClose(_handle);
+			_handle = 0;
+			for (int index = 0; index < _buffers.Length; index++)
+			{
+				WaveBuffer? buffer = _buffers[index];
+				_buffers[index] = null;
+				// A buffer a failing driver may still hold is left to it rather than freed.
+				if (buffer != null && !buffer.Prepared && closed is NoError or InvalidHandle) buffer.Free();
+			}
+		}
+
+		private void Unprepare(WaveBuffer buffer)
+		{
+			if (buffer.Prepared && _handle != 0 && waveOutUnprepareHeader(_handle, buffer.Header, HeaderSize) == NoError) buffer.Prepared = false;
+		}
+
+		/// <summary>The speaker failed: it is closed, and what was given to play is let go of (the next sentence opens it again).</summary>
+		private void Fail()
+		{
+			try
+			{
+				Close();
+			}
+			catch (Exception error)
+			{
+				DiagnosticLog.Error("conversation.playback", error);
+			}
+			_failedAt = Stopwatch.GetTimestamp();
+			DropAll();
+		}
+
+		/// <summary>Everything given to play is let go of, each told it is done; what is given next begins after it.</summary>
+		private void DropAll()
+		{
+			var dropped = new List<Item>();
+			long stopAt;
+			lock (_gate)
+			{
+				dropped.AddRange(_dropped);
+				dropped.AddRange(_playing);
+				dropped.AddRange(_items);
+				_dropped.Clear();
+				_playing.Clear();
+				_items.Clear();
+				stopAt = _stopAt = _queuedEnd;
+				_heardEnd = Math.Max(_heardEnd, stopAt);
+				_stopRequested = false;
+			}
+			Silence(stopAt);
+			Done(dropped);
+		}
+
+		private static void Done(List<Item>? items)
+		{
+			if (items == null) return;
+			foreach (Item item in items) Call(item.Done);
+		}
+
+		private static void Call(Action done)
+		{
+			try
+			{
+				done();
+			}
+			catch (Exception error)
+			{
+				DiagnosticLog.Error("conversation.playback", error);
+			}
+		}
+
+		private static void CheckPlayback(uint result)
+		{
+			if (result != NoError) throw new ConversationAudioException($"Không phát được âm thanh (mã Windows {result}). Kiểm tra loa mặc định.");
+		}
+	}
+
+	private sealed class WaveBuffer
+	{
+		private static readonly int FlagsAt = (int)Marshal.OffsetOf<WaveHeader>(nameof(WaveHeader.Flags));
+		private static readonly int RecordedAt = (int)Marshal.OffsetOf<WaveHeader>(nameof(WaveHeader.BytesRecorded));
+		private readonly int _capacity;
+		private bool _freed;
+
+		public WaveBuffer(int bytes)
+		{
+			_capacity = bytes;
+			Data = Marshal.AllocHGlobal(bytes);
+			Header = Marshal.AllocHGlobal((int)HeaderSize);
+			Reset(bytes);
+		}
+
+		public nint Data { get; }
+		public nint Header { get; }
+		public bool Prepared { get; set; }
+		/// <summary>Played: how far into what was given to play its sound reaches.</summary>
+		public long InputEnd { get; set; }
+
+		public bool IsDone => ((uint)Marshal.ReadInt32(Header, FlagsAt) & HeaderDone) != 0;
+
+		public uint BytesRecorded => (uint)Marshal.ReadInt32(Header, RecordedAt);
+
+		/// <summary>A fresh header for `bytes` of the buffer (flags cleared: only for a header not prepared).</summary>
+		public void Reset(int bytes) =>
+			Marshal.StructureToPtr(new WaveHeader { Data = Data, BufferLength = (uint)Math.Min(bytes, _capacity) }, Header, false);
+
+		public void Free()
+		{
+			if (_freed) return;
+			_freed = true;
+			Marshal.FreeHGlobal(Header);
+			Marshal.FreeHGlobal(Data);
+		}
+	}
+
+	[StructLayout(LayoutKind.Sequential, Pack = 2)]
+	private struct WaveFormat
+	{
+		public ushort Format;
+		public ushort Channels;
+		public uint SamplesPerSecond;
+		public uint BytesPerSecond;
+		public ushort BlockAlignment;
+		public ushort BitsPerSample;
+		public ushort ExtraBytes;
+
+		public static WaveFormat Pcm24k => new()
+		{
+			Format = 1,
+			Channels = 1,
+			SamplesPerSecond = Pcm.Rate,
+			BytesPerSecond = Pcm.Rate * sizeof(short),
+			BlockAlignment = sizeof(short),
+			BitsPerSample = 16,
+		};
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct WaveHeader
+	{
+		public nint Data;
+		public uint BufferLength;
+		public uint BytesRecorded;
+		public nuint User;
+		public uint Flags;
+		public uint Loops;
+		public nint Next;
+		public nuint Reserved;
+	}
+
+	[DllImport("winmm.dll")]
+	private static extern uint waveInOpen(out nint handle, uint device, ref WaveFormat format, nint callback, nint instance, uint flags);
+	[DllImport("winmm.dll")]
+	private static extern uint waveInPrepareHeader(nint handle, nint header, uint size);
+	[DllImport("winmm.dll")]
+	private static extern uint waveInUnprepareHeader(nint handle, nint header, uint size);
+	[DllImport("winmm.dll")]
+	private static extern uint waveInAddBuffer(nint handle, nint header, uint size);
+	[DllImport("winmm.dll")]
+	private static extern uint waveInStart(nint handle);
+	[DllImport("winmm.dll")]
+	private static extern uint waveInStop(nint handle);
+	[DllImport("winmm.dll")]
+	private static extern uint waveInReset(nint handle);
+	[DllImport("winmm.dll")]
+	private static extern uint waveInClose(nint handle);
+	[DllImport("winmm.dll")]
+	private static extern uint waveOutOpen(out nint handle, uint device, ref WaveFormat format, nint callback, nint instance, uint flags);
+	[DllImport("winmm.dll")]
+	private static extern uint waveOutPrepareHeader(nint handle, nint header, uint size);
+	[DllImport("winmm.dll")]
+	private static extern uint waveOutUnprepareHeader(nint handle, nint header, uint size);
+	[DllImport("winmm.dll")]
+	private static extern uint waveOutWrite(nint handle, nint header, uint size);
+	[DllImport("winmm.dll")]
+	private static extern uint waveOutReset(nint handle);
+	[DllImport("winmm.dll")]
+	private static extern uint waveOutClose(nint handle);
 }

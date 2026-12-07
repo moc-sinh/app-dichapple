@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -13,6 +12,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -22,8 +22,13 @@ using TransLinguaWindows.Conversation;
 
 namespace TransLinguaWindows;
 
-/// <summary>The window owns one model for its lifetime. Hiding stops audio and keeps the meeting.</summary>
-public sealed class ConversationWindow : Window
+/// <summary>
+/// Hội thoại, the third tab of the main window, laid out like the phone's screen: the microphone's state and two menus,
+/// the partner's language and the way of translating, the transcript, then Nghe and Tôi nói at the bottom.
+/// It owns one model until MSTrans ends. Another tab keeps the meeting and the microphone; the window hidden stops the
+/// microphone (the host calls <see cref="Stop"/>) and keeps the meeting.
+/// </summary>
+public sealed class ConversationView : UserControl
 {
     private sealed record Choice<T>(T Value, string Name);
     private sealed record TranscriptCard(Border Root, ConversationEntry Entry);
@@ -42,10 +47,16 @@ public sealed class ConversationWindow : Window
     };
     private static readonly Choice<ConversationVoice>[] Voices =
     {
-        new(ConversationVoice.Windows, "Windows"),
-        new(ConversationVoice.OpenAi, "OpenAI"),
-        new(ConversationVoice.GoogleFemale, "Google nữ"),
-        new(ConversationVoice.GoogleMale, "Google nam")
+        new(ConversationVoice.Windows, "Windows (miễn phí)"),
+        new(ConversationVoice.OpenAi, "Marin (nữ, OpenAI)"),
+        new(ConversationVoice.OpenAiMale, "Cedar (nam, OpenAI)"),
+        new(ConversationVoice.GoogleFemale, "Aoede (nữ, Google)"),
+        new(ConversationVoice.GoogleMale, "Charon (nam, Google)")
+    };
+    private static readonly Choice<ConversationQuality>[] Qualities =
+    {
+        new(ConversationQuality.Economy, "Tiết kiệm · GPT-6 Luna"),
+        new(ConversationQuality.Best, "Chuẩn nhất · GPT-6.1 Sol")
     };
 
     private readonly ConversationModel _model;
@@ -59,85 +70,91 @@ public sealed class ConversationWindow : Window
     private readonly TextBlock _cost = new();
     private readonly TextBlock _notice = new();
     private readonly TextBlock _pending = new();
-    private readonly ProgressBar _meter = new() { Height = 3, Minimum = 0, Maximum = 1, Width = 105 };
+    private readonly ProgressBar _meter = new() { Height = 3, Minimum = 0, Maximum = 1, Width = 90 };
     private readonly ComboBox _partner = new();
     private readonly ComboBox _engine = new();
-    private readonly ComboBox _voice = new();
     private readonly CheckBox _readAloud = new() { Content = "Đọc to" };
     private readonly Button _listen = new();
     private readonly Button _talk = new();
-    private readonly Button _summary = new();
-    private readonly Button _new = new();
-    private readonly Button _copy = new();
-    private readonly Button _export = new();
-    private readonly Button _saved = new();
     private readonly Button _privacy = new();
     private readonly Button _newLines = new();
+    private readonly ContextMenu _meeting = new();
+    private readonly MenuItem _new = new() { Header = "Cuộc họp mới" };
+    private readonly MenuItem _saved = new() { Header = "Cuộc họp đã lưu…" };
+    private readonly MenuItem _topic = new() { Header = "Chủ đề cuộc họp…" };
+    private readonly MenuItem _summary = new() { Header = "Tóm tắt cuộc họp…" };
+    private readonly MenuItem _copy = new() { Header = "Chép biên bản" };
+    private readonly MenuItem _export = new() { Header = "Xuất tệp…" };
     private readonly ContextMenu _extras = new();
+    private readonly MenuItem _voice = new() { Header = "Giọng đọc" };
     private readonly MenuItem _trade = new() { Header = "Thuật ngữ đông lạnh, hoa quả", IsCheckable = true };
+    private readonly List<MenuItem> _voiceChoices = new();
     private readonly List<MenuItem> _silenceChoices = new();
+    private readonly List<MenuItem> _qualityChoices = new();
     private readonly DispatcherTimer _refresh;
+    private ConversationOptions? _costFor;
     private Border? _empty;
     private ConversationEntry[] _rendered = Array.Empty<ConversationEntry>();
     private string _meetingId = "";
     private string _localNotice = "";
     private int _dirty = 1;
     private bool _syncing;
-    private bool _closing;
+    private bool _closed;
     private bool _following = true;
     private bool _latched;
     private PressSource? _press;
     private long _pressedAt;
 
-    public ConversationWindow(ConversationModel model, Action? openSettings = null, Action<ConversationOptions>? saveOptions = null)
+    public ConversationView(ConversationModel model, Action? openSettings = null, Action<ConversationOptions>? saveOptions = null)
     {
         _model = model ?? throw new ArgumentNullException(nameof(model));
         _openSettings = openSettings;
         _saveOptions = saveOptions;
-        Title = "Hội thoại · MSTrans";
-        Icon = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/MSTrans;component/Assets/mstrans.ico"));
-        Width = 780;
-        Height = 720;
-        MinWidth = 620;
-        MinHeight = 560;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = BrushFor("PageBrush");
-        Foreground = BrushFor("InkBrush");
         Content = BuildLayout();
-
-        SourceInitialized += (_, _) => WindowLook.Paper(new WindowInteropHelper(this).Handle);
-        Loaded += (_, _) => ChatWindows.FitWindow(this, 620, 560);
-        Activated += (_, _) => _model.CheckAccess();
-        Deactivated += (_, _) => EndPressAndTurn();
-        PreviewKeyDown += SpaceDown;
-        PreviewKeyUp += SpaceUp;
         IsVisibleChanged += (_, _) =>
         {
+            if (_closed)
+                return;
             if (IsVisible)
             {
                 _model.CheckAccess();
                 Refresh();
-                _refresh?.Start();
             }
             else
-            {
-                Stop();
-                _refresh?.Stop();
-            }
+                // Out of sight (another tab, the window hidden): a held or latched Tôi nói is translated as it stands.
+                EndPressAndTurn();
         };
+        // Also while another tab is shown, so the tab's label can say the microphone is on.
         _refresh = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromMilliseconds(100) };
         _refresh.Tick += (_, _) =>
         {
-            if (Interlocked.Exchange(ref _dirty, 0) != 0)
-                Refresh();
+            if (Interlocked.Exchange(ref _dirty, 0) == 0)
+                return;
+            Refresh();
+            Updated?.Invoke();
         };
         _model.Changed += ModelChanged;
+        _refresh.Start();
         Refresh();
+    }
+
+    /// <summary>Raised on the window's thread after the meeting or the microphone changed.</summary>
+    public event Action? Updated;
+
+    public bool MicrophoneOn
+    {
+        get
+        {
+            ConversationViewState state = _model.Snapshot;
+            return state.Running || state.Starting;
+        }
     }
 
     public void UpdateSettings(AppSettings settings)
     {
         _model.UpdateSettings(settings);
+        // A key added or taken away changes what an hour costs.
+        _costFor = null;
         Refresh();
     }
 
@@ -153,107 +170,94 @@ public sealed class ConversationWindow : Window
     {
         ResetPress();
         _model.Stop();
-        if (IsVisible)
-            Refresh();
+        Refresh();
     }
 
-    public void ClosePermanently()
+    /// <summary>MSTrans ends: the microphone stops, the meeting is written, the model is let go of.</summary>
+    public void Close()
     {
-        _closing = true;
-        Close();
-    }
-
-    protected override void OnClosing(CancelEventArgs e)
-    {
-        base.OnClosing(e);
-        if (_closing)
-            Stop();
-        else
-        {
-            e.Cancel = true;
-            if (IsVisible)
-                Hide();
-            else
-                Stop();
-        }
-    }
-
-    protected override void OnClosed(EventArgs e)
-    {
-        _closing = true;
+        if (_closed)
+            return;
+        Stop();
+        _closed = true;
         _model.Changed -= ModelChanged;
         _refresh.Stop();
         _model.Dispose();
-        base.OnClosed(e);
     }
+
+    /// <summary>The window came to the front: access may have changed meanwhile.</summary>
+    public void HostActivated()
+    {
+        if (!_closed)
+            _model.CheckAccess();
+    }
+
+    /// <summary>The window lost the keyboard: a held Tôi nói cannot be released here any more.</summary>
+    public void HostDeactivated() => EndPressAndTurn();
+
+    /// <summary>The window's keys while this tab is shown: Space is Tôi nói.</summary>
+    public void HostKeyDown(KeyEventArgs args) => SpaceDown(args);
+
+    public void HostKeyUp(KeyEventArgs args) => SpaceUp(args);
+
+    /// <summary>The tab was opened: the keyboard goes to the transcript (arrows scroll it, Space is Tôi nói).</summary>
+    public void TakeFocus() => _transcript.Focus();
 
     private UIElement BuildLayout()
     {
-        var layout = new DockPanel { Margin = new Thickness(22, 16, 22, 15) };
+        var layout = new DockPanel();
         var header = new StackPanel();
         DockPanel.SetDock(header, Dock.Top);
         layout.Children.Add(header);
 
-        var top = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 11) };
-        Button more = new() { Content = "Tuỳ chọn", Style = (Style)FindResource("QuietButton") };
-        DockPanel.SetDock(more, Dock.Right);
-        top.Children.Add(more);
+        // The microphone's state on the left; the meeting's and the options' menus on the right.
+        var top = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         BuildOptionsMenu();
-        _extras.PlacementTarget = more;
-        _extras.Placement = PlacementMode.Bottom;
-        more.Click += (_, _) => _extras.IsOpen = true;
-
-        var heading = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
-        var name = new TextBlock { Text = "Hội thoại", Style = (Style)FindResource("PageTitle") };
-        AutomationProperties.SetHeadingLevel(name, AutomationHeadingLevel.Level1);
-        heading.Children.Add(name);
+        BuildMeetingMenu();
+        Button options = MenuButton("Tuỳ chọn", _extras);
+        DockPanel.SetDock(options, Dock.Right);
+        top.Children.Add(options);
+        Button meeting = MenuButton("Cuộc họp", _meeting);
+        meeting.Margin = new Thickness(0, 0, 6, 0);
+        DockPanel.SetDock(meeting, Dock.Right);
+        top.Children.Add(meeting);
         _state.Foreground = BrushFor("AccentBrush");
         _state.FontSize = 12;
         _state.FontWeight = FontWeights.SemiBold;
         AutomationProperties.SetLiveSetting(_state, AutomationLiveSetting.Polite);
-        heading.Children.Add(new Border
+        top.Children.Add(new Border
         {
-            Background = BrushFor("AccentSoftBrush"), CornerRadius = new CornerRadius(7), Padding = new Thickness(8, 4, 8, 4),
-            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(13, 2, 0, 0), Child = _state
+            Background = BrushFor("AccentSoftBrush"), CornerRadius = new CornerRadius(7), Padding = new Thickness(9, 5, 9, 5),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Child = _state
         });
-        top.Children.Add(heading);
         header.Children.Add(top);
 
-        var preferences = new WrapPanel { Margin = new Thickness(0, 0, 0, 11) };
-        AddSelector(preferences, _partner, "Tiếng đối tác", Languages, 158);
-        AddSelector(preferences, _engine, "Cách dịch", Engines, 126);
-        AddSelector(preferences, _voice, "Giọng đọc", Voices, 114);
-        _readAloud.Margin = new Thickness(2, 14, 0, 5);
-        _readAloud.ToolTip = "Đọc to bản dịch lời đối tác khi nhận được.";
+        // Chosen before a meeting: who is spoken with and how; the voice and the rest are in Tuỳ chọn.
+        // The two lists share the width; in a wide window they stop growing and the rest of the row stays empty.
+        var preferences = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+        preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.3, GridUnitType.Star), MaxWidth = 300 });
+        preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MaxWidth = 230 });
+        preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+        preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.001, GridUnitType.Star) });
+        preferences.Children.Add(Selector(_partner, "Tiếng đối tác", Languages, 0));
+        preferences.Children.Add(Selector(_engine, "Cách dịch", Engines, 2));
+        _readAloud.VerticalAlignment = VerticalAlignment.Bottom;
+        _readAloud.Margin = new Thickness(0, 0, 0, 9);
+        _readAloud.ToolTip = "Đọc to bản dịch lời đối tác. Máy đọc lúc phòng ngừng nói, để micrô không nghe lại tiếng loa.";
         _readAloud.Checked += (_, _) => ApplyOptions();
         _readAloud.Unchecked += (_, _) => ApplyOptions();
+        Grid.SetColumn(_readAloud, 4);
         preferences.Children.Add(_readAloud);
         header.Children.Add(preferences);
-
-        var tools = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
-        Tool(tools, _new, "Cuộc họp mới", () => { _localNotice = ""; _model.NewMeeting(); Refresh(); });
-        Tool(tools, _saved, "Cuộc họp đã lưu…", ShowSavedMeetings);
-        Tool(tools, _summary, "Tóm tắt", ShowSummary);
-        Tool(tools, _copy, "Chép biên bản", () => Copy(_model.Snapshot.Meeting.Transcript));
-        Tool(tools, _export, "Xuất tệp…", Export);
-        header.Children.Add(tools);
 
         var footer = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
         DockPanel.SetDock(footer, Dock.Bottom);
         layout.Children.Add(footer);
-        var statusLine = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
-        _title.FontSize = 12;
-        _title.FontWeight = FontWeights.SemiBold;
-        _title.Margin = new Thickness(0, 0, 12, 0);
-        _cost.FontSize = 11;
-        _cost.Foreground = BrushFor("MutedBrush");
-        _cost.ToolTip = "Ước tính tham khảo, chưa đối chiếu hóa đơn. Phụ đề Dịch liền và giọng Google có thể có phí riêng.";
-        statusLine.Children.Add(_title);
-        statusLine.Children.Add(_cost);
-        footer.Children.Add(statusLine);
         _notice.FontSize = 12;
         _notice.TextWrapping = TextWrapping.Wrap;
-        _notice.Margin = new Thickness(0, 0, 0, 5);
+        _notice.Margin = new Thickness(0, 0, 0, 6);
         AutomationProperties.SetLiveSetting(_notice, AutomationLiveSetting.Polite);
         footer.Children.Add(_notice);
         _privacy.Content = "Mở quyền micrô…";
@@ -270,12 +274,14 @@ public sealed class ConversationWindow : Window
         var actions = new Grid();
         actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        _listen.MinWidth = 117;
-        _listen.MinHeight = 49;
-        _listen.Margin = new Thickness(0, 0, 10, 0);
+        _listen.MinWidth = 100;
+        _listen.MinHeight = 52;
+        _listen.FontSize = 14;
+        _listen.Margin = new Thickness(0, 0, 8, 0);
         _listen.Click += async (_, _) => await ToggleListeningAsync();
         actions.Children.Add(_listen);
-        _talk.MinHeight = 49;
+        _talk.MinHeight = 52;
+        _talk.FontSize = 14;
         _talk.ToolTip = TalkHint;
         _talk.PreviewMouseLeftButtonDown += (_, args) =>
         {
@@ -304,13 +310,29 @@ public sealed class ConversationWindow : Window
         Grid.SetColumn(_talk, 1);
         actions.Children.Add(_talk);
         footer.Children.Add(actions);
-        _meter.HorizontalAlignment = HorizontalAlignment.Left;
-        _meter.Margin = new Thickness(5, 5, 0, 0);
+
+        // Under the buttons, as on the phone: the meeting, what it has cost, and the microphone's level while it is on.
+        var status = new DockPanel { Margin = new Thickness(2, 7, 0, 0) };
+        _meter.VerticalAlignment = VerticalAlignment.Center;
+        _meter.Margin = new Thickness(10, 0, 0, 0);
         AutomationProperties.SetName(_meter, "Mức âm thanh micrô");
-        footer.Children.Add(_meter);
+        DockPanel.SetDock(_meter, Dock.Right);
+        status.Children.Add(_meter);
+        _title.FontSize = 11.5;
+        _title.FontWeight = FontWeights.SemiBold;
+        _title.Foreground = BrushFor("Ink2Brush");
+        _title.Margin = new Thickness(0, 0, 10, 0);
+        _cost.FontSize = 11;
+        _cost.Foreground = BrushFor("MutedBrush");
+        _cost.ToolTip = "Ước tính tham khảo, chưa đối chiếu hóa đơn. Phụ đề Dịch liền và giọng Google có thể có phí riêng.";
+        var words = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        words.Children.Add(_title);
+        words.Children.Add(_cost);
+        status.Children.Add(words);
+        footer.Children.Add(status);
 
         var transcriptArea = new Grid();
-        _entries.Margin = new Thickness(13, 13, 13, 12);
+        _entries.Margin = new Thickness(10, 10, 10, 9);
         _transcript.Content = _entries;
         AutomationProperties.SetName(_transcript, "Bản ghi hội thoại");
         _transcript.ScrollChanged += (_, args) =>
@@ -335,9 +357,9 @@ public sealed class ConversationWindow : Window
         return layout;
     }
 
-    private void AddSelector<T>(Panel parent, ComboBox selector, string label, Choice<T>[] items, double width)
+    private FrameworkElement Selector<T>(ComboBox selector, string label, Choice<T>[] items, int column)
     {
-        var field = new StackPanel { Width = width, Margin = new Thickness(0, 0, 12, 5) };
+        var field = new StackPanel();
         field.Children.Add(Small(label));
         selector.DisplayMemberPath = "Name";
         selector.SelectedValuePath = "Value";
@@ -346,14 +368,60 @@ public sealed class ConversationWindow : Window
         AutomationProperties.SetName(selector, label);
         selector.SelectionChanged += (_, _) => ApplyOptions();
         field.Children.Add(selector);
-        parent.Children.Add(field);
+        Grid.SetColumn(field, column);
+        return field;
+    }
+
+    private Button MenuButton(string text, ContextMenu menu)
+    {
+        var button = new Button
+        {
+            Content = text + "  ▾", FontSize = 12, MinHeight = 32, Padding = new Thickness(11, 5, 10, 5),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetName(button, text);
+        menu.PlacementTarget = button;
+        menu.Placement = PlacementMode.Bottom;
+        button.Click += (_, _) => menu.IsOpen = true;
+        return button;
+    }
+
+    private void BuildMeetingMenu()
+    {
+        _new.Click += (_, _) => { _localNotice = ""; _model.NewMeeting(); Refresh(); };
+        _saved.Click += (_, _) => ShowSavedMeetings();
+        _topic.Click += (_, _) => EditTopic();
+        _summary.Click += (_, _) => ShowSummary();
+        _copy.Click += (_, _) => Copy(_model.Snapshot.Meeting.Transcript);
+        _export.Click += (_, _) => Export();
+        _meeting.Items.Add(_new);
+        _meeting.Items.Add(_saved);
+        _meeting.Items.Add(_topic);
+        _meeting.Items.Add(new Separator());
+        _meeting.Items.Add(_summary);
+        _meeting.Items.Add(_copy);
+        _meeting.Items.Add(_export);
     }
 
     private void BuildOptionsMenu()
     {
-        var topic = new MenuItem { Header = "Chủ đề cuộc họp…" };
-        topic.Click += (_, _) => EditTopic();
-        _extras.Items.Add(topic);
+        foreach (Choice<ConversationVoice> choice in Voices)
+        {
+            var item = new MenuItem { Header = choice.Name, IsCheckable = true, Tag = choice.Value };
+            item.Click += (_, _) => ApplyOptions(voice: choice.Value);
+            _voiceChoices.Add(item);
+            _voice.Items.Add(item);
+        }
+        _extras.Items.Add(_voice);
+        var quality = new MenuItem { Header = "Dịch lời đối phương" };
+        foreach (Choice<ConversationQuality> choice in Qualities)
+        {
+            var item = new MenuItem { Header = choice.Name, IsCheckable = true, Tag = choice.Value };
+            item.Click += (_, _) => ApplyOptions(quality: choice.Value);
+            _qualityChoices.Add(item);
+            quality.Items.Add(item);
+        }
+        _extras.Items.Add(quality);
         _trade.Click += (_, _) => ApplyOptions();
         _extras.Items.Add(_trade);
         var silence = new MenuItem { Header = "Khoảng ngừng cuối câu" };
@@ -365,23 +433,31 @@ public sealed class ConversationWindow : Window
             silence.Items.Add(item);
         }
         _extras.Items.Add(silence);
+        _extras.Items.Add(new Separator());
+        var speedLog = new MenuItem { Header = "Sao chép nhật ký tốc độ" };
+        speedLog.Click += (_, _) => Copy(_model.SpeedLogText, "Đã chép nhật ký tốc độ.");
+        _extras.Items.Add(speedLog);
         if (_openSettings != null)
         {
-            _extras.Items.Add(new Separator());
             var settings = new MenuItem { Header = "Cài đặt Hội thoại…" };
             settings.Click += (_, _) => _openSettings();
             _extras.Items.Add(settings);
         }
     }
 
-    private void ApplyOptions(double? silence = null)
+    private void ApplyOptions(double? silence = null, ConversationQuality? quality = null, ConversationVoice? voice = null)
     {
-        if (_syncing || _partner.SelectedValue is not string partner || _engine.SelectedValue is not ConversationEngine engine || _voice.SelectedValue is not ConversationVoice voice)
+        if (_syncing || _partner.SelectedValue is not string partner || _engine.SelectedValue is not ConversationEngine engine)
             return;
         ConversationOptions previous = _model.Snapshot.Options;
-        var options = new ConversationOptions(engine, partner, _readAloud.IsChecked == true, voice, _trade.IsChecked, silence ?? previous.Silence);
+        var options = new ConversationOptions(engine, partner, _readAloud.IsChecked == true, voice ?? previous.Voice, _trade.IsChecked,
+            silence ?? previous.Silence, quality ?? previous.Quality);
         if (options == previous)
+        {
+            // A ticked choice clicked again stays ticked.
+            Refresh();
             return;
+        }
         _model.SetOptions(options);
         try
         {
@@ -452,13 +528,12 @@ public sealed class ConversationWindow : Window
             return;
         ResetPress();
         _model.EndTalk();
-        if (IsVisible)
-            Refresh();
+        Refresh();
     }
 
-    private void SpaceDown(object sender, KeyEventArgs args)
+    private void SpaceDown(KeyEventArgs args)
     {
-        if (args.Key != Key.Space || (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) != 0 ||
+        if (_closed || args.Key != Key.Space || (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) != 0 ||
             ExcludesSpace(args.OriginalSource as IInputElement) || ExcludesSpace(Keyboard.FocusedElement))
             return;
         // Space is reserved for the turn. A focused Nghe button must not start room capture if Tôi nói is unavailable.
@@ -467,7 +542,7 @@ public sealed class ConversationWindow : Window
             BeginPress(PressSource.Space);
     }
 
-    private void SpaceUp(object sender, KeyEventArgs args)
+    private void SpaceUp(KeyEventArgs args)
     {
         if (args.Key != Key.Space || _press != PressSource.Space)
             return;
@@ -490,17 +565,20 @@ public sealed class ConversationWindow : Window
 
     private void Refresh()
     {
-        if (_closing)
+        if (_closed)
             return;
         ConversationViewState state = _model.Snapshot;
         _syncing = true;
         _partner.SelectedValue = state.Options.PartnerCode;
         _engine.SelectedValue = state.Options.Engine;
-        _voice.SelectedValue = state.Options.Voice;
         _readAloud.IsChecked = state.Options.ReadAloud;
         _trade.IsChecked = state.Options.Trade;
+        foreach (MenuItem item in _voiceChoices)
+            item.IsChecked = (ConversationVoice)item.Tag == state.Options.Voice;
         foreach (MenuItem item in _silenceChoices)
             item.IsChecked = Math.Abs((double)item.Tag - state.Options.Silence) < 0.01;
+        foreach (MenuItem item in _qualityChoices)
+            item.IsChecked = (ConversationQuality)item.Tag == state.Options.Quality;
         _syncing = false;
 
         bool capturing = state.Running || state.Starting;
@@ -512,11 +590,22 @@ public sealed class ConversationWindow : Window
         _engine.IsEnabled = idle && state.AccessActive;
         _voice.IsEnabled = state.AccessActive;
         _voice.ToolTip = state.Options.Engine == ConversationEngine.Live
-            ? "Dịch liền dùng âm thanh từ dịch vụ nếu có. Giọng được chọn dùng khi bấm Đọc lại."
-            : "Windows dùng giọng đã cài trên máy. OpenAI và Google cần API key.";
+            ? "Dịch liền đọc lời bạn bằng giọng của dịch vụ. Lời đối tác được đọc bằng giọng chọn ở đây, lúc phòng ngừng nói."
+            : "Windows dùng giọng đã cài trên máy (miễn phí). Marin, Cedar cần API key OpenAI; Aoede, Charon cần key Google.";
         _trade.IsEnabled = state.AccessActive;
         foreach (MenuItem item in _silenceChoices)
             item.IsEnabled = state.AccessActive;
+        foreach (MenuItem item in _qualityChoices)
+            item.IsEnabled = state.AccessActive;
+        if (_costFor != state.Options)
+        {
+            _costFor = state.Options;
+            (double hourly, bool withOpenAi) = _model.HourlyCost;
+            _cost.ToolTip = (state.Options.Engine == ConversationEngine.Soniox
+                    ? $"Chi phí {(withOpenAi ? "Soniox và OpenAI" : "Soniox")} với lựa chọn hiện tại: {CostMeter.Text(hourly)} mỗi giờ họp."
+                    : $"Chi phí OpenAI với lựa chọn hiện tại: {CostMeter.Text(hourly)} mỗi giờ có người nói. Khoảng lặng không tính tiền.")
+                + "\nƯớc tính tham khảo, chưa đối chiếu hóa đơn. Giọng Google có thể có phí riêng.";
+        }
         _readAloud.IsEnabled = state.AccessActive;
         _listen.IsEnabled = state.AccessActive && (capturing || !state.Settling);
         _listen.Content = capturing ? "Dừng" : "Nghe";
@@ -551,6 +640,7 @@ public sealed class ConversationWindow : Window
         _cost.Text = $"Chi phí ước tính {CostMeter.Text(state.Spent)}";
         _new.IsEnabled = state.AccessActive && state.CanStartNewMeeting;
         _saved.IsEnabled = state.AccessActive && idle && !state.Summarizing;
+        _topic.IsEnabled = state.AccessActive;
         bool hasLines = state.AccessActive && state.Meeting.Lines.Count > 0;
         _summary.IsEnabled = hasLines && !state.Summarizing && !state.Settling;
         _copy.IsEnabled = hasLines;
@@ -616,17 +706,29 @@ public sealed class ConversationWindow : Window
             _newLines.Visibility = Visibility.Visible;
     }
 
+    // The phone's "Cách dùng", short: what to press, and where the choices that are not on screen went.
     private Border BuildEmptyState()
     {
         var content = new StackPanel();
-        content.Children.Add(new TextBlock { Text = "Bắt đầu hội thoại", FontFamily = (FontFamily)FindResource("TitleFont"), FontSize = 24 });
-        TextBlock directions = Small("Bấm Nghe để dịch lời đối tác. Giữ Tôi nói hoặc phím Space để nói tiếng Việt rồi thả để dịch. Bạn cũng có thể bấm nhanh một lần để nói và bấm lại khi nói xong.");
-        directions.FontSize = 13;
-        directions.Margin = new Thickness(0, 9, 0, 0);
-        directions.MaxWidth = 510;
-        directions.HorizontalAlignment = HorizontalAlignment.Left;
-        content.Children.Add(directions);
-        return new Border { Padding = new Thickness(14, 17, 14, 17), Child = content };
+        content.Children.Add(new TextBlock { Text = "Bắt đầu hội thoại", FontFamily = (FontFamily)FindResource("TitleFont"), FontSize = 22 });
+        content.Children.Add(Step("Nghe", ": bấm rồi để máy gần người nói. Lời đối tác hiện ở đây bằng tiếng Việt."));
+        content.Children.Add(Step("Tôi nói", ": giữ nút hoặc phím Space trong lúc nói, thả ra để dịch. Hoặc bấm nhanh một lần, nói xong bấm lại."));
+        content.Children.Add(Step("Cuộc họp", ": cuộc họp mới, đã lưu, tóm tắt, chép biên bản. Tuỳ chọn: giọng đọc, khoảng ngừng cuối câu."));
+        return new Border { Padding = new Thickness(8, 12, 8, 12), Child = content };
+    }
+
+    private TextBlock Step(string lead, string rest)
+    {
+        TextBlock step = Small("");
+        step.Inlines.Clear();
+        step.Inlines.Add(new Run(lead) { FontWeight = FontWeights.SemiBold, Foreground = BrushFor("InkBrush") });
+        step.Inlines.Add(new Run(rest));
+        step.FontSize = 13;
+        step.LineHeight = 19;
+        step.Margin = new Thickness(0, 8, 0, 0);
+        step.MaxWidth = 520;
+        step.HorizontalAlignment = HorizontalAlignment.Left;
+        return step;
     }
 
     private Border BuildEntry(ConversationEntry entry)
@@ -638,6 +740,10 @@ public sealed class ConversationWindow : Window
         meta.Children.Add(time);
         string language = ConversationLanguage.DisplayName(entry.Language);
         string who = entry.Mine ? "Tôi" : string.IsNullOrEmpty(entry.Speaker) ? language : $"Người {entry.Speaker} · {language}";
+        // Still being said: shown as it is heard, lighter, until the sentence ends and its translation is made.
+        bool hearing = entry.State == ConversationEntryState.Preview;
+        if (hearing)
+            who += " · đang nghe";
         meta.Children.Add(new TextBlock { Text = who, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = BrushFor(entry.Mine ? "AccentBrush" : "Ink2Brush") });
         content.Children.Add(meta);
 
@@ -651,8 +757,9 @@ public sealed class ConversationWindow : Window
         };
         var result = new TextBlock
         {
-            Text = line, FontSize = translation.Length > 0 ? 21 : 15, FontWeight = FontWeights.Medium, TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 5, 0, 0), Foreground = BrushFor(entry.State == ConversationEntryState.Failed ? "DangerBrush" : "InkBrush")
+            Text = line, FontSize = translation.Length > 0 ? 20 : 15, FontWeight = FontWeights.Medium, TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 5, 0, 0),
+            Foreground = BrushFor(entry.State == ConversationEntryState.Failed ? "DangerBrush" : hearing ? "Ink2Brush" : "InkBrush")
         };
         content.Children.Add(result);
         if (entry.Text.Length > 0 && entry.Text != line)
@@ -859,10 +966,11 @@ public sealed class ConversationWindow : Window
         DockPanel.SetDock(heading, Dock.Top);
         root.Children.Add(heading);
         root.Children.Add(content);
+        Window? owner = Window.GetWindow(this);
         var dialog = new Window
         {
-            Owner = this, Title = title, Width = width, Height = height, MinWidth = 320, MinHeight = 190,
-            ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = root,
+            Owner = owner, Title = title, Width = width, Height = height, MinWidth = 320, MinHeight = 190, ShowInTaskbar = false,
+            WindowStartupLocation = owner != null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen, Content = root,
             Background = BrushFor("PageBrush"), Foreground = BrushFor("InkBrush")
         };
         dialog.SourceInitialized += (_, _) => WindowLook.Paper(new WindowInteropHelper(dialog).Handle);
@@ -878,14 +986,14 @@ public sealed class ConversationWindow : Window
         return dialog;
     }
 
-    private void Copy(string text)
+    private void Copy(string text, string done = "Đã chép vào bộ nhớ tạm.")
     {
         if (text.Length == 0)
             return;
         try
         {
             Clipboard.SetText(text);
-            Notice("Đã chép vào bộ nhớ tạm.");
+            Notice(done);
         }
         catch (ExternalException)
         {
@@ -899,7 +1007,8 @@ public sealed class ConversationWindow : Window
         if (meeting.Lines.Count == 0)
             return;
         var dialog = new SaveFileDialog { FileName = meeting.FileName, DefaultExt = ".txt", Filter = "Tệp văn bản (*.txt)|*.txt", AddExtension = true };
-        if (dialog.ShowDialog(this) != true)
+        Window? owner = Window.GetWindow(this);
+        if ((owner != null ? dialog.ShowDialog(owner) : dialog.ShowDialog()) != true)
             return;
         try
         {

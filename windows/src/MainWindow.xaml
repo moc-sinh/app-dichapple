@@ -6,7 +6,7 @@
         Background="{StaticResource PageBrush}" Foreground="{StaticResource InkBrush}"
         WindowStartupLocation="Manual" Loaded="Window_Loaded"
         SourceInitialized="Window_SourceInitialized" Closing="Window_Closing"
-        PreviewKeyDown="Window_KeyDown">
+        PreviewKeyDown="Window_KeyDown" PreviewKeyUp="Window_KeyUp">
   <Grid x:Name="MainRoot" Margin="18,16,18,16">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto" />
@@ -55,11 +55,16 @@
           <ColumnDefinition Width="*" />
           <ColumnDefinition Width="2" />
           <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="2" />
+          <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
         <Button x:Name="ReadTabButton" Grid.Column="0" Content="Đọc tin đến" Style="{StaticResource SegmentButton}"
                 Click="ReadTab_Click" />
         <Button x:Name="WriteTabButton" Grid.Column="2" Content="Soạn tin đi" Style="{StaticResource SegmentButton}"
                 Click="WriteTab_Click" />
+        <Button x:Name="ConversationTabButton" Grid.Column="4" Content="Hội thoại" Style="{StaticResource SegmentButton}"
+                ToolTip="Dịch nói trực tiếp: máy nghe đối tác và dịch sang tiếng Việt, bạn nói tiếng Việt để máy dịch lại."
+                Click="ConversationTab_Click" />
       </Grid>
     </Border>
 
@@ -155,7 +160,10 @@
       </StackPanel>
     </ScrollViewer>
 
-    <StackPanel Grid.Row="4" Margin="0,11,0,0">
+    <!-- Hội thoại (ConversationView, made the first time its tab is opened) takes the message boxes' place. -->
+    <Border x:Name="ConversationHost" Grid.Row="3" Grid.RowSpan="2" Visibility="Collapsed" />
+
+    <StackPanel x:Name="FooterPanel" Grid.Row="4" Margin="0,11,0,0">
       <ProgressBar x:Name="BusyProgress" Height="3" IsIndeterminate="True"
                    Foreground="{StaticResource AccentBrush}" Visibility="Collapsed" Margin="0,0,0,8" />
       <Grid>

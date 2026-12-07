@@ -1,804 +1,1171 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
+using System.IO;
 using System.Linq;
-using System.Text;
+using System.Net.Http;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 
 namespace TransLinguaWindows.Conversation;
 
-public enum ConversationEngine { Accurate, Live, Soniox }
-public enum ConversationVoice { Windows, OpenAi, GoogleFemale, GoogleMale }
-public enum ConversationEntryState { Recognizing, Translating, Preview, Done, Failed }
-
-public sealed record ConversationOptions(ConversationEngine Engine = ConversationEngine.Accurate, string PartnerCode = "auto",
-	bool ReadAloud = false, ConversationVoice Voice = ConversationVoice.Windows, bool Trade = true, double Silence = 0.8);
-
-public sealed record ConversationEntry(string Id, long At, bool Mine, string Language, string Text, string Translation,
-	string Target, string? Speaker, ConversationEntryState State, string? Problem = null, bool Retryable = false);
-
-public sealed record ConversationViewState(ConversationOptions Options, bool Running, bool Starting, bool Talking,
-	bool Speaking, bool Summarizing, double Level, string? Problem, string? DetectedPartner, IReadOnlyList<ConversationEntry> Entries,
-	Meeting Meeting, double Spent, bool CanStartNewMeeting, bool Settling, bool Listening, bool AccessActive);
-
-public sealed record ConversationKeys(string OpenAi, string Soniox, string Google)
+/// <summary>
+/// The Hội thoại window's engine, for a meeting or a conversation with foreign partners: the phones'
+/// (Android's ConversationModel), ported rule for rule.
+///
+/// While it runs, everything the others say comes up as Vietnamese text (Vietnamese speakers as they
+/// spoke), and with Đọc to it is also read aloud; Chỉ chữ only shows it. When the user wants to speak,
+/// they hold the Tôi nói button: what they say is translated into the partners' language and read aloud.
+///
+/// How it translates (Cách dịch):
+/// - Chính xác: each sentence is recognised and translated once it ends, with the glossary and the
+///   meeting's context; four at once, shown in the order they were said.
+/// - Dịch liền: OpenAI's live speech translation, text (and voice) as people speak, cut into sentences,
+///   each translated again by GPT for the text.
+/// - Soniox: Soniox's live recognition and translation, word by word as people speak. With an OpenAI key,
+///   sentences are cut speaker by speaker and each is translated again by GPT with the meeting's context
+///   (and ahead, while it is still being said) before it is read aloud.
+///
+/// A room that talks on is not let to run ahead of the voice: it reads faster while behind, and an old
+/// sentence with newer ones waiting is left on the screen unread. The speed log says how long each step
+/// of each sentence took, for a real meeting that felt slow.
+///
+/// Windows' microphone does not take the computer's own voice out of what it hears (the phones' echo
+/// cancelling): the room is sent silence while the computer speaks, the others' words are read in the
+/// room's pauses, and with Dịch liền the partners hear the user's words once the user has let go.
+///
+/// Used on the thread it was made on (the window's) only, as the phones' model is on their main thread:
+/// everything it does, and everything the microphone, the network and the voices tell it, happens there,
+/// one thing at a time.
+/// </summary>
+public sealed partial class ConversationModel : IDisposable
 {
-	internal static ConversationKeys FromSettings(AppSettings settings)
-	{
-		static string Pick(string own, Func<string?> owner) => string.IsNullOrWhiteSpace(own) ? owner()?.Trim() ?? "" : own.Trim();
-		return new ConversationKeys(AssistantClient.ApiKey(settings), Pick(settings.SonioxKey, () => AccessService.Shared.OwnerSonioxKey),
-			Pick(settings.GoogleKey, () => AccessService.Shared.OwnerGoogleKey));
-	}
-}
+	/// <summary>Sentences recognised and translated at once: a busy meeting does not fall behind.</summary>
+	private const int Parallel = 4;
+	/// <summary>The others' sentence whose voice is this late (seconds after its translation), with newer ones waiting, is left on the screen unread.</summary>
+	private const double Stale = 6.0;
+	/// <summary>GPT this slow to answer is asked again alongside (a network can stall one connection for many seconds): the first answer is taken.</summary>
+	private const double LunaPatience = 2.5;
+	private const double SolPatience = 5.0;
+	/// <summary>The meeting's latest sentences GPT gets with each one.</summary>
+	private const int ContextLines = 8;
+	/// <summary>How long the sound after the button goes up is still the user's turn (ms).</summary>
+	private const long MineTail = 350;
+	/// <summary>A transcription that takes longer than this has hung (ms).</summary>
+	private const int TranscribeLimit = 40_000;
+	/// <summary>Sound enough to begin reading without running dry while the rest is made: 0.4 s.</summary>
+	private const int StartingSound = (int)(Pcm.Rate * 2 * 0.4);
+	public const int LongestTopic = 200;
 
-public sealed record ConversationStreamRequest(ConversationEngine Engine, string Key, string Target, bool Mine,
-	string Partner, IReadOnlyDictionary<string, string> Glossary);
-
-public sealed record ConversationDependencies
-{
-	public Func<bool> HasAccess { get; init; } = () => AccessService.Shared.Active;
-	public Func<AppSettings, ConversationKeys> Keys { get; init; } = ConversationKeys.FromSettings;
-	public Func<string, byte[], string, CancellationToken, Task<SpeechServices.Transcript>> Transcribe { get; init; } =
-		(key, wav, prompt, token) => new SpeechServices(key).TranscribeAsync(wav, prompt, token);
-	public Func<string, ConversationTranslationRequest, CancellationToken, Task<ConversationAnswer>> Translate { get; init; } =
-		(key, request, token) => new ConversationTranslation(key).TranslateAsync(request, token);
-	public Func<string, Meeting, string, CancellationToken, Task<ConversationAnswer>> Summarize { get; init; } =
-		(key, meeting, model, token) => new ConversationTranslation(key).SummarizeAsync(meeting, model, token);
-	public Func<string, string, ConversationLanguage, CancellationToken, Task<byte[]>> OpenAiVoice { get; init; } =
-		(key, text, language, token) => new SpeechServices(key).SpeakAsync(text, "marin", language, cancel: token);
-	public Func<string, string, string, string, CancellationToken, Task<byte[]>> GoogleVoice { get; init; } =
-		(key, text, voice, language, token) => new GoogleVoice(key).SpeakAsync(text, voice, language, token);
-	public Func<ConversationStreamRequest, IStreamingSpeech> OpenStream { get; init; } = request => request.Engine == ConversationEngine.Live
-		? new LiveSession(request.Key, request.Target)
-		: new SonioxSession(request.Key, request.Target, new[] { "vi", request.Partner }, !request.Mine, request.Glossary);
-}
-
-/// <summary>Owns the current meeting, microphone direction, translation work and speaker queue.</summary>
-public sealed class ConversationModel : IDisposable
-{
-	private const int WorkLimit = 14;
-	private const int WorkParallelism = 2;
-	private const int RetryLimit = 8;
-	private const int TalkLimit = 10 * Pcm.Rate;
-	private const int MaxStreamPcm = 12 * Pcm.Rate * sizeof(short);
-	private const int MaxCaption = 16_000;
+	private const string Vi = "vi";
 	private const string NoAccess = "MSTrans chưa có quyền sử dụng. Vào Cài đặt để kiểm tra quyền truy cập.";
-	private const string NoOpenAi = "Chưa có API key OpenAI. Nhập key trong Cài đặt hoặc đổi cách dịch.";
-	private const string NoSoniox = "Chưa có API key Soniox. Nhập key trong Cài đặt hoặc đổi cách dịch.";
-	private const string TooBusy = "Hội thoại đang xử lý nhiều câu. Chờ một chút rồi nói lại câu vừa rồi.";
-	private const string NoSpeech = "Chưa nghe rõ bạn nói. Hãy giữ nút Tôi nói và nói gần micrô hơn.";
-	private readonly object _gate = new();
-	// Native calls and their starting checks share this lock. No native call runs with _gate held.
-	private readonly object _nativeGate = new();
+	private const string NoOpenAi = "Chưa có API key OpenAI. Nhập key trong Cài đặt, hoặc đổi Cách dịch sang Soniox.";
+	private const string NoSoniox = "Chưa có key Soniox. Dán key trong Cài đặt › Soniox, hoặc đổi Cách dịch.";
+
+	private readonly SynchronizationContext _context;
+	private readonly ModelContext? _ownContext;
 	private readonly IConversationAudio _audio;
 	private readonly MeetingStore _store;
 	private readonly ConversationDependencies _deps;
 	private readonly Timer _accessTimer;
-	private readonly List<ConversationEntry> _entries = new();
-	private readonly List<AccurateWork> _waiting = new();
-	private readonly Dictionary<string, AccurateWork> _retry = new();
-	private readonly List<Playback> _playback = new();
-	private readonly SampleBuffer _mine = new();
-	private readonly SampleBuffer _streamLead = new();
-	private readonly EchoGuard _echo = new();
-	private readonly VoiceCache _voices = new();
 	private AppSettings _settings;
 	private ConversationOptions _options;
-	private ConversationKeys _captureKeys = new("", "", "");
-	private CancellationTokenSource _work = new();
-	private CancellationTokenSource _sound = new();
-	private Meeting _meeting = new();
-	private SpeechSegmenter _segmenter = new();
-	private StreamTurn? _turn;
-	private int _accurateJobs;
-	private int _streamJobs;
-	private bool _voiceWorker;
+	/// <summary>Every job started is cancelled with it: when the model is closed, or what was being done is let go of.</summary>
+	private CancellationTokenSource _life = new();
+	private bool _disposed;
+	private bool _access;
+
+	// State
+
+	private readonly List<Entry> _entries = new();
+	private Meeting _meeting;
 	private bool _running;
 	private bool _starting;
-	private bool _talking;
-	private bool _mineHeard;
-	private bool _speaking;
-	private bool _summarizing;
-	private bool _access;
-	private bool _disposed;
-	private string? _problem;
-	private string? _detectedPartner;
-	private long _lastAt;
-	private long _lastMeterUpdate;
-	private long _captureVersion;
-	private int _roomStreamSequence;
-	private double _ignoreRoomUntil;
-	private double _roomStartedAt;
+	/// <summary>Counts the starts: one stopped while the microphone opened is told by it.</summary>
+	private int _startAttempt;
+	/// <summary>0…1, for the meter.</summary>
 	private double _level;
+	private bool _hearsSpeech;
+	private string? _problem;
+	/// <summary>The Tôi nói button is down: what the microphone hears is the user.</summary>
+	private bool _talking;
+	/// <summary>The computer is reading a translation aloud; `_speakingMine`: the user's.</summary>
+	private bool _speaking;
+	private bool _speakingMine;
+	private bool _summarizing;
+	/// <summary>The language the others spoke last (for "Tự động").</summary>
+	private string? _detectedPartner;
 
-	private sealed record AccurateWork(string Id, short[]? Samples, double From, double To, ConversationKeys Keys, long CaptureVersion);
-	private sealed record Playback(long At, string Text, string Language, bool Mine, bool Requested, byte[]? Pcm, ConversationVoice Voice, ConversationKeys Keys);
+	private Listener? _listener;
+	/// <summary>The OpenAI key, from the moment listening first started ("" with Soniox and no OpenAI key).</summary>
+	private string? _apiKey;
+	private ConversationKeys? _keys;
+	private bool _wantsToTalk;
+	private bool _heardThisTurn;
+	private readonly List<Waiting> _waiting = new();
+	private int _inFlight;
+	/// <summary>Sound of sentences that could not be recognised (no network), to try again.</summary>
+	private readonly Dictionary<string, short[]> _unrecognised = new();
+	private readonly EchoGuard _echo = new();
+	private double _unbilledLive;
+	private readonly SpeedLog _speedLog = new();
+
+	private sealed record Waiting(string Id, short[] Samples, bool Mine);
+
+	private sealed class Entry
+	{
+		public Entry(string id, long at, bool mine, string language, string text, string translation, string target,
+			ConversationEntryState state, string speaker = "")
+		{
+			Id = id;
+			At = at;
+			Mine = mine;
+			Language = language;
+			Text = text;
+			Translation = translation;
+			Target = target;
+			State = state;
+			Speaker = speaker;
+		}
+
+		public string Id { get; }
+		public long At { get; }
+		/// <summary>Said by the user with the Tôi nói button (translated and read aloud).</summary>
+		public bool Mine { get; }
+		/// <summary>What it was spoken in ("vi", "zh"…), empty until known.</summary>
+		public string Language { get; set; }
+		public string Text { get; set; }
+		public string Translation { get; set; }
+		/// <summary>What it is translated into.</summary>
+		public string Target { get; set; }
+		public ConversationEntryState State { get; set; }
+		/// <summary>Why it failed (Failed only).</summary>
+		public string? Problem { get; set; }
+		/// <summary>Who said it, as Soniox tells the room's speakers apart ("1", "2"…); empty when not told.</summary>
+		public string Speaker { get; set; }
+
+		public bool IsVietnamese => Language == Vi;
+
+		public (string, string, string, string, ConversationEntryState, string?, string) Look() =>
+			(Language, Text, Translation, Target, State, Problem, Speaker);
+	}
 
 	public ConversationModel(AppSettings settings, IConversationAudio audio, MeetingStore? store = null, ConversationDependencies? dependencies = null)
 	{
+		SynchronizationContext? current = SynchronizationContext.Current;
+		if (current == null) _ownContext = new ModelContext();
+		_context = current ?? _ownContext!;
 		_settings = settings;
 		_options = ReadOptions(settings);
 		_audio = audio;
 		_store = store ?? new MeetingStore(MeetingStore.DefaultFolder);
 		_deps = dependencies ?? new ConversationDependencies();
+		_meeting = new Meeting();
 		_access = _deps.HasAccess();
 		if (!_access) _problem = NoAccess;
-		_audio.Samples += Samples;
-		_audio.CaptureFailed += CaptureFailed;
-		_store.StorageFailed += StorageFailed;
-		_accessTimer = new Timer(_ => CheckAccess(), null, TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500));
+		_audio.OnFailure = message => Post(() => MicrophoneFailed(message));
+		_store.StorageFailed += OnStorageFailed;
+		_accessTimer = new Timer(_ => Post(CheckAccess), null, 500, 500);
 	}
 
-	/// <summary>May be raised on a worker thread. Read Snapshot on the UI dispatcher.</summary>
+	/// <summary>Raised on the model's thread after anything shown changes.</summary>
 	public event Action? Changed;
+
+	private void Notify() => Changed?.Invoke();
+
+	/// <summary>Runs `action` on the model's thread, after what is already waiting there (nothing once closed).</summary>
+	private void Post(Action action) => _context.Post(_ =>
+	{
+		if (!_disposed) action();
+	}, null);
+
+	private string? Problem
+	{
+		get => _problem;
+		set
+		{
+			_problem = value;
+			Notify();
+		}
+	}
+
+	private static long Millis() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+	private static double Now() => Millis() / 1000.0;
+
+	// Jobs: the phones' coroutines
+
+	/// <summary>Work started on the model's thread: cancelled on its own, or with everything (<see cref="_life"/>).</summary>
+	private sealed class Job
+	{
+		private readonly CancellationTokenSource _cancel;
+		private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+		private bool _finished;
+
+		public Job(CancellationTokenSource cancel)
+		{
+			_cancel = cancel;
+			Token = cancel.Token;
+		}
+
+		public CancellationToken Token { get; }
+
+		/// <summary>Over (done, failed or cancelled): those waiting for it go on after, never inside the call that ended it.</summary>
+		public Task Done => _done.Task;
+
+		public void Cancel()
+		{
+			if (!_finished) _cancel.Cancel();
+		}
+
+		public void Finish()
+		{
+			if (_finished) return;
+			_finished = true;
+			_cancel.Dispose();
+			_done.TrySetResult();
+		}
+	}
+
+	/// <summary>Starts `body` on the model's thread, after what is already waiting there (as the phones' scope.launch).</summary>
+	private Job Launch(Func<CancellationToken, Task> body)
+	{
+		var job = new Job(CancellationTokenSource.CreateLinkedTokenSource(_life.Token));
+		_context.Post(_ => Run(job, body), null);
+		return job;
+	}
+
+	private async void Run(Job job, Func<CancellationToken, Task> body)
+	{
+		CancellationToken token = job.Token;
+		try
+		{
+			// A cancelled job still runs, to its first wait: what it holds (a place among the four) is given back.
+			if (!_disposed) await body(token);
+		}
+		catch (OperationCanceledException) when (token.IsCancellationRequested)
+		{
+		}
+		catch (Exception error)
+		{
+			Log(null, "Lỗi trong Hội thoại: " + error.GetType().Name);
+		}
+		finally
+		{
+			job.Finish();
+		}
+	}
+
+	/// <summary>A wait whose end is always posted, never run inside the call that cancels it (as the phones' coroutines resume).</summary>
+	private static Task Delay(long milliseconds, CancellationToken token) =>
+		Detached(Task.Delay(TimeSpan.FromMilliseconds(Math.Max(0, milliseconds)), token));
+
+	/// <summary>`task`, whose end is always posted: what waits for it never runs inside the call that ended it.</summary>
+	private static Task Detached(Task task)
+	{
+		if (task.IsCompleted) return task;
+		var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		task.ContinueWith(t =>
+		{
+			if (t.IsCanceled) done.TrySetCanceled();
+			else if (t.IsFaulted) done.TrySetException(t.Exception!.InnerExceptions);
+			else done.TrySetResult();
+		}, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+		return done.Task;
+	}
+
+	private static Task<T> Detached<T>(Task<T> task)
+	{
+		if (task.IsCompleted) return task;
+		var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+		task.ContinueWith(t =>
+		{
+			if (t.IsCanceled) done.TrySetCanceled();
+			else if (t.IsFaulted) done.TrySetException(t.Exception!.InnerExceptions);
+			else done.TrySetResult(t.Result);
+		}, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+		return done.Task;
+	}
+
+	// Settings, kept in the app's settings
+
+	private ConversationEngine Engine => _options.Engine;
+
+	/// <summary>Đọc to: the others' words are read aloud in Vietnamese too. Chỉ chữ: only shown.</summary>
+	private bool ReadAloud => _options.ReadAloud;
+
+	private ConversationVoice Voice => _options.Voice;
+
+	/// <summary>The user's trade (frozen seafood, meat and fruit): its terms go to GPT and Soniox.</summary>
+	private bool TradeOn => _options.Trade;
+
+	/// <summary>What the others' words are translated with (the user's own: the app's model).</summary>
+	private string QualityModel => _options.Quality == ConversationQuality.Best ? AppSettings.SolModel : AppSettings.LunaModel;
+
+	/// <summary>What the meeting is about, in the user's words: GPT is told with every sentence, Soniox when listening starts.</summary>
+	private string Topic => _meeting.Topic ?? "";
+
+	private static bool Streams(ConversationEngine engine) => engine != ConversationEngine.Accurate;
+
+	private static string Name(string model) => model == AppSettings.LunaModel ? "Luna" : "Sol";
+
+	private static double Silence(double seconds) => double.IsFinite(seconds) ? Math.Clamp(seconds, 0.4, 1.4) : 0.8;
+
+	private static ConversationOptions ReadOptions(AppSettings settings) => new(
+		settings.ConversationEngine switch
+		{
+			"Live" => ConversationEngine.Live,
+			"Soniox" => ConversationEngine.Soniox,
+			_ => ConversationEngine.Accurate,
+		},
+		ConversationLanguage.Named(settings.ConversationPartner)?.Code ?? ConversationLanguage.Auto,
+		settings.ConversationReadAloud,
+		Enum.TryParse(settings.ConversationVoice, out ConversationVoice voice) && Enum.IsDefined(voice) ? voice : ConversationVoice.Windows,
+		settings.ConversationTrade,
+		Silence(settings.ConversationSilence),
+		settings.ConversationQuality == nameof(ConversationQuality.Best) ? ConversationQuality.Best : ConversationQuality.Economy);
+
+	/// <summary>The window's choices. The engine stays while listening (and while Soniox's last words come in).</summary>
+	public void SetOptions(ConversationOptions options)
+	{
+		if (_disposed) return;
+		if (_running || _starting || _draining) options = options with { Engine = _options.Engine };
+		options = options with
+		{
+			PartnerCode = ConversationLanguage.Named(options.PartnerCode)?.Code ?? ConversationLanguage.Auto,
+			Silence = Silence(options.Silence),
+		};
+		ConversationOptions before = _options;
+		_options = options;
+		if (_running && before.ReadAloud != options.ReadAloud) CancelEchoIfNeeded();
+		if (before.Silence != options.Silence && _listener is { } listener)
+		{
+			double seconds = options.Silence;
+			_audio.OnAudioThread(() => listener.SetSilence(seconds));
+		}
+		Keep(options);
+		Notify();
+	}
+
+	private void Keep(ConversationOptions options)
+	{
+		_settings.ConversationEngine = options.Engine.ToString();
+		_settings.ConversationPartner = options.PartnerCode;
+		_settings.ConversationReadAloud = options.ReadAloud;
+		_settings.ConversationVoice = options.Voice.ToString();
+		_settings.ConversationTrade = options.Trade;
+		_settings.ConversationSilence = options.Silence;
+		_settings.ConversationQuality = options.Quality.ToString();
+	}
+
+	/// <summary>The app's settings changed (keys, glossary, who the user is): from the next sentence, the next start for the keys.</summary>
+	public void UpdateSettings(AppSettings latest)
+	{
+		if (_disposed) return;
+		_settings = latest;
+		if (!_running && !_starting && !_draining) _options = ReadOptions(latest);
+		CheckAccess();
+		Notify();
+	}
+
+	/// <summary>The language the user's words are translated into: the one chosen, or the one the others spoke last.</summary>
+	private ConversationLanguage Partner
+	{
+		get
+		{
+			if (_options.PartnerCode != ConversationLanguage.Auto && ConversationLanguage.Named(_options.PartnerCode) is { } chosen) return chosen;
+			return ConversationLanguage.Named(_detectedPartner)
+				?? ConversationLanguage.Named(ConversationLanguage.FromChatCode(_settings.LastPartnerLanguage))
+				?? ConversationLanguage.All[0];
+		}
+	}
+
+	/// <summary>OpenAI's live translation speaks 13 languages; Thai, Lao, Khmer, Malay and Arabic are not among them.</summary>
+	private bool LiveSpeaksPartner => LiveSession.OutputCode(Partner.Code) != null;
+
+	/// <summary>Soniox hears and translates neither Lao nor Khmer: a meeting in them goes through Chính xác.</summary>
+	private bool SonioxHearsPartner => SonioxEvent.Hears(Partner.Code);
+
+	private string SonioxCannotHear => $"Soniox chưa nghe được {Partner.Name}. Đổi Cách dịch sang Chính xác, hoặc chọn ngôn ngữ khác.";
+
+	// What the window shows
 
 	public ConversationViewState Snapshot
 	{
 		get
 		{
-			lock (_gate)
-			{
-				bool settling = Settling;
-				return new ConversationViewState(_options, _running, _starting, _talking, _speaking, _summarizing, _level,
-					_problem, _detectedPartner, _entries.ToArray(), _meeting.CopyDeep(), _meeting.Cost?.Dollars ?? 0,
-					!_running && !_starting && !settling && !_summarizing && _entries.Count > 0,
-					settling, _running && !_talking && !_speaking && NowSeconds >= _ignoreRoomUntil, _access);
-			}
+			var entries = new ConversationEntry[_entries.Count];
+			for (int index = 0; index < entries.Length; index++) entries[index] = View(_entries[index]);
+			bool settling = Settling;
+			return new ConversationViewState(_options, _running, _starting, _talking || (_starting && _wantsToTalk), _speaking,
+				_summarizing, _level, _problem, _detectedPartner, entries, _meeting.CopyDeep(), Spent,
+				!_running && !_starting && !_draining && !_summarizing && !settling && _entries.Count > 0,
+				settling, _running && !_talking && !_speaking, _access);
 		}
 	}
 
-	private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-	private static double NowSeconds => Now / 1000.0;
-	private bool Settling => _accurateJobs > 0 || _waiting.Count > 0 || _streamJobs > 0;
-	private string PartnerCode => _options.PartnerCode != "auto" ? _options.PartnerCode : _detectedPartner ??
-		ConversationLanguage.Named(ConversationLanguage.FromChatCode(_settings.LastPartnerLanguage))?.Code ?? "zh";
-	private bool Active(CancellationToken token) => !_disposed && !token.IsCancellationRequested && token == _work.Token && _access && _deps.HasAccess();
-	private void Notify() => Changed?.Invoke();
+	private ConversationEntry View(Entry entry) => new(entry.Id, entry.At, entry.Mine, entry.Language, entry.Text,
+		entry.Translation, entry.Target, entry.Speaker.Length == 0 ? null : entry.Speaker, entry.State,
+		entry.State == ConversationEntryState.Failed ? entry.Problem : null,
+		entry.State == ConversationEntryState.Failed && (_unrecognised.ContainsKey(entry.Id) || entry.Text.Length > 0));
 
-	private static ConversationOptions ReadOptions(AppSettings settings) => new(
-		settings.ConversationEngine switch { "Live" => ConversationEngine.Live, "Soniox" => ConversationEngine.Soniox, _ => ConversationEngine.Accurate },
-		ConversationLanguage.Named(settings.ConversationPartner)?.Code ?? "auto", settings.ConversationReadAloud,
-		settings.ConversationVoice switch
-		{
-			"OpenAi" => ConversationVoice.OpenAi,
-			"GoogleFemale" => ConversationVoice.GoogleFemale,
-			"GoogleMale" => ConversationVoice.GoogleMale,
-			_ => ConversationVoice.Windows,
-		}, settings.ConversationTrade, Silence(settings.ConversationSilence));
+	/// <summary>Sentences still being recognised or translated, or Soniox's last words still coming in.</summary>
+	private bool Settling => _draining ||
+		_entries.Any(entry => entry.State is ConversationEntryState.Recognizing or ConversationEntryState.Translating);
 
-	private static double Silence(double seconds) => double.IsFinite(seconds) ? Math.Clamp(seconds, 0.4, 1.4) : 0.8;
+	/// <summary>What this meeting has cost so far, estimated.</summary>
+	private double Spent => (_meeting.Cost?.Dollars ?? 0.0) +
+		_unbilledLive / 60 * (Engine == ConversationEngine.Soniox ? CostMeter.SonioxPerMinute : CostMeter.LivePerMinute);
 
-	public void SetOptions(ConversationOptions options)
+	/// <summary>
+	/// What an hour costs with the choices made, estimated as the phones show it (Soniox: an hour of meeting;
+	/// otherwise an hour of people speaking); `WithOpenAi`: Soniox's words are translated again by GPT too.
+	/// </summary>
+	public (double Dollars, bool WithOpenAi) HourlyCost
 	{
-		lock (_gate)
+		get
 		{
-			if (_disposed) return;
-			if (_running || _starting || Settling) options = options with { Engine = _options.Engine, PartnerCode = _options.PartnerCode };
-			_options = options with { PartnerCode = ConversationLanguage.Named(options.PartnerCode)?.Code ?? "auto", Silence = Silence(options.Silence) };
-			_segmenter.Silence = _options.Silence;
-			_settings.ConversationEngine = _options.Engine.ToString();
-			_settings.ConversationPartner = _options.PartnerCode;
-			_settings.ConversationReadAloud = _options.ReadAloud;
-			_settings.ConversationVoice = _options.Voice.ToString();
-			_settings.ConversationTrade = _options.Trade;
-			_settings.ConversationSilence = _options.Silence;
+			bool openAi = (_keys ?? _deps.Keys(_settings)).OpenAi.Length > 0;
+			bool again = Engine == ConversationEngine.Live || (Engine == ConversationEngine.Soniox && openAi);
+			return (CostMeter.PerHour(Engine == ConversationEngine.Live, Engine == ConversationEngine.Soniox, QualityModel, ReadAloud,
+				IsOpenAiVoice(Voice), again), openAi);
 		}
-		Notify();
 	}
 
-	public void UpdateSettings(AppSettings latest)
-	{
-		lock (_gate)
-		{
-			if (_disposed) return;
-			_settings = latest;
-			if (!_running && !_starting && !Settling) _options = ReadOptions(latest);
-		}
-		CheckAccess();
-		Notify();
-	}
+	// Start and stop
 
-	public Task<bool> StartAsync()
+	public async Task<bool> StartAsync()
 	{
 		CheckAccess();
-		CancellationToken token;
-		long version;
-		bool starting;
-		lock (_gate)
+		if (_disposed || _running || _starting) return _running;
+		EndDrain();
+		_problem = null;
+		if (!_access)
 		{
-			if (_disposed) return Task.FromResult(false);
-			if (_running || _starting) return Task.FromResult(_running);
-			_captureKeys = _access ? _deps.Keys(_settings) : new("", "", "");
-			_problem = StartProblem();
-			starting = _starting = _problem == null;
-			if (!_starting) _talking = false;
-			token = _work.Token;
-			version = ++_captureVersion;
+			Problem = NoAccess;
+			return false;
 		}
-		Notify();
-		return starting ? Task.Run(() => StartNative(token, version)) : Task.FromResult(false);
-	}
-
-	private string? StartProblem()
-	{
-		if (!_access) return NoAccess;
-		if (_talking && TalkProblem() is { } unsupported) return unsupported;
-		if (_options.Engine != ConversationEngine.Soniox) return _captureKeys.OpenAi.Length == 0 ? NoOpenAi : null;
-		if (_captureKeys.Soniox.Length == 0) return NoSoniox;
-		return SonioxSession.Hears(PartnerCode) ? null : "Soniox chưa hỗ trợ ngôn ngữ đã chọn. Hãy dùng chế độ Chính xác.";
-	}
-
-	private bool StartNative(CancellationToken token, long version)
-	{
-		bool started = false;
-		lock (_nativeGate)
+		ConversationKeys keys = _deps.Keys(_settings);
+		// Soniox hears and translates by itself: the OpenAI key is only for GPT, its voices and summaries.
+		string key;
+		if (Engine == ConversationEngine.Soniox)
 		{
-			lock (_gate)
+			if (keys.Soniox.Length == 0)
 			{
-				if (!_starting || version != _captureVersion || !Active(token)) return false;
+				Problem = NoSoniox;
+				return false;
 			}
+			if (!SonioxHearsPartner)
+			{
+				Problem = SonioxCannotHear;
+				return false;
+			}
+			key = keys.OpenAi;
+			if (key.Length == 0 && IsOpenAiVoice(Voice))
+			{
+				_options = _options with { Voice = ConversationVoice.Windows };
+				Keep(_options);
+			}
+		}
+		else
+		{
+			if (keys.OpenAi.Length == 0)
+			{
+				Problem = NoOpenAi;
+				return false;
+			}
+			key = keys.OpenAi;
+		}
+		_starting = true;
+		int attempt = ++_startAttempt;
+		Notify();
+		try
+		{
+			_keys = keys;
+			_apiKey = key;
+			if (key.Length > 0) _deps.WarmUp();
+			var listener = new Listener(_options.Silence, Streams(Engine), Post)
+			{
+				OnUtterance = HeardUtterance,
+				OnMine = Said,
+				OnLevel = HeardLevel,
+				OnChunk = Stream,
+			};
+			_listener = listener;
+			_audio.OnSamples = listener.Take;
+			bool echo = EchoCancelling;
 			try
 			{
-				_audio.StartCapture();
-				lock (_gate)
-				{
-					started = Active(token);
-					if (started)
-					{
-						ResetRoom();
-						_running = true;
-						if (_meeting.Lines.Count == 0 && _entries.Count == 0) _meeting.Started = Now;
-					}
-				}
-				if (!started) _audio.StopCapture();
+				// Opening the microphone can take a moment: the window stays alive meanwhile.
+				await Detached(Task.Run(() => _audio.Start(echo)));
 			}
 			catch (Exception error)
 			{
-				_audio.StopCapture();
-				lock (_gate) _problem = error is ConversationAudioException ? error.Message :
-					"Không mở được micrô. Hãy kiểm tra thiết bị và quyền micrô trong Cài đặt Windows.";
-			}
-			finally
-			{
-				lock (_gate)
+				if (attempt == _startAttempt)
 				{
-					_starting = false;
-					if (!started) _talking = false;
+					_problem = error is ConversationAudioException ? error.Message
+						: "Không mở được micrô. Kiểm tra micrô và quyền micrô của ứng dụng trong Cài đặt Windows › Quyền riêng tư.";
 				}
+				if (_listener == listener) _listener = null;
+				return false;
 			}
-		}
-		Notify();
-		return started;
-	}
-
-	/// <summary>Stops capture and lets work already spoken settle into the current meeting.</summary>
-	public void Stop()
-	{
-		lock (_nativeGate)
-		{
-			bool stopCapture;
-			lock (_gate)
+			if (attempt != _startAttempt || _disposed)
 			{
-				if (_disposed) return;
-				stopCapture = _running;
-				if (_running || _starting)
+				// Stopped (or closed) while the microphone opened; a newer start keeps it.
+				if (!_starting && !_running)
 				{
-					if (_running)
-					{
-						if (_talking) FinishMine(); else FinishRoom();
-					}
-					_captureVersion++;
-					_running = _starting = _talking = false;
-					_level = 0;
-					_store.Save(_meeting);
+					try { _audio.Stop(); } catch (Exception) { }
 				}
+				if (_listener == listener && !_starting && !_running) _listener = null;
+				return false;
 			}
-			if (stopCapture) _audio.StopCapture();
-			StopSound();
-		}
-		Notify();
-	}
-
-	/// <summary>Immediately discards unsettled work, stops audio, and invalidates every late callback.</summary>
-	public void Cancel() => Abort(null, disposing: false);
-
-	public void CheckAccess()
-	{
-		bool allowed = _deps.HasAccess();
-		if (!allowed)
-		{
-			lock (_gate)
-			{
-				if (_disposed || !_access) return;
-			}
-			Abort(NoAccess, disposing: false, accessLost: true);
-			return;
-		}
-		lock (_gate)
-		{
-			if (_disposed || _access) return;
-			_access = true;
-			if (_problem == NoAccess) _problem = null;
-		}
-		Notify();
-	}
-
-	private void CaptureFailed()
-	{
-		long version;
-		lock (_gate)
-		{
-			if (_disposed || (!_running && !_starting)) return;
-			version = _captureVersion;
-		}
-		_ = Task.Run(() => Abort("Micrô đã ngắt kết nối. Kiểm tra thiết bị rồi bấm Nghe để thử lại.", disposing: false, captureVersion: version));
-	}
-
-	private void StorageFailed()
-	{
-		lock (_gate)
-		{
-			if (_disposed || !_access) return;
-			_problem = _store.LastError;
-		}
-		Notify();
-	}
-
-	private void Abort(string? message, bool disposing, bool accessLost = false, long? captureVersion = null)
-	{
-		lock (_nativeGate)
-		{
-			CancellationTokenSource old;
-			bool stopCapture;
-			lock (_gate)
-			{
-				if (_disposed || (accessLost && !_access) || (captureVersion != null && captureVersion != _captureVersion)) return;
-				_disposed = disposing;
-				if (accessLost) _access = false;
-				stopCapture = _running;
-				old = _work;
-				_work = new CancellationTokenSource();
-				_waiting.Clear();
-				_retry.Clear();
-				_accurateJobs = 0;
-				_streamJobs = 0;
-				_captureVersion++;
-				_captureKeys = new ConversationKeys("", "", "");
-				_running = _starting = _talking = _summarizing = false;
-				_level = 0;
-				_problem = _access ? message : NoAccess;
-				_turn?.Input.Writer.TryComplete();
-				_turn = null;
-				_mine.Clear();
-				_entries.RemoveAll(entry => entry.State is ConversationEntryState.Recognizing or ConversationEntryState.Translating or ConversationEntryState.Preview);
-				for (int index = 0; index < _entries.Count; index++)
-					if (_entries[index].Retryable) _entries[index] = _entries[index] with { Retryable = false };
-				_store.Save(_meeting);
-			}
-			old.Cancel();
-			old.Dispose();
-			if (stopCapture) _audio.StopCapture();
-			StopSound();
-			if (disposing)
-			{
-				_accessTimer.Dispose();
-				_audio.Samples -= Samples;
-				_audio.CaptureFailed -= CaptureFailed;
-				_store.StorageFailed -= StorageFailed;
-				_audio.Dispose();
-				_work.Dispose();
-				_sound.Dispose();
-			}
-		}
-		if (disposing) _store.Flush(); else Notify();
-	}
-
-	public void Dispose() => Abort(null, disposing: true);
-
-	public void BeginTalk()
-	{
-		bool start = false;
-		bool accepted = false;
-		lock (_nativeGate)
-		{
-			lock (_gate)
-			{
-				if (_disposed || _talking) return;
-				_problem = !_deps.HasAccess() ? NoAccess : TalkProblem();
-				if (_problem == null)
-				{
-					start = !_running && !_starting;
-					accepted = true;
-					if (_running) FinishRoom();
-					_mine.Clear();
-					_mineHeard = false;
-					_talking = true;
-				}
-			}
-			if (accepted) StopSound();
-		}
-		Notify();
-		if (start) _ = StartAsync(); else CheckAccess();
-	}
-
-	private string? TalkProblem()
-	{
-		bool supported = _options.Engine switch
-		{
-			ConversationEngine.Live => LiveSession.OutputCode(PartnerCode) != null,
-			ConversationEngine.Soniox => SonioxSession.Hears(PartnerCode),
-			_ => true,
-		};
-		return supported ? null : "Cách dịch này chưa hỗ trợ ngôn ngữ đối tác. Hãy dùng chế độ Chính xác.";
-	}
-
-	public void EndTalk()
-	{
-		lock (_gate)
-		{
-			if (_disposed || !_talking) return;
-			if (_running) FinishMine();
-			_talking = false;
-			ResetRoom();
-			PumpVoice();
-		}
-		Notify();
-	}
-
-	private void ResetRoom()
-	{
-		_segmenter = new SpeechSegmenter(_options.Silence, 10);
-		_roomStartedAt = NowSeconds;
-		_streamLead.Clear();
-	}
-
-	private void Samples(short[] samples)
-	{
-		if (samples.Length == 0) return;
-		if (!_deps.HasAccess()) { _ = Task.Run(CheckAccess); return; }
-		bool show;
-		lock (_gate)
-		{
-			if (_disposed || !_running || !_access) return;
-			_level = Math.Clamp((Pcm.Dbfs(samples) + 60) / 45, 0, 1);
-			int entries = _entries.Count;
-			if (_talking)
-			{
-				CaptureMine(samples);
-			}
-			else if (!_speaking && NowSeconds >= _ignoreRoomUntil)
-			{
-				if (_options.Engine == ConversationEngine.Accurate)
-				{
-					foreach (SpeechSegmenter.Utterance ended in _segmenter.Push(samples)) QueueRoom(ended);
-				}
-				else CaptureStreamRoom(samples);
-			}
-			PumpVoice();
-			long tick = Environment.TickCount64;
-			show = entries != _entries.Count || tick - _lastMeterUpdate >= 100;
-			if (show) _lastMeterUpdate = tick;
-		}
-		if (show) Notify();
-	}
-
-	private void QueueRoom(SpeechSegmenter.Utterance utterance)
-	{
-		double from = _roomStartedAt + utterance.Start;
-		QueueAccurate(utterance.Samples, false, from, from + utterance.Duration);
-	}
-
-	private void FinishRoom()
-	{
-		if (_options.Engine == ConversationEngine.Accurate && _segmenter.Flush() is { } utterance) QueueRoom(utterance);
-		EndStreamTurn();
-	}
-
-	private void CaptureMine(short[] samples)
-	{
-		if (_options.Engine != ConversationEngine.Accurate)
-		{
-			if (_turn == null)
-			{
-				_mine.Append(samples);
-				int bufferLimit = Pcm.Rate / 4;
-				if (_mine.Size > bufferLimit) _mine.RemoveFirst(_mine.Size - bufferLimit);
-				if (_mine.Size < Pcm.Rate / 8 || !HasVoice(_mine.ToArray())) return;
-				StartStreamTurn(true, _mine.ToArray());
-				_mineHeard |= _turn != null;
-				_mine.Clear();
-				return;
-			}
-			AddStreamSamples(_turn, samples);
-			if (_turn?.Frames >= TalkLimit) EndStreamTurn();
-			return;
-		}
-		_mine.Append(samples);
-		if (_mine.Size < TalkLimit) return;
-		int splitAt = SpeechSegmenter.Split(_mine.Array, _mine.Size);
-		RecordMine(_mine.ToArray(0, splitAt));
-		_mine.RemoveFirst(splitAt);
-	}
-
-	private void FinishMine()
-	{
-		if (_options.Engine == ConversationEngine.Accurate) RecordMine(_mine.ToArray());
-		EndStreamTurn();
-		_mine.Clear();
-		if (!_mineHeard && _problem == null) _problem = NoSpeech;
-	}
-
-	private void RecordMine(short[] samples)
-	{
-		if (samples.Length < Pcm.Rate / 3 || !HasVoice(samples)) return;
-		double to = NowSeconds;
-		QueueAccurate(samples, true, to - samples.Length / (double)Pcm.Rate, to);
-		_mineHeard = true;
-	}
-
-	private static bool HasVoice(short[] samples)
-	{
-		int loud = 0;
-		for (int start = 0; start + SpeechSegmenter.Frame <= samples.Length; start += SpeechSegmenter.Frame)
-		{
-			if (Pcm.Dbfs(samples, start, start + SpeechSegmenter.Frame) > -49 && ++loud >= 3) return true;
-		}
-		return false;
-	}
-
-	private ConversationEntry NewEntry(bool mine, string target, ConversationEntryState state)
-	{
-		_lastAt = Math.Max(Now, _lastAt + 1);
-		var entry = new ConversationEntry(Guid.NewGuid().ToString(), _lastAt, mine, mine ? "vi" : "", "", "", target, null, state);
-		_entries.Add(entry);
-		return entry;
-	}
-
-	private ConversationEntry? Find(string id) => _entries.Find(entry => entry.Id == id);
-
-	private void SetEntry(ConversationEntry entry)
-	{
-		int index = _entries.FindIndex(existing => existing.Id == entry.Id);
-		if (index >= 0) _entries[index] = entry;
-	}
-
-	private void QueueAccurate(short[] samples, bool mine, double from, double to)
-	{
-		if (!MakeWorkSpace(mine)) return;
-		var entry = NewEntry(mine, mine ? PartnerCode : "vi", ConversationEntryState.Recognizing);
-		Queue(new AccurateWork(entry.Id, samples, from, to, _captureKeys, _captureVersion), mine);
-	}
-
-	private bool MakeWorkSpace(bool mine)
-	{
-		if (_waiting.Count + _accurateJobs < WorkLimit) return true;
-		_problem = TooBusy;
-		if (!mine) return false;
-		int index = _waiting.FindLastIndex(item => Find(item.Id) is { Mine: false });
-		if (index < 0) return false;
-		string dropped = _waiting[index].Id;
-		_waiting.RemoveAt(index);
-		_entries.RemoveAll(entry => entry.Id == dropped);
-		return true;
-	}
-
-	private void Queue(AccurateWork work, bool mine)
-	{
-		int index = mine ? _waiting.FindIndex(item => Find(item.Id) is { Mine: false }) : -1;
-		_waiting.Insert(index < 0 ? _waiting.Count : index, work);
-		PumpAccurate();
-	}
-
-	private void PumpAccurate()
-	{
-		CancellationToken token = _work.Token;
-		while (Active(token) && _accurateJobs < WorkParallelism && _waiting.Count > 0)
-		{
-			AccurateWork next = _waiting[0];
-			_waiting.RemoveAt(0);
-			_accurateJobs++;
-			_ = Task.Run(() => AccurateAsync(next, token));
-		}
-	}
-
-	private async Task AccurateAsync(AccurateWork work, CancellationToken token)
-	{
-		try
-		{
-			if (work.Samples is { } samples)
-			{
-				string prompt;
-				lock (_gate)
-				{
-					if (!Active(token)) return;
-					prompt = RecognitionPrompt(_settings.GlossaryText);
-				}
-				byte[] wav = Pcm.Wav(samples);
-				var transcript = await RequestAsync(cancel => _deps.Transcribe(work.Keys.OpenAi, wav, prompt, cancel), token).ConfigureAwait(false);
-				lock (_gate)
-				{
-					if (!Active(token) || Find(work.Id) is not { } entry) return;
-					_retry.Remove(work.Id);
-					double seconds = samples.Length / (double)Pcm.Rate;
-					Cost.Transcribed(seconds);
-					string text = transcript.Text.Trim();
-					if (TranscriptFilter.IsNoise(text, seconds) || (!entry.Mine && _echo.IsEcho(text, work.From, work.To)))
-					{
-						_entries.Remove(entry);
-						if (entry.Mine) _problem = NoSpeech;
-						return;
-					}
-					string language = RecognizedLanguage(text, transcript.Language, entry.Mine);
-					NotePartner(language, text, entry.Mine);
-					SetEntry(entry with { Text = text, Language = language, Target = entry.Mine ? PartnerCode : "vi" });
-				}
-				work = work with { Samples = null };
-			}
-			await TranslateAsync(work, token).ConfigureAwait(false);
-		}
-		catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-		catch (Exception error)
-		{
-			lock (_gate)
-			{
-				if (!Active(token) || Find(work.Id) is not { } entry) return;
-				RememberRetry(entry, work, Friendly(error, "Không xử lý được câu này. Hãy thử lại.", work.Keys));
-			}
+			_running = true;
+			if (_meeting.Lines.Count == 0) _meeting.Started = Millis();
+			_deps.KeepAwake(true);
+			if (Engine == ConversationEngine.Live) OpenLive();
+			if (Engine == ConversationEngine.Soniox) OpenSoniox();
+			if (_wantsToTalk) Talk(true);
+			WarmUpGoogle();
+			Log(null, $"Bắt đầu · {Engine} · {(ReadAloud ? "đọc to" : "chỉ chữ")} · dịch đối phương {Name(QualityModel)}" +
+				$" · lời tôi {Name(_settings.Model)} · giọng {Voice}" + (TradeOn ? " · thuật ngữ đông lạnh, hoa quả" : "") +
+				(_audio.CancelsEcho ? "" : " · không khử tiếng vọng"));
+			return true;
 		}
 		finally
 		{
-			lock (_gate)
-			{
-				if (Active(token)) { _accurateJobs--; PumpAccurate(); PumpVoice(); }
-			}
+			if (attempt == _startAttempt) _starting = false;
 			Notify();
 		}
 	}
 
-	private async Task TranslateAsync(AccurateWork work, CancellationToken token)
+	/// <summary>With a Google voice, a key that does not work is told at once rather than at the first sentence.</summary>
+	private void WarmUpGoogle()
 	{
-		ConversationTranslationRequest request;
-		lock (_gate)
+		if (GoogleName(Voice) == null) return;
+		string key = _keys?.Google ?? "";
+		if (key.Length == 0) return;
+		Launch(async token =>
 		{
-			if (!Active(token) || Find(work.Id) is not { } entry) return;
-			if (entry.Language == entry.Target)
+			GoogleVoice.Failure? failure;
+			try { failure = await Detached(_deps.GoogleWarmUp(key, token)); }
+			catch (Exception error) when (error is not OperationCanceledException) { return; }
+			if (failure != null) Problem = failure.Message;
+		});
+	}
+
+	public void Stop()
+	{
+		if (_disposed) return;
+		if (_starting && !_running)
+		{
+			// The microphone is still opening: it is closed once open.
+			_startAttempt += 1;
+			_starting = false;
+			_wantsToTalk = false;
+			Notify();
+			return;
+		}
+		if (!_running) return;
+		if (_talking) Talk(false);
+		_wantsToTalk = false;
+		_running = false;
+		_level = 0;
+		_hearsSpeech = false;
+		StopSpeaking();
+		try { _audio.Stop(); } catch (Exception) { }
+		// Soniox is sent the last of the sound, then asked to settle all it heard.
+		_draining = Engine == ConversationEngine.Soniox && (_sonioxToVietnamese != null || _sonioxToPartner != null);
+		bool soniox = _draining;
+		// After the sound already taken: the sentence being said still goes in.
+		Listener? listener = _listener;
+		if (listener != null)
+		{
+			_audio.OnAudioThread(() =>
 			{
-				Record(entry, "");
-				return;
-			}
-			SetEntry(entry with { State = ConversationEntryState.Translating });
-			var context = _entries.Where(previous => previous.At < entry.At && previous.Text.Length > 0).TakeLast(8)
-				.Select(previous => new Meeting.Line(previous.At, previous.Mine, previous.Language, previous.Text,
-					previous.State == ConversationEntryState.Done ? previous.Translation : "", previous.Target, previous.Speaker)).ToArray();
-			string glossary = _settings.GlossaryText ?? "";
-			if (_options.Trade) glossary += "\n" + Trade.Prompt;
-			request = new ConversationTranslationRequest(entry.Text, ConversationLanguage.OfCode(entry.Target), entry.Mine,
-				entry.Language, entry.Speaker, _meeting.Topic ?? "", glossary, context,
-				entry.Mine ? _settings.Model : AppSettings.LunaModel, _settings.Profile, _settings.Addressing, _settings.Tone, _settings.Gender);
+				listener.Flush();
+				if (soniox) Post(DrainSoniox);
+			});
+		}
+		else if (soniox)
+		{
+			DrainSoniox();
+		}
+		CloseLive();
+		EndLiveCaptions(all: true);
+		if (!_draining)
+		{
+			foreach (Caption current in _captions.Values.ToList()) FinishCaption(current.Id);
+			_captions.Clear();
+		}
+		BillLive();
+		_deps.KeepAwake(false);
+		_store.Save(_meeting);
+		Log(null, "Dừng");
+		Notify();
+	}
+
+	/// <summary>The microphone stopped working (unplugged…): listening stops, what was heard is kept.</summary>
+	private void MicrophoneFailed(string message)
+	{
+		if (!_running) return;
+		Stop();
+		Problem = message;
+	}
+
+	private void OnStorageFailed() => Post(() =>
+	{
+		if (_access) Problem = _store.LastError;
+	});
+
+	private void HeardLevel(double level, bool speaking)
+	{
+		if (!_running) return;
+		// -60 dBFS (a quiet room) to -15 (a voice close by).
+		_level = Math.Clamp((level + 60) / 45, 0.0, 1.0);
+		_hearsSpeech = speaking;
+		if (Engine == ConversationEngine.Live) EndLiveCaptions(all: false);
+		if (Engine == ConversationEngine.Soniox)
+		{
+			ExpireSentences();
+			TranslateAhead();
 		}
 		Notify();
-		var translated = await RequestAsync(cancel => _deps.Translate(work.Keys.OpenAi, request, cancel), token).ConfigureAwait(false);
-		lock (_gate)
+	}
+
+	// The Tôi nói button
+
+	public void BeginTalk()
+	{
+		CheckAccess();
+		if (_disposed) return;
+		if (!_access)
 		{
-			if (!Active(token) || Find(work.Id) is not { } entry) return;
-			if (string.IsNullOrWhiteSpace(translated.Text)) throw new SpeechError(SpeechError.Kinds.Empty, "Dịch vụ chưa trả về bản dịch. Hãy thử lại.");
-			Cost.Used(translated.Usage, request.Model);
-			Record(entry, translated.Text.Trim());
-			if (_running && work.CaptureVersion == _captureVersion && (entry.Mine || _options.ReadAloud)) Voice(entry, translated.Text.Trim(), work.Keys);
+			Problem = NoAccess;
+			return;
+		}
+		Talk(true);
+	}
+
+	public void EndTalk()
+	{
+		if (_disposed) return;
+		Talk(false);
+	}
+
+	/// <summary>The button went down (true) or up. Pressed before listening started, listening starts.</summary>
+	private void Talk(bool down)
+	{
+		_wantsToTalk = down;
+		if (!_running)
+		{
+			if (down && !_starting) _ = StartAsync();
+			Notify();
+			return;
+		}
+		if (_talking == down) return;
+		if (down)
+		{
+			// The user speaks now: the computer stops reading what it was reading.
+			StopSpeaking();
+			if (Engine == ConversationEngine.Live)
+			{
+				OpenPartnerSession();
+				if (_liveToPartner == null)
+				{
+					Problem = $"Dịch liền chưa nói được {Partner.Name}. Đổi Cách dịch sang Chính xác.";
+					_wantsToTalk = false;
+					return;
+				}
+			}
+			if (Engine == ConversationEngine.Soniox)
+			{
+				// The partners' language was changed to one Soniox does not hear while it listened.
+				if (!SonioxHearsPartner)
+				{
+					Problem = SonioxCannotHear;
+					_wantsToTalk = false;
+					return;
+				}
+				OpenSonioxPartner();
+				_myVoice.Began(Trail(true)?.End ?? 0.0);
+				// Whoever spoke in the room has stopped: their sentence ends now, as at Soniox's end of a
+				// sentence, which it does not send while the user talks on.
+				if (SonioxUsesGpt && _transcripts.TryGetValue(true, out SonioxTranscript? room))
+				{
+					foreach (SonioxTranscript.Sentence sentence in room.EndHere()) FinishSentence(sentence, true);
+				}
+			}
+		}
+		else if (Engine == ConversationEngine.Live)
+		{
+			// The sound said just before the button went up, then a moment of silence lets the last words through.
+			_mineTailUntil = Millis() + MineTail;
+			_partnerTailUntil = Millis() + 1500;
+			PlayHeldMineAfterTail();
+		}
+		else if (Engine == ConversationEngine.Soniox)
+		{
+			// The sound said just before the button went up, then the user's last words are settled and
+			// translated at once, not after a pause.
+			_mineTailUntil = Millis() + MineTail;
+			SonioxSession? session = _sonioxToPartner;
+			Launch(async token =>
+			{
+				await Delay(MineTail + 50, token);
+				if (!_running || _talking) return;
+				_myVoice.Ended(Trail(true)?.End ?? 0.0);
+				if (_sonioxToPartner == session) session?.Settle();
+			});
+		}
+		_talking = down;
+		Listener? listener = _listener;
+		if (Engine == ConversationEngine.Accurate && listener != null)
+		{
+			_audio.OnAudioThread(() =>
+			{
+				if (down) listener.BeginMine(); else listener.EndMine();
+			});
+		}
+		Notify();
+	}
+
+	// Chính xác: sentence by sentence
+
+	/// <summary>Someone else finished a sentence (after Dừng too: the sentence being said when it was pressed).</summary>
+	private void HeardUtterance(SpeechSegmenter.Utterance utterance)
+	{
+		if (Engine != ConversationEngine.Accurate || _apiKey == null) return;
+		Enqueue(utterance.Samples, mine: false, at: Millis() - (long)(utterance.Duration * 1000));
+	}
+
+	/// <summary>The user let go of the button (`last`), or a long turn goes on piece by piece.</summary>
+	private void Said(short[] samples, bool first, bool last)
+	{
+		if (_apiKey == null) return;
+		if (first) _heardThisTurn = false;
+		double seconds = samples.Length / (double)Pcm.Rate;
+		// Nothing louder than the room: the button was tapped, nobody spoke.
+		double loudest = -100.0;
+		for (int start = 0; start < samples.Length - SpeechSegmenter.Frame; start += SpeechSegmenter.Frame)
+			loudest = Math.Max(loudest, Pcm.Dbfs(samples, start, start + SpeechSegmenter.Frame));
+		if (seconds < 0.5 || loudest <= -50)
+		{
+			if (last && !_heardThisTurn) Problem = "Chưa nghe thấy bạn nói. Giữ nút Tôi nói (hoặc phím Space) trong lúc nói nhé.";
+			return;
+		}
+		_heardThisTurn = true;
+		Enqueue(samples, mine: true, at: Millis() - (long)(seconds * 1000));
+	}
+
+	private void Enqueue(short[] samples, bool mine, long at)
+	{
+		var entry = new Entry(Guid.NewGuid().ToString(), at, mine, mine ? Vi : "", "", "",
+			mine ? Partner.Code : Vi, ConversationEntryState.Recognizing);
+		_entries.Add(entry);
+		_deps.WarmUp();
+		// The user's own words go first (in the order said): the room is waiting for them.
+		int place = _waiting.Count;
+		if (mine)
+		{
+			int others = _waiting.FindIndex(waiting => !waiting.Mine);
+			if (others >= 0) place = others;
+		}
+		_waiting.Insert(place, new Waiting(entry.Id, samples, mine));
+		Notify();
+		Pump();
+	}
+
+	private void Pump()
+	{
+		while (_inFlight < Parallel && _waiting.Count > 0)
+		{
+			Waiting next = _waiting[0];
+			_waiting.RemoveAt(0);
+			_inFlight += 1;
+			Launch(async token =>
+			{
+				try
+				{
+					await Recognise(next.Id, next.Samples, token);
+				}
+				finally
+				{
+					_inFlight -= 1;
+					Pump();
+				}
+			});
 		}
 	}
 
-	private static string RecognitionPrompt(string? glossary) => string.Join(", ", TranslationGlossary.Parse(glossary)
-		.SelectMany(term => new[] { term.Source, term.Target }).Where(term => term.Length <= 40).Distinct().Take(40));
-
-	private static string RecognizedLanguage(string text, string? reported, bool mine)
+	private async Task Recognise(string id, short[] samples, CancellationToken token)
 	{
-		string? detected = PartnerLanguage.Detect(text);
-		if (mine && string.IsNullOrWhiteSpace(reported)) return "vi";
-		if (string.IsNullOrWhiteSpace(reported)) return detected == null ? "" : ConversationLanguage.FromChatCode(detected);
-		string language = SpeechServices.Normalized(reported);
-		return language == "zh" && detected == "zh-Hant" ? "zh-Hant" : language;
+		string? apiKey = _apiKey;
+		if (apiKey == null) return;
+		double seconds = samples.Length / (double)Pcm.Rate;
+		long began = Millis();
+		SpeechServices.Transcript transcript;
+		try
+		{
+			byte[] wav = await Detached(Task.Run(() => Pcm.Wav(samples), token));
+			transcript = await Transcribe(apiKey, wav, RecognitionPrompt(), token);
+		}
+		catch (OperationCanceledException) when (token.IsCancellationRequested)
+		{
+			Remove(id);
+			throw;
+		}
+		catch (Exception error)
+		{
+			_unrecognised[id] = samples;
+			Fail(id, error);
+			return;
+		}
+		Log(id, $"nhận {SpeedLog.Seconds((Millis() - began) / 1000.0)} · câu dài {SpeedLog.Seconds(seconds)}");
+		_unrecognised.Remove(id);
+		Charge(cost => cost.Transcribed(seconds));
+		Entry? entry = Find(id);
+		if (entry == null) return;
+		string text = transcript.Text;
+		// Noise the recognizer wrote words for, or the computer's own voice heard again.
+		double said = entry.At / 1000.0;
+		if (TranscriptFilter.IsNoise(text, seconds) || (!entry.Mine && _echo.IsEcho(text, said, said + seconds)))
+		{
+			if (entry.Mine) Problem = "Chưa nghe rõ bạn nói. Thử lại, nói gần micrô hơn.";
+			Remove(id);
+			return;
+		}
+		string language = LanguageOf(text, transcript.Language);
+		Update(id, it =>
+		{
+			it.Text = text;
+			it.Language = language;
+		});
+		await Translate(id, token);
 	}
 
-	private void NotePartner(string language, string text, bool mine)
+	/// <summary>One transcription, 40 seconds at most, asked once more after a network that blinked or a busy server.</summary>
+	private async Task<SpeechServices.Transcript> Transcribe(string apiKey, byte[] wav, string prompt, CancellationToken token)
 	{
-		if (!mine && ConversationLanguage.Named(language) != null && TranscriptFilter.SyllableCount(text) >= 4)
+		for (int attempt = 0; ; attempt++)
 		{
-			_detectedPartner = language;
-			_settings.LastPartnerLanguage = ConversationLanguage.ChatCode(language);
+			using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+			limit.CancelAfter(TranscribeLimit);
+			try
+			{
+				return await Detached(_deps.Transcribe(apiKey, wav, prompt, limit.Token));
+			}
+			catch (OperationCanceledException) when (!token.IsCancellationRequested)
+			{
+				throw SpeechError.Network();
+			}
+			catch (SpeechError error) when (error.Transient && attempt == 0)
+			{
+				await Delay(350, token);
+			}
 		}
 	}
 
-	private CostMeter Cost => _meeting.Cost ??= new CostMeter();
-
-	private void Record(ConversationEntry entry, string translation)
+	private async Task Translate(string id, CancellationToken token)
 	{
-		SetEntry(entry with { Translation = translation, State = ConversationEntryState.Done, Problem = null, Retryable = false });
-		var line = new Meeting.Line(entry.At, entry.Mine, entry.Language, entry.Text, translation, entry.Target, entry.Speaker);
-		_meeting.Lines.Insert(_meeting.Lines.FindLastIndex(previous => previous.At <= line.At) + 1, line);
-		_meeting.Summary = null;
-		_retry.Remove(entry.Id);
-		_store.Save(_meeting);
+		string? apiKey = _apiKey;
+		if (apiKey == null) return;
+		Entry? entry = Find(id);
+		if (entry == null) return;
+		// A Vietnamese speaker in the room: shown as they said it.
+		if (!entry.Mine && entry.IsVietnamese)
+		{
+			Update(id, it =>
+			{
+				it.Target = Vi;
+				it.State = ConversationEntryState.Done;
+			});
+			Record(id);
+			return;
+		}
+		if (!entry.Mine) NoteSpoken(entry.Language, entry.Text);
+		ConversationLanguage target = entry.Mine ? Partner : ConversationLanguage.Vietnamese;
+		Update(id, it =>
+		{
+			it.Target = target.Code;
+			it.State = ConversationEntryState.Translating;
+			it.Problem = null;
+		});
+		// What the partners hear is the user's own words: the app's translation model. The others' words
+		// are only read by the user: the cheaper model by default.
+		string model = entry.Mine ? _settings.Model : QualityModel;
+		long began = Millis();
+		try
+		{
+			SpokenTranslation result = await GptTranslation(entry, target, model, apiKey, token);
+			Charge(cost => cost.Used(result.Usage, model));
+			Log(id, $"GPT {Name(model)} {SpeedLog.Seconds((Millis() - began) / 1000.0)}");
+			Update(id, it =>
+			{
+				it.Translation = result.Text;
+				it.State = ConversationEntryState.Done;
+			});
+			Record(id);
+			if (entry.Mine || ReadAloud) Say(result.Text, entry.Mine, target, entry: id);
+		}
+		catch (OperationCanceledException) when (token.IsCancellationRequested)
+		{
+			throw;
+		}
+		catch (Exception error)
+		{
+			Fail(id, error);
+		}
 	}
 
-	private void RememberRetry(ConversationEntry entry, AccurateWork work, string message)
+	private void Fail(string id, Exception error)
 	{
-		SetEntry(entry with { State = ConversationEntryState.Failed, Problem = message, Retryable = true });
-		_retry[work.Id] = work;
-		if (_retry.Count <= RetryLimit) return;
-		string dropped = _retry.Keys.First();
-		_retry.Remove(dropped);
-		if (Find(dropped) is { } prior) SetEntry(prior with { Retryable = false });
+		string message = Message(error);
+		Update(id, it =>
+		{
+			it.State = ConversationEntryState.Failed;
+			it.Problem = message;
+		});
 	}
 
 	public void Retry(string id)
 	{
 		CheckAccess();
-		lock (_gate)
+		if (_disposed || !_access) return;
+		Entry? entry = Find(id);
+		if (entry == null || entry.State != ConversationEntryState.Failed) return;
+		if (string.IsNullOrEmpty(_apiKey))
 		{
-			if (_disposed || !_access || !_deps.HasAccess() || Find(id) is not { State: ConversationEntryState.Failed } entry) return;
-			if (!_retry.TryGetValue(id, out var work)) { _problem = "Câu này cần được nói lại."; }
-			else if (MakeWorkSpace(entry.Mine))
+			string key = _deps.Keys(_settings).OpenAi;
+			if (key.Length == 0)
 			{
-				ConversationKeys keys = _deps.Keys(_settings);
-				if (keys.OpenAi.Length == 0) _problem = NoOpenAi;
-				else
-				{
-					SetEntry(entry with { State = work.Samples == null ? ConversationEntryState.Translating : ConversationEntryState.Recognizing, Problem = null, Retryable = false });
-					_retry.Remove(id);
-					Queue(work with { Keys = keys, CaptureVersion = _captureVersion }, entry.Mine);
-				}
+				Problem = NoOpenAi;
+				return;
+			}
+			_apiKey = key;
+		}
+		if (_unrecognised.TryGetValue(id, out short[]? samples))
+		{
+			Update(id, it =>
+			{
+				it.State = ConversationEntryState.Recognizing;
+				it.Problem = null;
+			});
+			Launch(token => Recognise(id, samples, token));
+		}
+		else if (entry.Text.Length > 0)
+		{
+			Launch(token => Translate(id, token));
+		}
+	}
+
+	/// <summary>Reads a translation aloud again: at once, in Chỉ chữ too, and after listening has stopped.</summary>
+	public void Repeat(string id)
+	{
+		CheckAccess();
+		if (_disposed || !_access) return;
+		Entry? entry = Find(id);
+		if (entry == null || entry.Translation.Length == 0) return;
+		_keys ??= _deps.Keys(_settings);
+		_apiKey ??= _keys.OpenAi;
+		ConversationLanguage language = ConversationLanguage.OfCode(entry.Target);
+		if (_running) Say(entry.Translation, entry.Mine, language, requested: true);
+		else SayAlone(entry.Translation, language);
+	}
+
+	/// <summary>A foreign sentence long enough to tell: "Tự động" now means its language.</summary>
+	private void NoteSpoken(string code, string text)
+	{
+		if (code == Vi || TranscriptFilter.SyllableCount(text) < 4) return;
+		ConversationLanguage? language = ConversationLanguage.Named(code)
+			?? ConversationLanguage.Named(ConversationLanguage.FromChatCode(PartnerLanguage.Language(text) ?? ""));
+		if (language == null) return;
+		_detectedPartner = language.Code;
+		_settings.LastPartnerLanguage = ConversationLanguage.ChatCode(language.Code);
+	}
+
+	/// <summary>Vietnamese written with its marks.</summary>
+	internal static bool IsVietnamese(string text) => PartnerLanguage.Detect(text) == Vi && PartnerLanguage.HasVietnameseMarks(text);
+
+	/// <summary>
+	/// The language a sentence was spoken in: what the recognizer heard, checked against the text
+	/// (Vietnamese written with its marks is Vietnamese, whatever was heard).
+	/// </summary>
+	internal static string LanguageOf(string text, string? heard)
+	{
+		if (IsVietnamese(text)) return Vi;
+		if (!string.IsNullOrEmpty(heard))
+		{
+			if (heard == "zh" && PartnerLanguage.Detect(text) == "zh-Hant") return "zh-Hant";
+			return heard;
+		}
+		string? detected = PartnerLanguage.Language(text);
+		return detected == null ? "en" : ConversationLanguage.FromChatCode(detected);
+	}
+
+	/// <summary>
+	/// What `entry` is translated with: who said it, the meeting's latest sentences before it (those still
+	/// being translated too: several are at once) with who said them and their translations once done
+	/// (names and terms stay the same from one sentence to the next), and the topic.
+	/// </summary>
+	private SpokenContext SpokenContextOf(Entry entry)
+	{
+		List<SpokenContext.Line> lines = _entries.Where(it => it.At < entry.At && it.Text.Length > 0).TakeLast(ContextLines)
+			.Select(it => new SpokenContext.Line(SpokenContext.SpeakerOf(it.Mine, it.Speaker), it.Text,
+				it.State == ConversationEntryState.Done ? it.Translation : ""))
+			.ToList();
+		return new SpokenContext(SpokenContext.SpeakerOf(entry.Mine, entry.Speaker), lines, Topic, TradeOn ? Trade.Prompt : "");
+	}
+
+	/// <summary>
+	/// GPT's translation of `entry`, asked a second time alongside when the first answer is slow: whichever
+	/// comes first is taken and the other cancelled. It fails only once both have.
+	/// </summary>
+	private async Task<SpokenTranslation> GptTranslation(Entry entry, ConversationLanguage target, string model, string key, CancellationToken token)
+	{
+		var translate = _deps.Translate;
+		string text = entry.Text;
+		SpokenContext context = SpokenContextOf(entry);
+		SpokenProfile user = SpokenProfile.Of(_settings);
+		double patience = model == AppSettings.LunaModel ? LunaPatience : SolPatience;
+		using var asks = CancellationTokenSource.CreateLinkedTokenSource(token);
+		var answers = new List<Task<SpokenTranslation>>();
+		Task<SpokenTranslation> Ask()
+		{
+			// The second on a connection of its own: a stalled one would hold it too.
+			bool spare = answers.Count > 0;
+			Task<SpokenTranslation> answer = Detached(translate(key, text, target, context, user, model, spare, asks.Token));
+			answers.Add(answer);
+			return answer;
+		}
+		try
+		{
+			Task<SpokenTranslation> first = Ask();
+			if (await Task.WhenAny(first, Delay((long)(patience * 1000), asks.Token)) != first)
+			{
+				token.ThrowIfCancellationRequested();
+				Log(entry.Id, $"GPT chưa xong sau {SpeedLog.Seconds(patience)}: hỏi thêm lần nữa");
+				Ask();
+			}
+			var pending = new List<Task<SpokenTranslation>>(answers);
+			Exception? failure = null;
+			while (pending.Count > 0)
+			{
+				Task<SpokenTranslation> answered = await Task.WhenAny(pending);
+				pending.Remove(answered);
+				if (answered.IsCompletedSuccessfully) return answered.Result;
+				token.ThrowIfCancellationRequested();
+				failure = answered.Exception?.InnerException ?? failure;
+			}
+			throw failure ?? SpeechError.Network();
+		}
+		finally
+		{
+			asks.Cancel();
+			foreach (Task<SpokenTranslation> answer in answers)
+				_ = answer.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+		}
+	}
+
+	/// <summary>Names and terms the recognizer should spell right: the glossary only.</summary>
+	private string RecognitionPrompt()
+	{
+		var terms = new List<string>();
+		foreach (TranslationGlossaryEntry item in TranslationGlossary.Parse(_settings.GlossaryText, 1_000))
+		{
+			foreach (string side in item.Keep ? new[] { item.Source } : new[] { item.Source, item.Target })
+			{
+				string term = side.Trim();
+				if (term.Length > 0 && term.Length <= 40) terms.Add(term);
 			}
 		}
+		return terms.Count == 0 ? "" : "Thuật ngữ / Terms: " + string.Join(", ", terms.Take(40));
+	}
+
+	/// <summary>Into the minutes, in the order things were said.</summary>
+	private void Record(string id)
+	{
+		Entry? entry = Find(id);
+		if (entry == null || entry.Text.Length == 0) return;
+		var line = new Meeting.Line(entry.At, entry.Mine, entry.Language, entry.Text, entry.Translation, entry.Target,
+			entry.Speaker.Length == 0 ? null : entry.Speaker);
+		int index = _meeting.Lines.FindLastIndex(it => it.At <= line.At);
+		_meeting.Lines.Insert(index < 0 ? 0 : index + 1, line);
+		BillLive();
+		_store.Save(_meeting);
+	}
+
+	/// <summary>Into the meeting's cost (kept with it).</summary>
+	private void Charge(Action<CostMeter> change)
+	{
+		_meeting.Cost ??= new CostMeter();
+		change(_meeting.Cost);
+	}
+
+	private void BillLive()
+	{
+		if (_unbilledLive <= 0) return;
+		double seconds = _unbilledLive;
+		bool soniox = Engine == ConversationEngine.Soniox;
+		_unbilledLive = 0;
+		Charge(cost => cost.Streamed(seconds, soniox));
+	}
+
+	private Entry? Find(string id)
+	{
+		foreach (Entry entry in _entries)
+			if (entry.Id == id) return entry;
+		return null;
+	}
+
+	/// <summary>Only a change is drawn: Soniox sends its guesses again with every message, mostly the same.</summary>
+	private void Update(string id, Action<Entry> change)
+	{
+		Entry? entry = Find(id);
+		if (entry == null) return;
+		var before = entry.Look();
+		change(entry);
+		if (!entry.Look().Equals(before)) Notify();
+	}
+
+	private void Remove(string id)
+	{
+		_entries.RemoveAll(entry => entry.Id == id);
+		_unrecognised.Remove(id);
+		if (_ahead.Remove(id, out Ahead? state)) state.Job?.Cancel();
 		Notify();
 	}
 
-	public void SetTopic(string topic)
-	{
-		lock (_gate)
-		{
-			if (_disposed) return;
-			string value = topic.Trim();
-			_meeting.Topic = value.Length == 0 ? null : value.Length > 600 ? value[..600] : value;
-			_store.Save(_meeting);
-		}
-		Notify();
-	}
-
-	public void NewMeeting()
-	{
-		lock (_gate)
-		{
-			if (_disposed || _running || _starting || Settling || _summarizing) return;
-			_store.Save(_meeting);
-			Load(new Meeting());
-		}
-		Notify();
-	}
+	// Meetings
 
 	public IReadOnlyList<Meeting> SavedMeetings() => _store.All();
 
+	private bool Busy => _running || _starting || _draining || _summarizing || Settling;
+
+	/// <summary>The meeting so far goes to the saved ones; the next starts empty.</summary>
+	public void NewMeeting()
+	{
+		if (_disposed || Busy) return;
+		BillLive();
+		_store.Save(_meeting);
+		Load(new Meeting());
+		Notify();
+	}
+
 	public void OpenMeeting(Meeting meeting)
 	{
-		lock (_gate)
-		{
-			if (_disposed || _running || _starting || Settling || _summarizing) return;
-			_store.Save(_meeting);
-			Load(meeting.CopyDeep());
-		}
+		if (_disposed || Busy) return;
+		BillLive();
+		_store.Save(_meeting);
+		Load(meeting.CopyDeep());
 		Notify();
 	}
 
 	public void DeleteMeeting(Meeting meeting)
 	{
-		lock (_gate)
-		{
-			if (_disposed || (meeting.Id == _meeting.Id && (_running || _starting || Settling || _summarizing))) return;
-			if (meeting.Id == _meeting.Id) Load(new Meeting());
-			_store.Delete(meeting);
-		}
+		if (_disposed) return;
+		bool current = meeting.Id == _meeting.Id;
+		if (current && Busy) return;
+		if (current) Load(new Meeting());
+		_store.Delete(meeting);
 		Notify();
 	}
 
@@ -806,651 +1173,201 @@ public sealed class ConversationModel : IDisposable
 	{
 		_meeting = meeting;
 		_entries.Clear();
-		_retry.Clear();
-		_lastAt = meeting.Ended;
-		_roomStreamSequence = meeting.Lines.Select(line => SonioxTurnNumber(line.Speaker)).DefaultIfEmpty().Max();
+		_heardTimes.Clear();
+		foreach (Ahead state in _ahead.Values.ToList()) state.Job?.Cancel();
+		_ahead.Clear();
+		_unrecognised.Clear();
+		_voiced.Clear();
 		_detectedPartner = null;
 		_problem = _access ? null : NoAccess;
 		foreach (Meeting.Line line in meeting.Lines)
 		{
-			_entries.Add(new ConversationEntry(Guid.NewGuid().ToString(), line.At, line.Mine, line.Language, line.Text,
-				line.Translation, line.Target, line.Speaker, ConversationEntryState.Done));
-			NotePartner(line.Language, line.Text, line.Mine);
+			_entries.Add(new Entry(Guid.NewGuid().ToString(), line.At, line.Mine, line.Language, line.Text, line.Translation,
+				line.Target, ConversationEntryState.Done, line.Speaker ?? ""));
+			if (!line.Mine) NoteSpoken(line.Language, line.Text);
 		}
 	}
 
-	private static int SonioxTurnNumber(string? speaker)
+	/// <summary>What the meeting is about, in the user's words ("báo giá máy CNC với nhà cung cấp Thâm Quyến").</summary>
+	public void SetTopic(string topic)
 	{
-		const string prefix = " (lượt ";
-		if (speaker == null || !speaker.EndsWith(')')) return 0;
-		int at = speaker.LastIndexOf(prefix, StringComparison.Ordinal);
-		return at >= 0 && int.TryParse(speaker.AsSpan(at + prefix.Length, speaker.Length - at - prefix.Length - 1),
-			NumberStyles.None, CultureInfo.InvariantCulture, out int number) && number < int.MaxValue ? number : 0;
+		if (_disposed) return;
+		string value = topic.Trim();
+		if (value.Length > LongestTopic) value = value[..LongestTopic];
+		_meeting.Topic = value.Length == 0 ? null : value;
+		_store.Save(_meeting);
+		Log(null, value.Length == 0 ? "Bỏ chủ đề cuộc họp" : $"Chủ đề cuộc họp: {TranscriptFilter.SyllableCount(value)} âm tiết");
+		Notify();
 	}
 
+	/// <summary>Minutes of the meeting in Vietnamese, written by the app's model.</summary>
 	public async Task SummarizeAsync()
 	{
 		CheckAccess();
-		ConversationKeys keys;
-		Meeting snapshot;
-		CancellationToken token;
-		string model;
-		lock (_gate)
+		if (_disposed || !_access || _summarizing || _meeting.Lines.Count == 0 || Settling) return;
+		string key = _deps.Keys(_settings).OpenAi;
+		if (key.Length == 0)
 		{
-			if (_disposed || !_access || _summarizing || _meeting.Lines.Count == 0 || Settling) return;
-			keys = _deps.Keys(_settings);
-			if (keys.OpenAi.Length == 0) _problem = NoOpenAi;
-			else { _problem = null; _summarizing = true; }
-			snapshot = _meeting.CopyDeep();
-			token = _work.Token;
-			model = _settings.Model;
-		}
-		Notify();
-		if (keys.OpenAi.Length == 0) return;
-		try
-		{
-			var summary = await RequestAsync(cancel => _deps.Summarize(keys.OpenAi, snapshot, model, cancel), token).ConfigureAwait(false);
-			lock (_gate)
-			{
-				if (!Active(token)) return;
-				Cost.Used(summary.Usage, model);
-				if (_meeting.Lines.Count == snapshot.Lines.Count && _meeting.Topic == snapshot.Topic)
-					_meeting.Summary = summary.Text;
-				else _problem = "Cuộc họp vừa có thêm nội dung. Hãy tóm tắt lại sau khi nói xong.";
-				_store.Save(_meeting);
-			}
-		}
-		catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-		catch (Exception error)
-		{
-			lock (_gate) if (Active(token)) _problem = Friendly(error, "Chưa tạo được tóm tắt. Hãy thử lại.", keys);
-		}
-		finally
-		{
-			lock (_gate) if (Active(token)) _summarizing = false;
-			Notify();
-		}
-	}
-
-	private static async Task<T> RequestAsync<T>(Func<CancellationToken, Task<T>> request, CancellationToken token)
-	{
-		for (int attempt = 0; ; attempt++)
-		{
-			using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-			limit.CancelAfter(TimeSpan.FromSeconds(40));
-			try { return await request(limit.Token).WaitAsync(limit.Token).ConfigureAwait(false); }
-			catch (OperationCanceledException) when (!token.IsCancellationRequested)
-			{
-				throw SpeechError.Network();
-			}
-			catch (SpeechError error) when (error.Transient && attempt == 0)
-			{
-				await Task.Delay(350, token).ConfigureAwait(false);
-			}
-		}
-	}
-
-	private static string Friendly(Exception error, string fallback, ConversationKeys keys)
-	{
-		string description = error is SpeechError or GoogleVoice.Failure or ConversationAudioException ? error.Message : fallback;
-		foreach (string key in new[] { keys.OpenAi, keys.Soniox, keys.Google })
-			if (key.Length >= 6) description = description.Replace(key, "[ẩn]", StringComparison.Ordinal);
-		return description;
-	}
-
-	private void Voice(ConversationEntry entry, string text, ConversationKeys keys, bool requested = false, byte[]? pcm = null)
-	{
-		if (text.Length == 0 || (_talking && !entry.Mine)) return;
-		if (_playback.Count >= 8)
-		{
-			if (!entry.Mine && !requested) return;
-			_playback.RemoveAt(_playback.Count - 1);
-		}
-		var voice = new Playback(entry.At, text, entry.Target, entry.Mine, requested, pcm, _options.Voice, keys);
-		int position = _playback.FindIndex(item => voice.Mine && !item.Mine || voice.Mine == item.Mine && voice.At < item.At);
-		_playback.Insert(position < 0 ? _playback.Count : position, voice);
-		PumpVoice();
-	}
-
-	public void Repeat(string id)
-	{
-		CheckAccess();
-		lock (_nativeGate)
-		{
-			lock (_gate)
-			{
-				if (_disposed || !_access || _talking || Find(id) is not { State: ConversationEntryState.Done, Translation.Length: > 0 }) return;
-			}
-			StopSound();
-			lock (_gate)
-			{
-				if (Find(id) is { } entry) Voice(entry, entry.Translation, _deps.Keys(_settings), requested: true);
-			}
-		}
-		Notify();
-	}
-
-	private void PumpVoice()
-	{
-		if (_disposed || _voiceWorker || _talking || _playback.Count == 0) return;
-		Playback item = _playback[0];
-		if (!item.Requested && (_turn != null || _segmenter.Speaking || _entries.Any(earlier =>
-			earlier.Mine == item.Mine && earlier.At < item.At && earlier.State is ConversationEntryState.Recognizing or ConversationEntryState.Translating or ConversationEntryState.Preview))) return;
-		_voiceWorker = true;
-		_playback.RemoveAt(0);
-		CancellationToken work = _work.Token;
-		CancellationToken sound = _sound.Token;
-		_ = Task.Run(() => PlayAsync(item, work, sound));
-	}
-
-	private async Task PlayAsync(Playback item, CancellationToken work, CancellationToken sound)
-	{
-		try
-		{
-			byte[]? audio = item.Pcm;
-			if (audio == null && item.Voice != ConversationVoice.Windows)
-			{
-				if (item.Voice == ConversationVoice.OpenAi && item.Keys.OpenAi.Length == 0) throw new SpeechError(SpeechError.Kinds.NoKey, NoOpenAi);
-				if (item.Voice != ConversationVoice.OpenAi && item.Keys.Google.Length == 0)
-					throw new SpeechError(SpeechError.Kinds.NoKey, "Chưa có API key Google Cloud. Nhập key trong Cài đặt hoặc chọn Giọng Windows.");
-				string cacheKey = VoiceCache.Key(item.Text, item.Voice.ToString(), item.Language);
-				audio = _voices.Get(cacheKey);
-				if (audio == null)
-				{
-					audio = await RequestAsync(token => item.Voice == ConversationVoice.OpenAi
-						? _deps.OpenAiVoice(item.Keys.OpenAi, item.Text, ConversationLanguage.OfCode(item.Language), token)
-						: _deps.GoogleVoice(item.Keys.Google, item.Text, item.Voice == ConversationVoice.GoogleFemale ? GoogleVoice.Female : GoogleVoice.Male, item.Language, token), sound).ConfigureAwait(false);
-					lock (_gate)
-					{
-						if (!Active(work) || sound.IsCancellationRequested) return;
-						_voices.Put(cacheKey, audio);
-						if (item.Voice == ConversationVoice.OpenAi)
-						{
-							Cost.Voiced(Pcm.Seconds(audio));
-							_store.Save(_meeting);
-						}
-					}
-				}
-			}
-			Task playing;
-			lock (_nativeGate)
-			{
-				lock (_gate)
-				{
-					if (!Active(work) || sound.IsCancellationRequested || _talking || (!_running && !item.Requested) ||
-						(!item.Mine && !item.Requested && !_options.ReadAloud)) return;
-					if (_running) FinishRoom();
-					_speaking = true;
-					_echo.Spoke(item.Text, NowSeconds);
-				}
-				playing = audio is { Length: > 0 } ? _audio.PlayAsync(audio, sound) : _audio.SpeakAsync(item.Text, item.Language, sound);
-			}
-			Notify();
-			await playing.WaitAsync(sound).ConfigureAwait(false);
-		}
-		catch (OperationCanceledException) when (sound.IsCancellationRequested || work.IsCancellationRequested) { }
-		catch (Exception error)
-		{
-			lock (_gate)
-				if (Active(work) && !sound.IsCancellationRequested) _problem = Friendly(error,
-					"Không đọc được bản dịch. Kiểm tra thiết bị phát hoặc chọn giọng khác.", item.Keys);
-		}
-		finally
-		{
-			lock (_gate)
-			{
-				if (!_disposed && sound == _sound.Token)
-				{
-					EndSpeech();
-					_voiceWorker = false;
-					PumpVoice();
-				}
-			}
-			Notify();
-		}
-	}
-
-	private void EndSpeech()
-	{
-		if (!_speaking) return;
-		_speaking = false;
-		_echo.Stopped(NowSeconds);
-		_ignoreRoomUntil = NowSeconds + 0.25;
-		ResetRoom();
-	}
-
-	// Called with _nativeGate, never with _gate.
-	private void StopSound()
-	{
-		CancellationTokenSource old;
-		lock (_gate)
-		{
-			old = _sound;
-			_sound = new CancellationTokenSource();
-			_playback.Clear();
-			_voiceWorker = false;
-			EndSpeech();
-		}
-		old.Cancel();
-		old.Dispose();
-		_audio.StopPlayback();
-	}
-
-	private sealed class StreamTurn(ConversationEntry entry, ConversationStreamRequest request, ConversationKeys keys, double from,
-		long captureVersion, int sequence)
-	{
-		public ConversationEntry Entry { get; } = entry;
-		public ConversationStreamRequest Request { get; } = request;
-		public ConversationKeys Keys { get; } = keys;
-		public double From { get; } = from;
-		public long CaptureVersion { get; } = captureVersion;
-		public int Sequence { get; } = sequence;
-		public Channel<byte[]> Input { get; } = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(24) { SingleReader = true });
-		public SampleBuffer Pending { get; } = new();
-		public List<byte[]> Voice { get; } = new();
-		public int VoiceBytes;
-		public bool VoiceTooLong;
-		public int Frames;
-		public bool Ended;
-		public bool Closed;
-		public StreamingSpeechEvent.Failed? Failure;
-		public readonly StringBuilder Heard = new();
-		public readonly StringBuilder Translated = new();
-		public readonly List<SonioxCaption> Captions = new();
-		public bool SpeakerEnded;
-		public long PreviewAt;
-	}
-
-	private sealed class SonioxCaption(string speaker, string language, int? startMs)
-	{
-		public string Speaker { get; } = speaker;
-		public string Language { get; } = language;
-		public int? StartMs { get; } = startMs;
-		public int? EndMs;
-		public StringBuilder Heard { get; } = new();
-		public StringBuilder Translated { get; } = new();
-		public bool TranslationAmbiguous;
-	}
-
-	private void CaptureStreamRoom(short[] samples)
-	{
-		for (int start = 0; start < samples.Length; start += SpeechSegmenter.Frame)
-		{
-			int end = Math.Min(samples.Length, start + SpeechSegmenter.Frame);
-			short[] frame = start == 0 && end == samples.Length ? samples : samples[start..end];
-			_segmenter.Push(frame);
-			if (_turn is { } turn)
-			{
-				AddStreamSamples(turn, frame);
-				if (!_segmenter.Speaking || turn.Frames >= TalkLimit) EndStreamTurn();
-				continue;
-			}
-			_streamLead.Append(frame);
-			int preroll = Pcm.Rate * 3 / 10;
-			if (_streamLead.Size > preroll) _streamLead.RemoveFirst(_streamLead.Size - preroll);
-			if (_segmenter.Speaking)
-			{
-				StartStreamTurn(false, _streamLead.ToArray());
-				_streamLead.Clear();
-			}
-		}
-	}
-
-	private void StartStreamTurn(bool mine, short[] leading)
-	{
-		if (_streamJobs >= 4) { _problem = TooBusy; return; }
-		string target = mine ? PartnerCode : "vi";
-		ConversationEngine engine = _options.Engine;
-		var request = new ConversationStreamRequest(engine, engine == ConversationEngine.Soniox ? _captureKeys.Soniox : _captureKeys.OpenAi,
-			target, mine, PartnerCode, engine == ConversationEngine.Soniox ? StreamingGlossary(mine) : new Dictionary<string, string>());
-		var entry = NewEntry(mine, target, ConversationEntryState.Preview);
-		int sequence = engine == ConversationEngine.Soniox && !mine ? ++_roomStreamSequence : 0;
-		if (engine == ConversationEngine.Soniox) _lastAt += 24; // Reserve chronological slots for captions inside this stream.
-		var turn = new StreamTurn(entry, request, _captureKeys, NowSeconds - leading.Length / (double)Pcm.Rate, _captureVersion, sequence);
-		_turn = turn;
-		AddStreamSamples(turn, leading);
-		_streamJobs++;
-		CancellationToken token = _work.Token;
-		_ = Task.Run(() => StreamAsync(turn, token));
-	}
-
-	private IReadOnlyDictionary<string, string> StreamingGlossary(bool mine)
-	{
-		var pairs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-		foreach (TranslationGlossaryEntry term in TranslationGlossary.Parse(_settings.GlossaryText))
-		{
-			if (term.Source.Length <= 80 && term.Target.Length <= 80)
-				pairs.TryAdd(mine ? term.Source : term.Target, mine ? term.Target : term.Source);
-		}
-		if (_options.Trade)
-			foreach (var (vietnamese, other) in Trade.Pairs(PartnerCode)) pairs.TryAdd(mine ? vietnamese : other, mine ? other : vietnamese);
-		return pairs;
-	}
-
-	private void AddStreamSamples(StreamTurn turn, short[] samples)
-	{
-		if (turn.Ended) return;
-		turn.Frames += samples.Length;
-		turn.Pending.Append(samples);
-		const int chunk = Pcm.Rate / 4;
-		while (turn.Pending.Size >= chunk)
-		{
-			if (!turn.Input.Writer.TryWrite(Pcm.Data(turn.Pending.Array, 0, chunk)))
-			{
-				ProblemForSlowStream(turn);
-				EndStreamTurn();
-				return;
-			}
-			turn.Pending.RemoveFirst(chunk);
-		}
-	}
-
-	private void EndStreamTurn()
-	{
-		if (_turn is not { } turn) return;
-		_turn = null;
-		turn.Ended = true;
-		if (turn.Pending.Size > 0 && turn.Failure == null && !turn.Input.Writer.TryWrite(Pcm.Data(turn.Pending.Array, 0, turn.Pending.Size)))
-			ProblemForSlowStream(turn);
-		turn.Pending.Clear();
-		turn.Input.Writer.TryComplete();
-	}
-
-	private void ProblemForSlowStream(StreamTurn turn)
-	{
-		turn.Failure = new("overrun", "Kết nối giọng nói chậm, có thể đã thiếu cuối câu. Hãy nói lại câu vừa rồi.");
-		_problem = turn.Failure.Message;
-	}
-
-	private async Task StreamAsync(StreamTurn turn, CancellationToken token)
-	{
-		var replay = new List<byte[]>();
-		try
-		{
-			for (int attempt = 0; ; attempt++)
-			{
-				using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-				timeout.CancelAfter(TimeSpan.FromSeconds(32));
-				try
-				{
-					await RunStreamAsync(turn, replay, token, timeout.Token).ConfigureAwait(false);
-				}
-				catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
-				catch (Exception)
-				{
-					lock (_gate) turn.Failure ??= new("network", "Mất kết nối với dịch vụ giọng nói. Kiểm tra mạng rồi thử lại.");
-				}
-				lock (_gate)
-				{
-					if (!Active(token)) return;
-					if (attempt != 0 || turn.Failure?.Code is not ("network" or "408" or "500" or "502" or "503" or "504") ||
-						turn.Heard.Length > 0 || turn.Captions.Count > 0) break;
-					turn.Failure = null;
-					turn.Closed = false;
-					turn.Translated.Clear();
-					turn.Voice.Clear();
-					turn.VoiceBytes = 0;
-					turn.VoiceTooLong = false;
-					_problem = "Mất kết nối. Đang thử kết nối lại…";
-				}
-				Notify();
-				await Task.Delay(350, token).ConfigureAwait(false);
-			}
-			lock (_gate)
-			{
-				if (!Active(token)) return;
-				if (_turn == turn) EndStreamTurn();
-				FinishStream(turn);
-			}
-		}
-		catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-		finally
-		{
-			lock (_gate)
-			{
-				if (Active(token)) { _streamJobs--; PumpVoice(); }
-			}
-			Notify();
-		}
-	}
-
-	private async Task RunStreamAsync(StreamTurn turn, List<byte[]> replay, CancellationToken work, CancellationToken token)
-	{
-		lock (_gate) if (!Active(work)) return;
-		await using IStreamingSpeech session = _deps.OpenStream(turn.Request);
-		using var io = CancellationTokenSource.CreateLinkedTokenSource(token);
-		void Receive(StreamingSpeechEvent change)
-		{
-			if (OnStreamEvent(turn, change, work))
-			{
-				try { io.Cancel(); } catch (ObjectDisposedException) { }
-			}
-		}
-		session.EventReceived += Receive;
-		try
-		{
-			await session.StartAsync(io.Token).WaitAsync(io.Token).ConfigureAwait(false);
-			foreach (byte[] frame in replay)
-			{
-				await SendAsync(frame).ConfigureAwait(false);
-				await Task.Delay(15, io.Token).ConfigureAwait(false);
-			}
-			while (await turn.Input.Reader.WaitToReadAsync(io.Token).ConfigureAwait(false))
-			{
-				if (!turn.Input.Reader.TryRead(out byte[]? frame)) continue;
-				replay.Add(frame);
-				await SendAsync(frame).ConfigureAwait(false);
-				if (turn.Input.Reader.Count > 4) await Task.Delay(15, io.Token).ConfigureAwait(false);
-			}
-			if (turn.Request.Engine == ConversationEngine.Soniox && turn.Entry.Mine)
-				await session.FinalizeAsync(io.Token).WaitAsync(io.Token).ConfigureAwait(false);
-			await session.StopAsync(io.Token).WaitAsync(io.Token).ConfigureAwait(false);
-		}
-		finally { session.EventReceived -= Receive; }
-
-		async Task SendAsync(byte[] frame)
-		{
-			lock (_gate)
-			{
-				if (!Active(work)) throw new OperationCanceledException(work);
-				if (turn.Closed || turn.Failure is not (null or { Code: "overrun" })) throw SpeechError.Network();
-			}
-			await session.SendAsync(frame, io.Token).WaitAsync(io.Token).ConfigureAwait(false);
-			lock (_gate) if (Active(work)) Cost.Streamed(Pcm.Seconds(frame), turn.Request.Engine == ConversationEngine.Soniox);
-		}
-	}
-
-	private bool OnStreamEvent(StreamTurn turn, StreamingSpeechEvent change, CancellationToken token)
-	{
-		bool publish = false;
-		bool closedEarly = false;
-		lock (_gate)
-		{
-			if (!Active(token) || Find(turn.Entry.Id) is not { State: ConversationEntryState.Preview } entry) return false;
-			switch (change)
-			{
-				case StreamingSpeechEvent.Ready:
-					if (_problem == "Mất kết nối. Đang thử kết nối lại…") { _problem = null; publish = true; }
-					break;
-				case StreamingSpeechEvent.Source source:
-					AppendCaption(turn.Heard, source.Text);
-					if (!entry.Mine) NotePartner(RecognizedLanguage(turn.Heard.ToString(), null, false), turn.Heard.ToString(), false);
-					publish = Preview(turn, entry, turn.Heard.ToString(), turn.Translated.ToString());
-					break;
-				case StreamingSpeechEvent.Target target:
-					AppendCaption(turn.Translated, target.Text);
-					publish = Preview(turn, entry, turn.Heard.ToString(), turn.Translated.ToString());
-					break;
-				case StreamingSpeechEvent.Audio audio:
-					if ((!entry.Mine && !_options.ReadAloud) || turn.VoiceTooLong || audio.Pcm.Length == 0) break;
-					if (audio.Pcm.Length > MaxStreamPcm - turn.VoiceBytes)
-					{
-						turn.VoiceTooLong = true;
-						turn.Voice.Clear();
-						turn.VoiceBytes = 0;
-					}
-					else
-					{
-						turn.Voice.Add(audio.Pcm);
-						turn.VoiceBytes += audio.Pcm.Length;
-					}
-					break;
-				case StreamingSpeechEvent.Tokens tokens:
-					publish = SonioxPreview(turn, entry, tokens.Items);
-					break;
-				case StreamingSpeechEvent.Failed failure:
-					turn.Failure = failure;
-					break;
-				case StreamingSpeechEvent.Closed:
-					turn.Closed = true;
-					closedEarly = !turn.Ended;
-					if (closedEarly) turn.Failure ??= new("network", "Dịch vụ giọng nói đã ngắt kết nối.");
-					break;
-			}
-		}
-		if (publish) Notify();
-		return closedEarly;
-	}
-
-	private static void AppendCaption(StringBuilder caption, string text)
-	{
-		int length = Math.Min(text.Length, MaxCaption - caption.Length);
-		if (length > 0) caption.Append(text.AsSpan(0, length));
-	}
-
-	private bool SonioxPreview(StreamTurn turn, ConversationEntry entry, IReadOnlyList<SonioxToken> items)
-	{
-		var provisional = new StringBuilder();
-		var provisionalTranslation = new StringBuilder();
-		foreach (SonioxToken item in items)
-		{
-			if (item.EndsSentence)
-			{
-				if (item.IsFinal && turn.Captions.Count > 0) turn.SpeakerEnded = true;
-				continue;
-			}
-			if (!item.IsFinal)
-			{
-				AppendCaption(item.IsTranslation ? provisionalTranslation : provisional, item.Text);
-				continue;
-			}
-			if (item.IsTranslation)
-			{
-				AppendSonioxTranslation(turn, item);
-				continue;
-			}
-			SonioxCaption? caption = turn.Captions.LastOrDefault();
-			if (caption == null || turn.SpeakerEnded || (item.Speaker.Length > 0 && caption.Speaker != item.Speaker) ||
-				(item.Language.Length > 0 && caption.Language != item.Language))
-			{
-				if (turn.Captions.Count >= 24) continue;
-				caption = new SonioxCaption(item.Speaker, item.Language, item.StartMs);
-				turn.Captions.Add(caption);
-				turn.SpeakerEnded = false;
-			}
-			AppendCaption(caption.Heard, item.Text);
-			caption.EndMs = item.EndMs ?? caption.EndMs;
-		}
-		string heard = string.Join(" ", turn.Captions.Select(caption => caption.Heard.ToString().Trim()));
-		string translated = string.Join(" ", turn.Captions.Select(caption => caption.Translated.ToString().Trim()));
-		SonioxCaption? last = turn.Captions.LastOrDefault();
-		if (!entry.Mine && last != null) NotePartner(RecognizedLanguage(last.Heard.ToString(), last.Language, false), last.Heard.ToString(), false);
-		return Preview(turn, entry, heard + provisional, translated + provisionalTranslation);
-	}
-
-	private static void AppendSonioxTranslation(StreamTurn turn, SonioxToken item)
-	{
-		// Soniox sends translated tokens after their originals without timestamps or a caption ID.
-		// Even a previous source endpoint does not guarantee its translation has finished.
-		var candidates = turn.Captions.Where(caption => (item.Speaker.Length == 0 || item.Speaker == caption.Speaker) &&
-			(caption.Language.Length == 0 || SonioxSession.Code(caption.Language) != SonioxSession.Code(turn.Request.Target)) &&
-			(item.SourceLanguage.Length == 0 || caption.Language.Length == 0 || SonioxSession.Code(item.SourceLanguage) == SonioxSession.Code(caption.Language))).ToArray();
-		if (candidates.Length == 1)
-		{
-			if (!candidates[0].TranslationAmbiguous) AppendCaption(candidates[0].Translated, item.Text);
+			Problem = NoOpenAi;
 			return;
 		}
-		foreach (SonioxCaption caption in candidates)
+		_problem = null;
+		_summarizing = true;
+		Notify();
+		Meeting snapshot = _meeting.CopyDeep();
+		snapshot.Summary = null;
+		string model = _settings.Model;
+		CancellationToken token = _life.Token;
+		try
 		{
-			caption.TranslationAmbiguous = true;
-			caption.Translated.Clear();
-		}
-	}
-
-	private bool Preview(StreamTurn turn, ConversationEntry entry, string text, string translation)
-	{
-		SetEntry(entry with { Text = text.Trim(), Translation = translation.Trim() });
-		long tick = Environment.TickCount64;
-		if (tick - turn.PreviewAt < 70) return false;
-		turn.PreviewAt = tick;
-		return true;
-	}
-
-	private void FinishStream(StreamTurn turn)
-	{
-		if (Find(turn.Entry.Id) is not { } entry) return;
-		if (turn.Failure is { } failure)
-		{
-			_problem = failure.Message;
-			SetEntry(entry with { State = ConversationEntryState.Failed, Problem = failure.Message });
+			SpokenTranslation summary = await Detached(_deps.Write(key, model, SpokenPrompt.SummaryInstructions, snapshot.Transcript, token));
+			if (_disposed || token.IsCancellationRequested) return;
+			Charge(cost => cost.Used(summary.Usage, model));
+			if (_meeting.Id == snapshot.Id && _meeting.Lines.Count == snapshot.Lines.Count && _meeting.Topic == snapshot.Topic)
+				_meeting.Summary = summary.Text;
+			else
+				_problem = "Cuộc họp vừa có thêm nội dung. Hãy tóm tắt lại sau khi nói xong.";
 			_store.Save(_meeting);
-			return;
 		}
-		if (turn.Request.Engine == ConversationEngine.Live)
+		catch (OperationCanceledException) when (token.IsCancellationRequested)
 		{
-			string source = turn.Heard.ToString().Trim();
-			string translation = turn.Translated.ToString().Trim();
-			byte[]? audio = turn.VoiceBytes > 0 ? turn.Voice.SelectMany(frame => frame).ToArray() : null;
-			if (!CompleteStreamCaption(turn, entry, source, translation, null, null, null, audio)) _entries.Remove(entry);
-			return;
 		}
-		bool recorded = false;
-		foreach (SonioxCaption caption in turn.Captions)
+		catch (Exception error)
 		{
-			if (CompleteStreamCaption(turn, entry, caption.Heard.ToString().Trim(), caption.Translated.ToString().Trim(),
-				caption.Language, caption.Speaker, caption, null))
-			{
-				recorded = true;
-				int index = _entries.FindIndex(previous => previous.Id == entry.Id);
-				entry = entry with { Id = Guid.NewGuid().ToString(), At = entry.At + 1 };
-				_entries.Insert(index + 1, entry);
-			}
+			if (!_disposed) _problem = Message(error);
 		}
-		_entries.Remove(entry);
-		if (!recorded) _store.Save(_meeting);
+		finally
+		{
+			if (!_disposed && !token.IsCancellationRequested) _summarizing = false;
+			Notify();
+		}
 	}
 
-	private bool CompleteStreamCaption(StreamTurn turn, ConversationEntry entry, string source, string translation,
-		string? language, string? speaker, SonioxCaption? caption, byte[]? audio)
+	// Speed log
+
+	/// <summary>A line of the speed log (`id`: the sentence it is about, by the start of its id).</summary>
+	private void Log(string? id, string text) =>
+		_speedLog.Add(id == null ? text : $"{id[..Math.Min(4, id.Length)].ToUpperInvariant()} {text}");
+
+	/// <summary>For the user to send when Hội thoại feels slow: timings, languages and lengths, never words.</summary>
+	public string SpeedLogText => $"MSTrans Windows {AppIdentity.DisplayVersion} · nhật ký tốc độ Hội thoại\n" + _speedLog.Text;
+
+	// Access, errors, closing
+
+	public void CheckAccess()
 	{
-		double from = turn.From + (caption?.StartMs ?? 0) / 1000.0;
-		double to = turn.From + (caption?.EndMs is int end ? end / 1000.0 : turn.Frames / (double)Pcm.Rate);
-		if (TranscriptFilter.IsNoise(source, Math.Max(0.3, to - from)) || (!entry.Mine && _echo.IsEcho(source, from, to)))
+		if (_disposed) return;
+		bool allowed = _deps.HasAccess();
+		if (allowed == _access) return;
+		if (!allowed)
 		{
-			if (entry.Mine) _problem ??= NoSpeech;
-			return false;
+			Abort(NoAccess, accessLost: true);
+			return;
 		}
-		string heard = RecognizedLanguage(source, language, entry.Mine);
-		NotePartner(heard, source, entry.Mine);
-		string? label = entry.Mine || string.IsNullOrEmpty(speaker) ? null : $"{speaker} (lượt {turn.Sequence.ToString(CultureInfo.InvariantCulture)})";
-		var result = entry with { Text = source, Language = heard, Speaker = label };
-		if (heard == entry.Target) translation = "";
-		else if (translation.Length == 0)
+		_access = true;
+		if (_problem == NoAccess) _problem = null;
+		Notify();
+	}
+
+	/// <summary>Stops listening and lets go of everything still being done, now (access lost, the window closed).</summary>
+	public void Cancel()
+	{
+		if (_disposed) return;
+		Abort(null, accessLost: false);
+	}
+
+	private void Abort(string? message, bool accessLost)
+	{
+		_startAttempt += 1;
+		bool wasRunning = _running;
+		_running = _starting = _talking = _wantsToTalk = false;
+		// What the microphone still has on its way is let go of too.
+		if (_listener is { } listener)
 		{
-			string explanation = caption?.TranslationAmbiguous == true
-				? "Soniox chưa xác định được bản dịch thuộc câu nào."
-				: "Dịch vụ giọng nói chưa trả về bản dịch.";
-			if (turn.Keys.OpenAi.Length > 0) RememberRetry(result with { Translation = "" },
-				new AccurateWork(result.Id, null, from, to, turn.Keys, turn.CaptureVersion),
-				explanation + " Bấm Thử lại để dịch câu này với OpenAI.");
-			else SetEntry(result with { Translation = "", State = ConversationEntryState.Failed,
-				Problem = explanation + " Hãy thử nói lại câu này." });
-			return true;
+			listener.OnUtterance = null;
+			listener.OnMine = null;
+			listener.OnLevel = null;
+			listener.OnChunk = null;
+			_listener = null;
 		}
-		Record(result, translation);
-		if (translation.Length > 0 && turn.VoiceTooLong)
-			_problem = "Âm thanh Dịch liền vượt quá giới hạn phát nên không được phát. Bấm Đọc lại để nghe toàn bộ bản dịch.";
-		else if (_running && turn.CaptureVersion == _captureVersion && (entry.Mine || _options.ReadAloud)) Voice(result, translation, turn.Keys, pcm: audio);
-		return true;
+		_level = 0;
+		_hearsSpeech = false;
+		_waiting.Clear();
+		StopSpeaking();
+		if (wasRunning)
+		{
+			try { _audio.Stop(); } catch (Exception) { }
+		}
+		try { _audio.StopAlone(); } catch (Exception) { }
+		_aloneTask = null;
+		_draining = false;
+		_drainJob = null;
+		_liveToVietnamese?.Close();
+		_liveToPartner?.Close();
+		_liveToVietnamese = null;
+		_liveToPartner = null;
+		CloseSoniox();
+		// Every job is cancelled (each gives back what it holds as it ends).
+		CancellationTokenSource old = _life;
+		_life = new CancellationTokenSource();
+		old.Cancel();
+		foreach (Ahead state in _ahead.Values.ToList()) state.Job?.Cancel();
+		_ahead.Clear();
+		_captions.Clear();
+		_liveCaptions.Clear();
+		_liveEntries.Clear();
+		_sonioxEntries.Clear();
+		_transcripts.Clear();
+		_heardTimes.Clear();
+		_unrecognised.Clear();
+		_heldMine.Clear();
+		_playingAloud = 0;
+		_playingMine = 0;
+		_speaking = false;
+		_speakingMine = false;
+		_entries.RemoveAll(entry => entry.State is ConversationEntryState.Recognizing or ConversationEntryState.Translating
+			or ConversationEntryState.Preview);
+		_summarizing = false;
+		BillLive();
+		_deps.KeepAwake(false);
+		_store.Save(_meeting);
+		if (accessLost) _access = false;
+		_problem = _access ? message : NoAccess;
+		Notify();
+	}
+
+	public void Dispose()
+	{
+		if (_disposed) return;
+		Abort(null, accessLost: false);
+		_disposed = true;
+		_accessTimer.Dispose();
+		_audio.OnSamples = null;
+		_audio.OnFailure = null;
+		_store.StorageFailed -= OnStorageFailed;
+		_life.Cancel();
+		try { _audio.Dispose(); } catch (Exception) { }
+		_store.Flush();
+		_ownContext?.Dispose();
+	}
+
+	/// <summary>A message the user can read, without any key in it.</summary>
+	private string Message(Exception error) => Masked(error switch
+	{
+		SpeechError or GoogleVoice.Failure or ConversationAudioException or WindowsVoice.Missing or WindowsVoice.Failure => error.Message,
+		HttpRequestException or IOException or TimeoutException => SpeechError.Network().Message,
+		OperationCanceledException => "OpenAI trả lời quá lâu. Thử lại.",
+		_ => error.Message.Length > 0 ? error.Message : "Lỗi không rõ.",
+	});
+
+	/// <summary>`text` with any of the user's keys in it hidden (a server's message may repeat what it was sent).</summary>
+	private string Masked(string text)
+	{
+		ConversationKeys keys = _keys ?? _deps.Keys(_settings);
+		foreach (string key in new[] { keys.OpenAi, keys.Soniox, keys.Google })
+		{
+			if (key.Length >= 6) text = text.Replace(key, "[ẩn]", StringComparison.Ordinal);
+		}
+		return text;
 	}
 }

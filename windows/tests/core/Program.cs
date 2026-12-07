@@ -139,6 +139,7 @@ static class P
 		Environment.SetEnvironmentVariable("MSTRANS_TEST_MODE", "1");
 		Environment.SetEnvironmentVariable("MSTRANS_TEST_DATA_DIR", Path.Combine(Path.GetTempPath(), "mstrans-core-" + Guid.NewGuid().ToString("N")));
 		ConversationPartsChecks.Run(Check);
+		ConversationPortChecks.Run(Check);
 		Settings();
 		Prompts();
 		Partner();

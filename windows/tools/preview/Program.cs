@@ -14,13 +14,19 @@ using TransLinguaWindows.Conversation;
 // Rendering Hội thoại must never open the real microphone or speakers.
 sealed class PreviewAudio : IConversationAudio
 {
-    public event Action<short[]>? Samples { add { } remove { } }
-    public event Action? CaptureFailed { add { } remove { } }
-    public void StartCapture() => throw new InvalidOperationException("Preview does not capture audio.");
-    public void StopCapture() { }
-    public Task PlayAsync(byte[] pcm, CancellationToken token) => Task.CompletedTask;
-    public Task SpeakAsync(string text, string language, CancellationToken token) => Task.CompletedTask;
+    public Action<short[]>? OnSamples { get; set; }
+    public Action<string>? OnFailure { get; set; }
+    public bool CancelsEcho => false;
+    public void Start(bool echoCancelling) => throw new ConversationAudioException("Preview does not capture audio.");
+    public void SetEchoCancelling(bool on) { }
+    public void Stop() { }
+    public void OnAudioThread(Action block) => block();
+    public void Play(byte[] pcm, Action done) => done();
+    public double Backlog => 0;
+    public void SetRate(float rate) { }
     public void StopPlayback() { }
+    public void PlayAlone(byte[] pcm, Action done) => done();
+    public void StopAlone() { }
     public void Dispose() { }
 }
 
@@ -63,7 +69,16 @@ static class Preview
     {
         string outDir = args.Length > 0 ? args[0] : "preview-out";
         Directory.CreateDirectory(outDir);
+        // WPF queues the app's own start (single instance, main window, access) when an App is made: dropped here,
+        // so the preview never opens the real app nor ends when MSTrans is already running.
+        System.Windows.Threading.DispatcherHookEventHandler skipStartup = (_, posted) =>
+        {
+            if (Environment.StackTrace.Contains("System.Windows.Application..ctor", StringComparison.Ordinal))
+                posted.Operation.Abort();
+        };
+        System.Windows.Threading.Dispatcher.CurrentDispatcher.Hooks.OperationPosted += skipStartup;
         var app = new App();
+        System.Windows.Threading.Dispatcher.CurrentDispatcher.Hooks.OperationPosted -= skipStartup;
         app.InitializeComponent();
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         void Shot(Window w, string name)
@@ -97,7 +112,14 @@ static class Preview
         q = Q(); q.SetState("zh-Hans", zh, "Đã thay bản dịch vào ô chat · chưa gửi", false, true, false, "12 tin ngữ cảnh · tin cậy cao", false, true); q.SetMeaning("Sếp ơi, chiều nay trước 4 giờ bên em gửi anh bảng báo giá đã cập nhật. Giá FOB giữ 12,5 USD/kg, đơn tối thiểu 2 container.", pending: false); q.ShowUndo(true); Shot(q, "popup-8-meaning-undo");
         void ShotWindow(Window w, string name)
         {
-            w.Left = -32000; w.Top = -32000; w.ShowActivated = false; if (!w.IsVisible) w.Show(); w.UpdateLayout();
+            w.Left = -32000; w.Top = -32000; w.ShowActivated = false;
+            if (!w.IsVisible)
+            {
+                // A window that closed itself (the access window once its request is answered) is skipped.
+                try { w.Show(); }
+                catch (InvalidOperationException) { Console.WriteLine("skipped " + name + " (closed)"); return; }
+            }
+            w.UpdateLayout();
             var root = (FrameworkElement)w.Content;
             double width = w.ActualWidth - 16, height = w.ActualHeight - 39;
             var bmp = new RenderTargetBitmap((int)Math.Ceiling(width * 1.5), (int)Math.Ceiling(height * 1.5), 144, 144, PixelFormats.Pbgra32);
@@ -155,20 +177,57 @@ static class Preview
         aw.Close();
         File.Delete(accessFile);
         // Main window in safe mode: no hotkeys, no tray, no chat-app access.
-        var main = new MainWindow(new AppSettings(), _ => { }, (s, r, t) => System.Threading.Tasks.Task.FromResult(new AssistantResult("", "und", Array.Empty<string>())), createTray: false, safeMode: true);
-        ShotWindow(main, "main-window");
+        // Hội thoại, the main window's third tab, on a model whose sound is silence (never the real microphone).
         using var conversation = new ConversationModel(new AppSettings(), new PreviewAudio(),
             new MeetingStore(Path.Combine(Path.GetTempPath(), "mstrans-preview-meetings-" + Guid.NewGuid().ToString("N"))),
             new ConversationDependencies { HasAccess = () => true });
-        var conversationWindow = new ConversationWindow(conversation);
-        ShotWindow(conversationWindow, "conversation-0-empty");
+        var main = new MainWindow(new AppSettings(), _ => { }, (s, r, t) => System.Threading.Tasks.Task.FromResult(new AssistantResult("", "und", Array.Empty<string>())), createTray: false, safeMode: true, createConversation: _ => conversation);
+        ShotWindow(main, "main-window");
+        void Pump() { for (int i = 0; i < 12; i++) { System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background); Thread.Sleep(30); } }
+        ((System.Windows.Controls.Button)LogicalTreeHelper.FindLogicalNode(main, "ConversationTabButton")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        Pump();
+        ShotWindow(main, "conversation-0-empty");
         var sampleMeeting = new Meeting { Topic = "Báo giá lô hàng tháng 12", Summary = "Đã xác nhận giá FOB 12,5 USD/kg. Bên mua cần kiểm tra lịch tàu trước khi chốt 2 container." };
         sampleMeeting.Lines.Add(new Meeting.Line(sampleMeeting.Started, false, "zh", "这个价格是每公斤12.5美元，最少两柜。船期确认后我们再安排。", "Giá này là 12,5 USD/kg, tối thiểu 2 container. Xác nhận lịch tàu xong thì chúng tôi sắp xếp.", "vi", "1"));
         sampleMeeting.Lines.Add(new Meeting.Line(sampleMeeting.Started + 25000, true, "vi", "Anh gửi giúp em bảng báo giá và lịch tàu trước 4 giờ chiều nay nhé.", "请您今天下午四点前把报价单和船期发给我。", "zh"));
         conversation.OpenMeeting(sampleMeeting);
-        System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
-        ShotWindow(conversationWindow, "conversation-1-meeting");
-        conversationWindow.ClosePermanently();
+        Pump();
+        ShotWindow(main, "conversation-1-meeting");
+        // The two menus, opened: what moved off the screen is still one click away.
+        System.Windows.Controls.ContextMenu? OpenMenu(DependencyObject d)
+        {
+            if (d is System.Windows.Controls.ContextMenu menu && menu.IsOpen) return menu;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(d); i++) { var found = OpenMenu(VisualTreeHelper.GetChild(d, i)); if (found != null) return found; }
+            return null;
+        }
+        void ShotMenu(string button, string name)
+        {
+            ClickButton(main, button);
+            Pump();
+            foreach (PresentationSource source in PresentationSource.CurrentSources)
+            {
+                if (source.RootVisual is not FrameworkElement root || root is Window || OpenMenu(root) is not { } menu) continue;
+                double width = root.ActualWidth, height = root.ActualHeight;
+                var bmp = new RenderTargetBitmap((int)Math.Ceiling(width * 1.5), (int)Math.Ceiling(height * 1.5), 144, 144, PixelFormats.Pbgra32);
+                bmp.Render(root);
+                var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(bmp));
+                using (var fs = File.Create(Path.Combine(outDir, name + ".png"))) enc.Save(fs);
+                Console.WriteLine("saved " + name + " " + width + "x" + height);
+                menu.IsOpen = false;
+                Pump();
+                return;
+            }
+            Console.WriteLine("skipped " + name + " (no menu open)");
+        }
+        ShotMenu("Cuộc họp  ▾", "conversation-menu-meeting");
+        ShotMenu("Tuỳ chọn  ▾", "conversation-menu-options");
+        // Made larger by hand (or maximised): the transcript takes the room.
+        main.Width = 1000; main.Height = 760; main.UpdateLayout(); Pump();
+        ShotWindow(main, "conversation-2-wide");
+        main.Width = 470; main.Height = 680; main.UpdateLayout();
+        ((System.Windows.Controls.Button)LogicalTreeHelper.FindLogicalNode(main, "WriteTabButton")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        Pump();
+        ShotWindow(main, "main-window-write");
         app.Shutdown();
     }
 }

@@ -24,8 +24,19 @@ internal static class WindowChecks
             try
             {
                 Environment.SetEnvironmentVariable("MSTRANS_TEST_MODE", "1");
+                // WPF queues the app's own start (single instance, main window, access) when an App is made:
+                // dropped here, so the checks never open the real app nor end when MSTrans is already running.
+                DispatcherHookEventHandler skipStartup = (_, posted) =>
+                {
+                    if (Environment.StackTrace.Contains("System.Windows.Application..ctor", StringComparison.Ordinal))
+                        posted.Operation.Abort();
+                };
+                Dispatcher.CurrentDispatcher.Hooks.OperationPosted += skipStartup;
                 var app = new App();
+                Dispatcher.CurrentDispatcher.Hooks.OperationPosted -= skipStartup;
                 app.InitializeComponent();
+                // Windows are closed and opened here one after another: the test ends the app itself.
+                app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
                 CheckCredentials();
                 CheckConversation();
@@ -52,37 +63,49 @@ internal static class WindowChecks
         {
             HasAccess = () => Volatile.Read(ref access),
             Keys = _ => new ConversationKeys("fake-key", "", ""),
-            Translate = (_, _, _) => throw new InvalidOperationException("No translation call is expected."),
+            WarmUp = () => { },
+            KeepAwake = _ => { },
+            Translate = (_, _, _, _, _, _, _, _) => throw new InvalidOperationException("No translation call is expected."),
             Transcribe = (_, _, _, _) =>
             {
                 Interlocked.Increment(ref transcriptions);
                 throw SpeechError.Server("Lỗi nhận giọng giả lập.");
             },
-            OpenStream = _ => new FailingStream()
+            Connect = (_, _, _) => Task.FromResult<System.Net.WebSockets.WebSocket>(new RefusingSocket()),
         });
-        var window = new ConversationWindow(model);
+        // The real main window (safe mode: no tray, no shortcuts, no chat apps), its Hội thoại tab on the fake model.
+        var window = new MainWindow(new AppSettings(), _ => { }, (_, _, _) => Task.FromResult(new AssistantResult("", "und", Array.Empty<string>())),
+            createTray: false, safeMode: true, createConversation: _ => model);
         var host = HwndSource.FromHwnd(new WindowInteropHelper(window).EnsureHandle());
-        Button listen = Children(window).OfType<Button>().Single(button => Equals(button.Content, "Nghe"));
+        // Shown, without taking the keyboard, then moved out of sight: hiding it (Escape, the tray) is then real.
+        window.ShowActivated = false;
+        window.Show();
+        Until(() => window.IsLoaded, 2000);
+        window.Left = -32000;
+        window.Top = -32000;
+        T Named<T>(string name) where T : DependencyObject => (T)LogicalTreeHelper.FindLogicalNode(window, name);
+        Require(!Children(window).OfType<ConversationView>().Any(), "Hội thoại is made only when its tab is first opened.");
+        Click(Named<Button>("ConversationTabButton"));
+        ConversationView view = Children(window).OfType<ConversationView>().Single();
+        Require(Named<FrameworkElement>("BodyScroll").Visibility == Visibility.Collapsed && Named<FrameworkElement>("FooterPanel").Visibility == Visibility.Collapsed
+            && Named<FrameworkElement>("ConversationHost").Visibility == Visibility.Visible && Equals(Named<Button>("ConversationTabButton").Tag, "on"),
+            "The Hội thoại tab takes the place of the message boxes and is shown as chosen.");
+        Button listen = Children(view).OfType<Button>().Single(button => Equals(button.Content, "Nghe"));
+        var editor = Named<TextBox>("InputBox");
 
-        var editor = new TextBox();
-        var layout = new Grid();
-        var normalContent = (UIElement)window.Content;
-        window.Content = null;
-        layout.Children.Add(normalContent);
-        layout.Children.Add(editor);
-        window.Content = layout;
-
-        void Space(bool down)
+        KeyEventArgs Press(Key key, bool down = true)
         {
-            var key = new KeyEventArgs(Keyboard.PrimaryDevice, host, Environment.TickCount, Key.Space)
+            var args = new KeyEventArgs(Keyboard.PrimaryDevice, host, Environment.TickCount, key)
             {
                 RoutedEvent = down ? Keyboard.PreviewKeyDownEvent : Keyboard.PreviewKeyUpEvent
             };
-            window.RaiseEvent(key);
-            Require(key.Handled, "Space should control Tôi nói in the conversation window.");
+            window.RaiseEvent(args);
+            return args;
         }
 
-        Require(!audio.Capturing, "Constructing the conversation window must not start the mic.");
+        void Space(bool down) => Require(Press(Key.Space, down).Handled, "Space should control Tôi nói on the Hội thoại tab.");
+
+        Require(!audio.Capturing, "Opening the Hội thoại tab must not start the mic.");
         var spaceInEditor = new KeyEventArgs(Keyboard.PrimaryDevice, host, Environment.TickCount, Key.Space)
         {
             RoutedEvent = Keyboard.PreviewKeyDownEvent
@@ -91,19 +114,19 @@ internal static class WindowChecks
         Require(!spaceInEditor.Handled && !model.Snapshot.Starting && !audio.Capturing, "Space in a text field must remain available for typing.");
         Space(true);
         Space(false);
-        Require(SpinWait.SpinUntil(() => model.Snapshot.Running && audio.Capturing, 2000), "A Space tap should start capture.");
+        Require(Until(() => model.Snapshot.Running && audio.Capturing, 2000), "A Space tap should start capture: " + model.Snapshot.Problem);
         Require(model.Snapshot.Talking, "A short press should latch the user's turn.");
         Space(true);
         Space(false);
         Require(!model.Snapshot.Talking, "A second tap should end the user's turn.");
 
         Space(true);
-        Thread.Sleep(400);
+        Until(() => false, 400);
         Require(model.Snapshot.Talking, "Holding Space should start the user's turn.");
         Space(false);
         Require(!model.Snapshot.Talking, "Releasing a held key should end the user's turn.");
 
-        Button talk = Children(window).OfType<Button>().Single(button => button.ToolTip?.ToString()?.Contains("Giữ nút", StringComparison.Ordinal) == true);
+        Button talk = Children(view).OfType<Button>().Single(button => button.ToolTip?.ToString()?.Contains("Giữ nút", StringComparison.Ordinal) == true);
         Click(talk);
         Require(model.Snapshot.Talking, "An accessibility click should toggle the user's turn on.");
         Click(talk);
@@ -113,37 +136,37 @@ internal static class WindowChecks
         Space(false);
         Space(true);
         Space(false);
-        Require(SpinWait.SpinUntil(() => model.Snapshot.Entries.Any(entry => entry.Retryable && entry.Text.Length == 0), 2000),
-            "A failed transcription should preserve its retryable audio even without source text.");
-        window.AccessChanged();
-        Button retry = Children(window).OfType<Button>().Single(button => Equals(button.Content, "Thử dịch lại"));
+        Require(Until(() => model.Snapshot.Entries.Any(entry => entry.Retryable && entry.Text.Length == 0), 3000),
+            "A failed transcription should preserve its retryable audio even without source text: " +
+            string.Join(" | ", model.Snapshot.Entries.Select(e => $"{e.State} '{e.Text}' {e.Retryable}")));
+        view.AccessChanged();
+        Button retry = Children(view).OfType<Button>().First(button => Equals(button.Content, "Thử dịch lại"));
         Click(retry);
-        Require(SpinWait.SpinUntil(() => Volatile.Read(ref transcriptions) == 2 && !model.Snapshot.Settling, 2000),
+        Require(Until(() => Volatile.Read(ref transcriptions) == 2 && !model.Snapshot.Settling, 3000),
             "The transcript action should retry the existing recording.");
 
-        window.Stop();
-        window.UpdateSettings(new AppSettings { ConversationEngine = "Live", ConversationPartner = "lo" });
+        view.Stop();
+        view.UpdateSettings(new AppSettings { ConversationEngine = "Live", ConversationPartner = "lo" });
         Require(!talk.IsEnabled && listen.IsEnabled, "Unsupported Live output should disable Tôi nói and keep Nghe available.");
         Click(talk);
         Space(true);
+        Until(() => false, 200);
         Require(!audio.Capturing && !model.Snapshot.Starting, "Unsupported outgoing language must not open the mic through Tôi nói or Space.");
 
         model.NewMeeting();
-        window.UpdateSettings(new AppSettings { ConversationEngine = "Live", ConversationPartner = "en" });
-        Space(true);
-        Require(SpinWait.SpinUntil(() => model.Snapshot.Running && audio.Capturing, 2000), "Supported Live outgoing should start capture.");
-        audio.SendSyntheticVoice();
-        Require(SpinWait.SpinUntil(() => model.Snapshot.Entries.Any(entry => entry.State == ConversationEntryState.Failed && entry.Text.Length > 0), 2000),
-            "The model should report a failed streaming entry even after a partial source caption.");
-        Space(false);
-        window.AccessChanged();
-        Require(!Children(window).OfType<Button>().Any(button => Equals(button.Content, "Thử dịch lại")),
+        view.UpdateSettings(new AppSettings { ConversationEngine = "Live", ConversationPartner = "en" });
+        Click(listen);
+        Require(Until(() => !model.Snapshot.Running && (model.Snapshot.Problem ?? "").Contains("API key", StringComparison.Ordinal), 3000),
+            "A key Dịch liền refuses stops listening and says so: " + model.Snapshot.Problem);
+        view.AccessChanged();
+        Require(!Children(view).OfType<Button>().Any(button => Equals(button.Content, "Thử dịch lại")),
             "A streaming entry with no replayable audio must not offer a Retry button.");
 
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var sample = new Meeting { Lines = { new Meeting.Line(now, false, "en", "Sample", "Câu mẫu", "vi") } };
         window.Close();
-        Require(!audio.Capturing && !model.Snapshot.Running, "Closing the window should stop capture.");
+        Require(!audio.Capturing && !model.Snapshot.Running, "Closing the window (to the tray) should stop capture.");
+        view.UpdateSettings(new AppSettings());
         model.OpenMeeting(sample);
         audio.BlockStart = true;
         Click(listen);
@@ -155,15 +178,58 @@ internal static class WindowChecks
         });
         window.Close();
         unblock.GetAwaiter().GetResult();
+        Until(() => false, 300);
         Require(!audio.Capturing && !model.Snapshot.Running && !model.Snapshot.Starting, "Closing during capture startup should leave no late listening.");
         Require(model.Snapshot.Meeting.Id == sample.Id && model.Snapshot.Meeting.Lines.Count == 1, "Closing should keep the meeting available.");
 
+        audio.BlockStart = false;
         Click(listen);
-        Require(SpinWait.SpinUntil(() => model.Snapshot.Running && audio.Capturing, 2000), "Opening a saved meeting should allow a new explicit start.");
+        Require(Until(() => model.Snapshot.Running && audio.Capturing, 2000), "Opening a saved meeting should allow a new explicit start.");
+
+        // Another tab keeps the meeting listening, and the Hội thoại tab says the microphone is on.
+        window.Show();
+        Click(Named<Button>("ReadTabButton"));
+        Require(Named<FrameworkElement>("ConversationHost").Visibility == Visibility.Collapsed && Named<FrameworkElement>("BodyScroll").Visibility == Visibility.Visible,
+            "Đọc tin brings the message boxes back.");
+        Require(model.Snapshot.Running && audio.Capturing, "Đọc tin keeps the meeting's microphone on.");
+        Require(Until(() => Named<Button>("ConversationTabButton").Content is TextBlock, 1000), "The Hội thoại tab shows a red dot while its microphone is on.");
+        KeyEventArgs typing = Press(Key.Space);
+        Require(!typing.Handled && !model.Snapshot.Talking, "On Đọc tin, Space is for typing, not Tôi nói.");
+        Click(Named<Button>("ConversationTabButton"));
+        KeyEventArgs escape = Press(Key.Escape);
+        Require(escape.Handled && window.IsVisible && model.Snapshot.Running && audio.Capturing, "Escape must not hide the window and stop the microphone in a meeting.");
+        window.Hide();
+        Require(Until(() => !audio.Capturing && !model.Snapshot.Running, 2000), "Hiding the window (Sao chép & thu gọn, the tray) stops the microphone.");
+        window.Show();
+        Click(listen);
+        Require(Until(() => model.Snapshot.Running && audio.Capturing, 2000), "Nghe starts again once the window is back.");
+
         Volatile.Write(ref access, false);
-        window.AccessChanged();
-        Require(!audio.Capturing && !model.Snapshot.AccessActive && !listen.IsEnabled, "Revoking access should stop capture and disable Nghe.");
-        window.ClosePermanently();
+        view.AccessChanged();
+        Require(Until(() => !audio.Capturing && !model.Snapshot.AccessActive && !listen.IsEnabled, 2000), "Revoking access should stop capture and disable Nghe.");
+        Require(Until(() => Equals(Named<Button>("ConversationTabButton").Content, "Hội thoại"), 1000), "The red dot goes when the microphone stops.");
+        Require(Press(Key.Escape).Handled && !window.IsVisible, "With the microphone off, Escape hides the window as on the other tabs.");
+        view.Close();
+    }
+
+    /// <summary>Waits for `condition` while the window's thread goes on with its work (the model runs on it).</summary>
+    private static bool Until(Func<bool> condition, int milliseconds)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (clock.ElapsedMilliseconds > milliseconds)
+                return false;
+            var frame = new DispatcherFrame();
+            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new DispatcherOperationCallback(_ =>
+            {
+                frame.Continue = false;
+                return null;
+            }), null);
+            Dispatcher.PushFrame(frame);
+            Thread.Sleep(10);
+        }
+        return true;
     }
 
     private static void CheckCredentials()
@@ -209,10 +275,11 @@ internal static class WindowChecks
         public bool BlockStart { get; set; }
         public ManualResetEventSlim StartEntered { get; } = new();
         public ManualResetEventSlim AllowStart { get; } = new();
-        public event Action<short[]>? Samples;
-        public event Action? CaptureFailed { add { } remove { } }
+        public Action<short[]>? OnSamples { get; set; }
+        public Action<string>? OnFailure { get; set; }
+        public bool CancelsEcho => false;
 
-        public void StartCapture()
+        public void Start(bool echoCancelling)
         {
             if (BlockStart)
             {
@@ -223,33 +290,55 @@ internal static class WindowChecks
             Volatile.Write(ref _capturing, true);
         }
 
-        public void StopCapture() => Volatile.Write(ref _capturing, false);
+        public void SetEchoCancelling(bool on) { }
+        public void Stop() => Volatile.Write(ref _capturing, false);
+        public void OnAudioThread(Action block) => block();
 
         public void SendSyntheticVoice()
         {
-            for (int i = 0; i < 20; i++)
-                Samples?.Invoke(Enumerable.Repeat((short)7000, Pcm.Rate / 50).ToArray());
+            var sound = new short[Pcm.Rate / 50];
+            for (int i = 0; i < 40; i++)
+            {
+                for (int j = 0; j < sound.Length; j++)
+                    sound[j] = (short)(7000 * Math.Sin(2 * Math.PI * 180 * (i * sound.Length + j) / Pcm.Rate));
+                OnSamples?.Invoke(sound.ToArray());
+            }
         }
-        public Task PlayAsync(byte[] pcm, CancellationToken token) => throw new InvalidOperationException("No audio output is expected.");
-        public Task SpeakAsync(string text, string language, CancellationToken token) => throw new InvalidOperationException("No speech is expected.");
+
+        public void Play(byte[] pcm, Action done) => done();
+        public double Backlog => 0;
+        public void SetRate(float rate) { }
         public void StopPlayback() { }
-        public void Dispose() => StopCapture();
+        public void PlayAlone(byte[] pcm, Action done) => done();
+        public void StopAlone() { }
+        public void Dispose() => Stop();
     }
 
-    private sealed class FailingStream : IStreamingSpeech
+    /// <summary>Dịch liền's server refusing the key at once.</summary>
+    private sealed class RefusingSocket : System.Net.WebSockets.WebSocket
     {
-        public event Action<StreamingSpeechEvent>? EventReceived;
-        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        private int _said;
+        public override System.Net.WebSockets.WebSocketState State => System.Net.WebSockets.WebSocketState.Open;
+        public override System.Net.WebSockets.WebSocketCloseStatus? CloseStatus => null;
+        public override string? CloseStatusDescription => null;
+        public override string? SubProtocol => null;
 
-        public Task SendAsync(ReadOnlyMemory<byte> pcm, CancellationToken cancellationToken)
+        public override async Task<System.Net.WebSockets.WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancel)
         {
-            EventReceived?.Invoke(new StreamingSpeechEvent.Source("Đây là nguồn thử có chữ."));
-            EventReceived?.Invoke(new StreamingSpeechEvent.Failed("invalid_api_key", "Lỗi dịch vụ giả lập."));
-            return Task.FromException(new InvalidOperationException("Fake broken stream."));
+            if (Interlocked.Exchange(ref _said, 1) == 0)
+            {
+                byte[] error = System.Text.Encoding.UTF8.GetBytes("{\"type\":\"error\",\"error\":{\"code\":\"invalid_api_key\",\"message\":\"Lỗi dịch vụ giả lập.\"}}");
+                error.CopyTo(buffer.Array!, buffer.Offset);
+                return new System.Net.WebSockets.WebSocketReceiveResult(error.Length, System.Net.WebSockets.WebSocketMessageType.Text, true);
+            }
+            await Task.Delay(Timeout.Infinite, cancel);
+            throw new OperationCanceledException(cancel);
         }
 
-        public Task FinalizeAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public override Task SendAsync(ArraySegment<byte> buffer, System.Net.WebSockets.WebSocketMessageType type, bool end, CancellationToken cancel) => Task.CompletedTask;
+        public override Task CloseOutputAsync(System.Net.WebSockets.WebSocketCloseStatus status, string? description, CancellationToken cancel) => Task.CompletedTask;
+        public override Task CloseAsync(System.Net.WebSockets.WebSocketCloseStatus status, string? description, CancellationToken cancel) => Task.CompletedTask;
+        public override void Abort() { }
+        public override void Dispose() { }
     }
 }

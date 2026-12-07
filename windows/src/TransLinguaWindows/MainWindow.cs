@@ -120,7 +120,14 @@ public partial class MainWindow : Window
 
 	private readonly bool _safeMode;
 
-	private ConversationWindow? _conversationWindow;
+	private ConversationView? _conversationView;
+
+	// Hội thoại is shown in place of Đọc tin / Soạn tin (made the first time its tab is opened).
+	private bool _conversationTab;
+
+	private bool _tabListening;
+
+	private readonly Func<AppSettings, ConversationModel> _createConversation;
 
 	private ToolStripItem? _conversationMenuItem;
 
@@ -253,7 +260,7 @@ public partial class MainWindow : Window
 				QuickResultWindow obj = new QuickResultWindow(CopyQuick, ApplyQuick, delegate
 				{
 					DismissQuick();
-					ShowWindow();
+					ShowTextWindow();
 				}, RetryQuick, delegate
 				{
 					_quickCancellation?.Cancel();
@@ -340,7 +347,7 @@ public partial class MainWindow : Window
 	{
 	}
 
-	public MainWindow(AppSettings settings, Action<AppSettings> saveSettings, Func<AppSettings, AssistantRequest, CancellationToken, Task<AssistantResult>> sendRequest, bool createTray, IQuickDesktop? quickDesktop = null, Func<ChatWindowInfo, string, PixelRect?, (int X, int Y), AppSettings, CancellationToken, string, Task<ChatContextSnapshot>>? captureContext = null, IQuickInsertService? quickInsert = null, bool safeMode = false, Func<AppSettings, AssistantRequest, IProgress<string>, CancellationToken, Task<AssistantResult>>? sendStreaming = null)
+	public MainWindow(AppSettings settings, Action<AppSettings> saveSettings, Func<AppSettings, AssistantRequest, CancellationToken, Task<AssistantResult>> sendRequest, bool createTray, IQuickDesktop? quickDesktop = null, Func<ChatWindowInfo, string, PixelRect?, (int X, int Y), AppSettings, CancellationToken, string, Task<ChatContextSnapshot>>? captureContext = null, IQuickInsertService? quickInsert = null, bool safeMode = false, Func<AppSettings, AssistantRequest, IProgress<string>, CancellationToken, Task<AssistantResult>>? sendStreaming = null, Func<AppSettings, ConversationModel>? createConversation = null)
 	{
 		_settings = settings.Clone();
 		_quickDesktop = quickDesktop ?? new QuickDesktop();
@@ -350,6 +357,7 @@ public partial class MainWindow : Window
 		_saveSettings = saveSettings;
 		_sendRequest = sendRequest;
 		_sendStreaming = sendStreaming;
+		_createConversation = createConversation ?? (current => new ConversationModel(current, new WindowsConversationAudio()));
 		_readSession = new DraftSession
 		{
 			Source = (_settings.ReadSourceLanguage ?? "auto"),
@@ -364,6 +372,26 @@ public partial class MainWindow : Window
 		};
 		InitializeComponent();
 		ApplyCompactMode();
+		// Hội thoại hears of the window: access checked when it comes to the front, a held Tôi nói let go when it loses
+		// the keyboard, the microphone stopped when it is hidden (closed to the tray, Escape, Sao chép & thu gọn).
+		base.Activated += delegate
+		{
+			if (_conversationTab)
+			{
+				_conversationView?.HostActivated();
+			}
+		};
+		base.Deactivated += delegate
+		{
+			_conversationView?.HostDeactivated();
+		};
+		base.IsVisibleChanged += delegate
+		{
+			if (!base.IsVisible)
+			{
+				_conversationView?.Stop();
+			}
+		};
 		SourceCombo.ItemsSource = new Language[1] { LanguageCatalog.Auto }.Concat(LanguageCatalog.All).ToList();
 		TargetCombo.ItemsSource = LanguageCatalog.All;
 		ToneCombo.ItemsSource = ToneChoices;
@@ -577,7 +605,7 @@ public partial class MainWindow : Window
 		}
 		if (_busy || _capturing)
 		{
-			ShowWindow();
+			ShowTextWindow();
 			Status("Đang xử lý tin nhắn. Vui lòng đợi kết quả.");
 			return IntPtr.Zero;
 		}
@@ -603,7 +631,7 @@ public partial class MainWindow : Window
 			CaptureSelectionAndTranslateAsync(_returnWindow);
 			break;
 		case 2:
-			ShowWindow();
+			ShowTextWindow();
 			SetMode(readMode: false);
 			InputBox.Focus();
 			break;
@@ -831,7 +859,7 @@ public partial class MainWindow : Window
 			{
 				context = await _captureContext(info, captured, null, ChatWindows.Cursor(), _settings, CancellationToken.None, "incoming");
 			}
-			ShowWindow();
+			ShowTextWindow();
 			SetMode(readMode: true);
 			if (string.IsNullOrWhiteSpace(captured))
 			{
@@ -855,7 +883,7 @@ public partial class MainWindow : Window
 		catch (Exception error)
 		{
 			DiagnosticLog.Error("capture.selection.failed", error);
-			ShowWindow();
+			ShowTextWindow();
 			Status("Không lấy được tin nhắn từ ứng dụng chat. Hãy sao chép rồi bấm Dán clipboard.");
 		}
 		finally
@@ -1377,7 +1405,7 @@ public partial class MainWindow : Window
 			return;
 		}
 		RefreshShortcutHints();
-		_conversationWindow?.AccessChanged();
+		_conversationView?.AccessChanged();
 		if (!AccessService.Shared.Active && (before || AccessService.Shared.Current != AccessService.State.Approved))
 		{
 			DismissQuick();
@@ -1418,7 +1446,7 @@ public partial class MainWindow : Window
 				return;
 			}
 			RefreshShortcutHints();
-			_conversationWindow?.AccessChanged();
+			_conversationView?.AccessChanged();
 			if (AccessService.Shared.Active)
 			{
 				Status("MSTrans đã được cấp quyền.");
@@ -1640,7 +1668,7 @@ public partial class MainWindow : Window
 		base.Width = (compactMode ? _settings.CompactWidth : _settings.Width);
 		base.Height = (compactMode ? _settings.CompactHeight : _settings.Height);
 		MainRoot.Margin = (compactMode ? new Thickness(12.0) : new Thickness(18.0, 16.0, 18.0, 16.0));
-		ShortcutCard.Visibility = (compactMode ? Visibility.Collapsed : Visibility.Visible);
+		ShortcutCard.Visibility = ((compactMode || _conversationTab) ? Visibility.Collapsed : Visibility.Visible);
 		ModeHint.Visibility = (compactMode ? Visibility.Collapsed : Visibility.Visible);
 		ModeHint.ToolTip = ModeHint.Text;
 		ReadTabButton.ToolTip = "Bôi đen hoặc sao chép tin trong app chat rồi gọi thanh dịch / phím tắt.";
@@ -1700,9 +1728,7 @@ public partial class MainWindow : Window
 			{
 				_switchingMode = false;
 			}
-			// SegmentButton (App.xaml): the chosen tab is raised in white.
-			ReadTabButton.Tag = (readMode ? "on" : null);
-			WriteTabButton.Tag = (readMode ? null : "on");
+			PaintTabs();
 			InputLabel.Text = (readMode ? "Tin nhắn nhận được" : "Nội dung bạn muốn gửi");
 			RefreshShortcutHints();
 			UpdateButtons();
@@ -1732,12 +1758,97 @@ public partial class MainWindow : Window
 
 	private void ReadTab_Click(object sender, RoutedEventArgs e)
 	{
+		ShowTextTab();
 		SetMode(readMode: true);
 	}
 
 	private void WriteTab_Click(object sender, RoutedEventArgs e)
 	{
+		ShowTextTab();
 		SetMode(readMode: false);
+	}
+
+	private void ConversationTab_Click(object sender, RoutedEventArgs e)
+	{
+		ShowConversationTab();
+	}
+
+	// Hội thoại: made the first time its tab is opened, kept (with its meeting) until MSTrans ends. Another tab keeps
+	// the microphone on; the tab's label then says so.
+	private void ShowConversationTab()
+	{
+		if (_exiting || !EnsureAccess())
+		{
+			return;
+		}
+		if (_conversationView == null)
+		{
+			_conversationView = new ConversationView(_createConversation(_settings), () => OpenSettings(conversation: true), PersistConversationOptions);
+			_conversationView.Updated += PaintTabs;
+			ConversationHost.Child = _conversationView;
+		}
+		if (!_conversationTab)
+		{
+			_conversationTab = true;
+			ApplyTabLayout();
+		}
+		base.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => _conversationView?.TakeFocus()));
+	}
+
+	private void ShowTextTab()
+	{
+		if (_conversationTab)
+		{
+			_conversationTab = false;
+			ApplyTabLayout();
+		}
+	}
+
+	// A chat app's shortcut or a quick result opened here wants the message boxes: their tab comes back.
+	private void ShowTextWindow()
+	{
+		ShowTextTab();
+		ShowWindow();
+	}
+
+	// Hội thoại takes the place of the shortcuts card, the message boxes and their buttons; the header and tabs stay.
+	private void ApplyTabLayout()
+	{
+		ShortcutCard.Visibility = ((_settings.CompactMode || _conversationTab) ? Visibility.Collapsed : Visibility.Visible);
+		BodyScroll.Visibility = (_conversationTab ? Visibility.Collapsed : Visibility.Visible);
+		FooterPanel.Visibility = (_conversationTab ? Visibility.Collapsed : Visibility.Visible);
+		ConversationHost.Visibility = (_conversationTab ? Visibility.Visible : Visibility.Collapsed);
+		PaintTabs();
+	}
+
+	private void PaintTabs()
+	{
+		// SegmentButton (App.xaml): the chosen tab is raised in white.
+		ReadTabButton.Tag = ((!_conversationTab && _readMode) ? "on" : null);
+		WriteTabButton.Tag = ((!_conversationTab && !_readMode) ? "on" : null);
+		ConversationTabButton.Tag = (_conversationTab ? "on" : null);
+		bool listening = _conversationView?.MicrophoneOn ?? false;
+		if (listening == _tabListening)
+		{
+			return;
+		}
+		_tabListening = listening;
+		if (listening)
+		{
+			// A red dot, as a recording light: the microphone stays on while Đọc tin or Soạn tin is shown.
+			TextBlock label = new TextBlock();
+			label.Inlines.Add(new System.Windows.Documents.Run("● ")
+			{
+				Foreground = (System.Windows.Media.Brush)FindResource("DangerBrush")
+			});
+			label.Inlines.Add(new System.Windows.Documents.Run("Hội thoại"));
+			ConversationTabButton.Content = label;
+		}
+		else
+		{
+			ConversationTabButton.Content = "Hội thoại";
+		}
+		System.Windows.Automation.AutomationProperties.SetName(ConversationTabButton, listening ? "Hội thoại, micrô đang bật" : "Hội thoại");
 	}
 
 	private void Language_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -2040,7 +2151,7 @@ public partial class MainWindow : Window
 			GetWindowThreadProcessId(returnWindow, out var processId);
 			if (!IsWindow(returnWindow) || processId != _returnProcess || !SetForegroundWindow(returnWindow))
 			{
-				ShowWindow();
+				ShowTextWindow();
 				Status("Đã sao chép. Windows chưa cho trở lại cửa sổ chat; dùng Alt+Tab rồi Ctrl+V.");
 			}
 		}
@@ -2062,22 +2173,15 @@ public partial class MainWindow : Window
 		return message.Contains("API key", StringComparison.OrdinalIgnoreCase) || message.Contains("Cài đặt", StringComparison.Ordinal) || message.Contains("hạn mức", StringComparison.Ordinal) || message.Contains("quyền", StringComparison.Ordinal);
 	}
 
+	// The tray's Hội thoại… and Ctrl+Alt+H: the window, on its Hội thoại tab.
 	private void OpenConversation()
 	{
 		if (_exiting || _settingsOpen || !EnsureAccess())
-			return;
-
-		if (_conversationWindow == null)
 		{
-			var model = new ConversationModel(_settings, new WindowsConversationAudio());
-			_conversationWindow = new ConversationWindow(model, () => OpenSettings(conversation: true), PersistConversationOptions);
-			_conversationWindow.Closed += (_, _) => _conversationWindow = null;
+			return;
 		}
-		if (!_conversationWindow.IsVisible)
-			_conversationWindow.Show();
-		if (_conversationWindow.WindowState == WindowState.Minimized)
-			_conversationWindow.WindowState = WindowState.Normal;
-		_conversationWindow.Activate();
+		ShowConversationTab();
+		ShowWindowManually();
 	}
 
 	private void PersistConversationOptions(ConversationOptions options)
@@ -2088,6 +2192,7 @@ public partial class MainWindow : Window
 		_settings.ConversationVoice = options.Voice.ToString();
 		_settings.ConversationTrade = options.Trade;
 		_settings.ConversationSilence = options.Silence;
+		_settings.ConversationQuality = options.Quality.ToString();
 		_saveSettings(_settings);
 	}
 
@@ -2098,7 +2203,7 @@ public partial class MainWindow : Window
 			return;
 		}
 		DismissQuick();
-		_conversationWindow?.Stop();
+		_conversationView?.Stop();
 		SavePlacement();
 		_settingsOpen = true;
 		try
@@ -2107,7 +2212,7 @@ public partial class MainWindow : Window
 			Func<ShortcutBinding, ShortcutBinding, string?> activateShortcuts = _safeMode ? (_, _) => null : RegisterBindings;
 			SettingsWindow obj = new SettingsWindow(_settings, activateShortcuts, _saveSettings, null, UnregisterBindings, _safeMode ? _ => null : RegisterAllBindings)
 			{
-				Owner = conversation && _conversationWindow?.IsVisible == true ? _conversationWindow : this
+				Owner = this
 			};
 			if (conversation)
 				obj.OpenConversationConnection();
@@ -2117,7 +2222,7 @@ public partial class MainWindow : Window
 			{
 				bool num = _settings.CompactMode != savedSettings.CompactMode;
 				_settings = savedSettings;
-				_conversationWindow?.UpdateSettings(_settings);
+				_conversationView?.UpdateSettings(_settings);
 				ApplySettingsSideEffects();
 				if (num)
 				{
@@ -2140,6 +2245,21 @@ public partial class MainWindow : Window
 
 	private void Window_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
 	{
+		if (_conversationTab && _conversationView != null)
+		{
+			// Space is Tôi nói on this tab; Ctrl+Enter (Dịch tin) belongs to the message tabs.
+			_conversationView.HostKeyDown(e);
+			if (e.Handled)
+			{
+				return;
+			}
+			if ((e.Key == Key.Escape && _conversationView.MicrophoneOn) || (e.Key == Key.Return && Keyboard.Modifiers == ModifierKeys.Control))
+			{
+				// Escape must not hide the window, and with it stop the microphone, in the middle of a meeting.
+				e.Handled = true;
+				return;
+			}
+		}
 		if (e.Key == Key.Escape)
 		{
 			if (_busy)
@@ -2160,12 +2280,22 @@ public partial class MainWindow : Window
 		}
 	}
 
+	private void Window_KeyUp(object sender, System.Windows.Input.KeyEventArgs e)
+	{
+		if (_conversationTab)
+		{
+			_conversationView?.HostKeyUp(e);
+		}
+	}
+
 	private void Window_Closing(object sender, CancelEventArgs e)
 	{
 		if (!_exiting)
 		{
 			SavePlacement();
 			e.Cancel = true;
+			// Closed to the tray: the microphone stops, the meeting stays.
+			_conversationView?.Stop();
 			Hide();
 		}
 	}
@@ -2177,7 +2307,7 @@ public partial class MainWindow : Window
 		_quickCancellation?.Cancel();
 		_quickMonitor.Stop();
 		_accessTimer.Stop();
-		_conversationWindow?.ClosePermanently();
+		_conversationView?.Close();
 		_selectionService?.Dispose();
 		ConversationContextTracker.Shared.Dispose();
 		TranslationCache.Shared.Clear();

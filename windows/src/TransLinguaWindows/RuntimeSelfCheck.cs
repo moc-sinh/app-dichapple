@@ -19,7 +19,7 @@ public static class RuntimeSelfCheck
 		string errorType = null;
 		try
 		{
-			checks["version"] = AppIdentity.DisplayVersion == "1.12.0";
+			checks["version"] = AppIdentity.DisplayVersion == "1.13.0";
 			// @mentions: the block kept in the chat box, the pieces replaced around it, caret stops per piece.
 			checks["mentions"] = MentionText.SelfTest();
 			// Number warning: Chinese 万/亿 and Vietnamese triệu are the same amount; numbers against Chinese characters
