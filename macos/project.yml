@@ -12,7 +12,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.1.0"
+    MARKETING_VERSION: "1.2.0"
     CURRENT_PROJECT_VERSION: "1"
     MACOSX_DEPLOYMENT_TARGET: "12.0"
     # The owner's access server (docs/HUONG-DAN-CAP-QUYEN.md): CI passes the MSTRANS_ACCESS_URL secret,
@@ -42,7 +42,7 @@ targets:
           - "Brand.swift"
           - "Brand.xcassets"
       # Hội thoại: the iPhone tab's model, sound and speech services (its iPhone screen is not used:
-      # the Mac's window is Sources/ConversationWindow.swift). macOS 14 and later.
+      # the Mac's is the main window's Hội thoại tab, Sources/ConversationWindow.swift). macOS 14 and later.
       - path: ../App/Conversation
         excludes:
           - "ConversationView.swift"

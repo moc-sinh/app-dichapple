@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Cửa sổ dịch: a message typed or pasted, translated either way, for apps the shortcuts cannot reach.
+/// Đọc tin đến and Soạn tin đi: a message typed or pasted, translated either way, for apps the shortcuts cannot reach.
 @MainActor
 final class TranslatorModel: ObservableObject {
     @Published var outgoing = true
@@ -102,17 +102,15 @@ final class TranslatorModel: ObservableObject {
     }
 }
 
-struct TranslatorView: View {
-    @StateObject private var model = TranslatorModel()
+/// Đọc tin đến and Soạn tin đi: the main window's message tabs (`MainWindowView` owns the model, so the words
+/// stay while Hội thoại is shown).
+struct TranslatorPane: View {
+    @ObservedObject var model: TranslatorModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            MSPageTitle(title: "Dịch") {
-                MSSegmented(selection: $model.outgoing, options: [(true, "Tin của bạn"), (false, "Tin đối tác")])
-                    .frame(width: 250)
-            }
             HStack(spacing: 8) {
-                Text(model.outgoing ? "Dịch sang" : "Dịch sang tiếng Việt")
+                Text(model.outgoing ? "Tin của bạn, dịch sang" : "Tin đối tác, dịch sang tiếng Việt")
                     .font(.system(size: 13))
                     .foregroundColor(MS.muted)
                 if model.outgoing {
@@ -128,6 +126,7 @@ struct TranslatorView: View {
                 }
                 Spacer()
             }
+            .frame(minHeight: 24)
             MSEditor(text: $model.source, size: 14, minHeight: 120)
             HStack(spacing: 10) {
                 Button(model.busy ? "Đang dịch…" : "Dịch") { model.run() }
@@ -175,12 +174,10 @@ struct TranslatorView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(24)
-        .frame(minWidth: 500, minHeight: 460, alignment: .topLeading)
-        .background(MS.bg)
-        .msControls()
-        .onReceive(NotificationCenter.default.publisher(for: .accessLost)) { _ in model.cancel() }
-        .onDisappear { model.cancel() }
+        .padding(.horizontal, 24)
+        .padding(.top, 18)
+        .padding(.bottom, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: model.source) { _ in model.cancel() }
         .onChange(of: model.outgoing) { _ in model.cancel() }
         .onChange(of: model.targetCode) { _ in model.cancel() }

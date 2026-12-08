@@ -55,8 +55,9 @@ Dùng hằng ngày
   để chọn tiếng (Trung, Thái, Lào, Khmer, Anh...). Có thể chọn cố định trong Cài đặt... -> Khi dịch.
 - MSTrans nhớ các tin vừa dịch trong 45 phút để dịch đúng ngữ cảnh. Chuyển sang nói chuyện
   với người khác thì bấm "Cuộc mới" trên menu MSTrans.
-- "Cửa sổ dịch..." trên menu: dán hoặc gõ một tin rồi bấm Command + Return, dùng cho những
-  chỗ phím tắt không đọc được.
+- "Cửa sổ dịch..." trên menu: cửa sổ MSTrans có ba thẻ "Đọc tin đến", "Soạn tin đi" và "Hội thoại".
+  Ở hai thẻ đầu, dán hoặc gõ một tin rồi bấm Command + Return, dùng cho những chỗ phím tắt
+  không đọc được. Phím Esc ẩn cửa sổ.
 - Cài đặt... -> Về bạn: điền giới tính, cách xưng hô, công việc, thuật ngữ riêng
   để bản dịch xưng hô và dùng từ đúng.
 - Cài đặt... -> Kết nối AI -> "Chế độ dịch": Chuẩn nhất (mặc định) hoặc Nhanh.
@@ -64,16 +65,23 @@ Dùng hằng ngày
 
 Hội thoại (họp, nói chuyện trực tiếp; cần macOS 14 trở lên)
 --------------------------------------------------------
-- Mở: phím Control + Option + H (⌃⌥H), hoặc menu MSTrans -> "Hội thoại...".
+- Mở: phím Control + Option + H (⌃⌥H), menu MSTrans -> "Hội thoại...", hoặc bấm thẻ "Hội thoại"
+  trong cửa sổ MSTrans.
 - Lần đầu bấm "Nghe", macOS hỏi quyền Micro -> bấm "Cho phép".
   Lỡ bấm "Không cho phép": Cài đặt hệ thống -> Quyền riêng tư & Bảo mật -> Micro -> bật MSTrans
-  (trong cửa sổ Hội thoại có nút "Mở cài đặt Micro").
+  (trong thẻ Hội thoại có nút "Mở cài đặt Micro").
 - Chọn "Tiếng đối tác" (hoặc để Tự động), rồi bấm "Nghe" (Command + Return): lời mọi người hiện
   thành chữ và được dịch sang tiếng Việt. Bấm "Dừng" để ngừng nghe.
 - Đến lượt bạn nói: giữ phím Space (hoặc giữ nút "Tôi nói") trong lúc nói, thả ra để dịch sang tiếng
   đối tác. Chạm nhanh một lần thì nút giữ nguyên trạng thái nghe bạn; chạm lần nữa để thôi.
-- Nút ⋯ ở góc trên: cách dịch, đọc to bản dịch, chủ đề cuộc họp, cỡ chữ, tóm tắt, chép biên bản,
-  lưu biên bản thành tệp, cuộc họp mới, cuộc họp đã lưu.
+- Hàng chọn phía trên: Tiếng đối tác, Cách dịch, Đọc to.
+- Nút "Cuộc họp": cuộc họp mới, cuộc họp đã lưu, chủ đề cuộc họp, tóm tắt, chép biên bản,
+  lưu biên bản thành tệp. Nút "Tuỳ chọn": dịch lời đối phương, giọng đọc, thuật ngữ,
+  ngừng bao lâu là hết câu, cỡ chữ, hiện câu gốc, cài đặt Hội thoại.
+- Dưới nút Nghe và Tôi nói: tên cuộc họp và chi phí ước tính.
+- Sang thẻ "Đọc tin đến" hay "Soạn tin đi" thì micro vẫn nghe; thẻ Hội thoại có chấm đỏ khi micro bật.
+  Phím Space chỉ là "Tôi nói" khi đang ở thẻ Hội thoại. Phím Esc không ẩn cửa sổ khi micro đang bật.
+- Đóng cửa sổ thì micro tắt, cuộc họp vẫn giữ để quay lại.
 - Bấm đúp một câu để hiện chữ to cho đối tác đọc. Bấm chuột phải để đọc lại hoặc chép câu.
 - Cuộc họp được lưu trên máy Mac này. Key Soniox / Google (nếu dùng): Cài đặt... -> Hội thoại;
   chủ app có thể cấp sẵn.

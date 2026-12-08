@@ -154,7 +154,8 @@ jobs:
             grep -q "^ACCESS_BUILT_IN=yes" build/self-check.log || { echo "::error::The app does not see the owner's access address"; exit 1; }
           fi
 
-      # Pictures of the popup, each page of Cài đặt, Cửa sổ dịch, Xin quyền dùng and Hội thoại (light and dark),
+      # Pictures of the popup, each page of Cài đặt, the main window's tabs (Đọc tin đến, Soạn tin đi, Hội thoại light
+      # and dark), Xin quyền dùng,
       # to look at without a Mac.
       - name: Screens
         working-directory: macos
@@ -172,7 +173,8 @@ jobs:
           kill $GUARD 2>/dev/null || true
           ls -l build/screens
           [ $CODE -eq 0 ] || { echo "::error::Screens ended with $CODE"; exit 1; }
-          for IMAGE in access access-email access-invite-error access-revoked conversation-1-first-time; do
+          for IMAGE in access access-email access-invite-error access-revoked main-1-read main-2-write main-3-write-while-listening \
+            conversation-1-first-time conversation-2-meeting conversation-3-meeting-dark; do
             test -s "build/screens/$IMAGE.png" || { echo "::error::Missing screen: $IMAGE"; exit 1; }
           done
 
