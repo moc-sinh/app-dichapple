@@ -322,13 +322,14 @@ public sealed partial class ConversationModel : IDisposable
 		Enum.TryParse(settings.ConversationVoice, out ConversationVoice voice) && Enum.IsDefined(voice) ? voice : ConversationVoice.Windows,
 		settings.ConversationTrade,
 		Silence(settings.ConversationSilence),
-		settings.ConversationQuality == nameof(ConversationQuality.Best) ? ConversationQuality.Best : ConversationQuality.Economy);
+		settings.ConversationQuality == nameof(ConversationQuality.Best) ? ConversationQuality.Best : ConversationQuality.Economy,
+		settings.ConversationSource == nameof(ConversationSource.Computer) ? ConversationSource.Computer : ConversationSource.Microphone);
 
-	/// <summary>The window's choices. The engine stays while listening (and while Soniox's last words come in).</summary>
+	/// <summary>The window's choices. The engine and where the others are heard from stay while listening (and while Soniox's last words come in).</summary>
 	public void SetOptions(ConversationOptions options)
 	{
 		if (_disposed) return;
-		if (_running || _starting || _draining) options = options with { Engine = _options.Engine };
+		if (_running || _starting || _draining) options = options with { Engine = _options.Engine, Source = _options.Source };
 		options = options with
 		{
 			PartnerCode = ConversationLanguage.Named(options.PartnerCode)?.Code ?? ConversationLanguage.Auto,
@@ -355,6 +356,7 @@ public sealed partial class ConversationModel : IDisposable
 		_settings.ConversationTrade = options.Trade;
 		_settings.ConversationSilence = options.Silence;
 		_settings.ConversationQuality = options.Quality.ToString();
+		_settings.ConversationSource = options.Source.ToString();
 	}
 
 	/// <summary>The app's settings changed (keys, glossary, who the user is): from the next sentence, the next start for the keys.</summary>
@@ -493,16 +495,22 @@ public sealed partial class ConversationModel : IDisposable
 			_listener = listener;
 			_audio.OnSamples = listener.Take;
 			bool echo = EchoCancelling;
+			ConversationSource source = _options.Source;
 			try
 			{
 				// Opening the microphone can take a moment: the window stays alive meanwhile.
-				await Detached(Task.Run(() => _audio.Start(echo)));
+				await Detached(Task.Run(() =>
+				{
+					_audio.SetSource(source);
+					_audio.Start(echo);
+				}));
 			}
 			catch (Exception error)
 			{
 				if (attempt == _startAttempt)
 				{
 					_problem = error is ConversationAudioException ? error.Message
+						: source == ConversationSource.Computer ? "Không nghe được tiếng máy tính. Bấm Nghe để thử lại, hoặc đổi Nguồn nghe sang Micrô."
 						: "Không mở được micrô. Kiểm tra micrô và quyền micrô của ứng dụng trong Cài đặt Windows › Quyền riêng tư.";
 				}
 				if (_listener == listener) _listener = null;
@@ -527,6 +535,7 @@ public sealed partial class ConversationModel : IDisposable
 			WarmUpGoogle();
 			Log(null, $"Bắt đầu · {Engine} · {(ReadAloud ? "đọc to" : "chỉ chữ")} · dịch đối phương {Name(QualityModel)}" +
 				$" · lời tôi {Name(_settings.Model)} · giọng {Voice}" + (TradeOn ? " · thuật ngữ đông lạnh, hoa quả" : "") +
+				(source != ConversationSource.Computer ? "" : _audio.LeavesOwnVoiceOut ? " · nghe tiếng máy tính" : " · nghe tiếng máy tính, lẫn cả tiếng MSTrans") +
 				(_audio.CancelsEcho ? "" : " · không khử tiếng vọng"));
 			return true;
 		}
@@ -664,6 +673,13 @@ public sealed partial class ConversationModel : IDisposable
 		if (_talking == down) return;
 		if (down)
 		{
+			// Listening to the computer's sound, the user's turn needs a microphone all the same.
+			if (_audio.TalkProblem is { } unheard)
+			{
+				Problem = unheard;
+				_wantsToTalk = false;
+				return;
+			}
 			// The user speaks now: the computer stops reading what it was reading.
 			StopSpeaking();
 			if (Engine == ConversationEngine.Live)
@@ -718,13 +734,18 @@ public sealed partial class ConversationModel : IDisposable
 		}
 		_talking = down;
 		Listener? listener = _listener;
+		// From the computer's sound, the moments before the turn are the others', not the user's first word:
+		// the audio gives the microphone's own instead, after the turn has begun.
+		bool computer = _options.Source == ConversationSource.Computer;
 		if (Engine == ConversationEngine.Accurate && listener != null)
 		{
 			_audio.OnAudioThread(() =>
 			{
-				if (down) listener.BeginMine(); else listener.EndMine();
+				if (down) listener.BeginMine(withRecent: !computer); else listener.EndMine();
 			});
 		}
+		// A live engine takes the sound of a moment after the turn as the user's still (`_mineTailUntil`).
+		_audio.SetTalking(down, Engine == ConversationEngine.Accurate ? 0 : (int)MineTail);
 		Notify();
 	}
 

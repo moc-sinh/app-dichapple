@@ -6,8 +6,13 @@ using System.Threading.Tasks;
 using TransLinguaWindows;
 using TransLinguaWindows.Conversation;
 
-// Windows' sound for Hội thoại: the microphone is never opened; only silence is played (inaudible),
-// so the checks pass with or without a speaker.
+// Real sound, asked for by hand: a quiet tone played, or the computer's own sound heard for a few seconds.
+if (args.Length > 0 && args[0] == "--tone") return ComputerSoundChecks.Tone(args);
+if (args.Length > 0 && args[0] == "--hear-computer") return ComputerSoundChecks.Hear(args);
+
+// Windows' sound for Hội thoại: only silence is played (inaudible), and the microphone is opened only
+// beside the computer's own sound (a second of it, kept nowhere), so the checks pass with or without a
+// speaker or a microphone.
 int failed = 0;
 void Check(bool ok, string name)
 {
@@ -88,6 +93,8 @@ using (var audio = new WindowsConversationAudio())
     Check(refused, "after closing, the microphone is not opened");
     audio.Dispose();
 }
+
+ComputerSoundChecks.Run(Check);
 
 try
 {

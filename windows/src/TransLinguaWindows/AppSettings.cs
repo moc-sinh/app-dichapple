@@ -38,6 +38,9 @@ public sealed class AppSettings
 	// How the others' words are translated in Hội thoại: "Economy" (Tiết kiệm, Luna) or "Best" (Chuẩn nhất, Sol).
 	public string ConversationQuality { get; set; } = "Economy";
 
+	// Where Hội thoại hears the others from: "Microphone" (a room) or "Computer" (what the computer plays: a call, a video).
+	public string ConversationSource { get; set; } = "Microphone";
+
 	public string ReadTarget { get; set; } = "vi";
 
 	// A language code, or "auto" (LanguageCatalog.Partner) to write in the partner's language.
@@ -135,6 +138,7 @@ public sealed class AppSettings
 			ConversationTrade = ConversationTrade,
 			ConversationSilence = ConversationSilence,
 			ConversationQuality = ConversationQuality,
+			ConversationSource = ConversationSource,
 			ReadTarget = ReadTarget,
 			WriteTarget = WriteTarget,
 			LastPartnerLanguage = LastPartnerLanguage,
@@ -182,6 +186,7 @@ public sealed class AppSettings
 		ConversationEngine = ConversationEngine is "Live" or "Soniox" ? ConversationEngine : "Accurate";
 		ConversationVoice = ConversationVoice is "OpenAi" or "OpenAiMale" or "GoogleFemale" or "GoogleMale" ? ConversationVoice : "Windows";
 		ConversationQuality = ConversationQuality == "Best" ? "Best" : "Economy";
+		ConversationSource = ConversationSource == "Computer" ? "Computer" : "Microphone";
 		ConversationPartner = Conversation.ConversationLanguage.Named(ConversationPartner)?.Code ?? "auto";
 		ConversationSilence = double.IsFinite(ConversationSilence) ? Math.Clamp(ConversationSilence, 0.4, 1.4) : 0.8;
 		ReadShortcut ??= ShortcutBinding.ReadDefault();

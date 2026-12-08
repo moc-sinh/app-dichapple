@@ -225,6 +225,14 @@ static class Preview
         main.Width = 1000; main.Height = 760; main.UpdateLayout(); Pump();
         ShotWindow(main, "conversation-2-wide");
         main.Width = 470; main.Height = 680; main.UpdateLayout();
+        // The others heard from the computer's own sound (a call, a video): the state and the hints say so.
+        conversation.SetOptions(conversation.Snapshot.Options with { Source = ConversationSource.Computer });
+        Pump();
+        ShotWindow(main, "conversation-3-computer-sound");
+        conversation.NewMeeting();
+        Pump();
+        ShotWindow(main, "conversation-4-computer-sound-empty");
+        conversation.SetOptions(conversation.Snapshot.Options with { Source = ConversationSource.Microphone });
         ((System.Windows.Controls.Button)LogicalTreeHelper.FindLogicalNode(main, "WriteTabButton")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
         Pump();
         ShotWindow(main, "main-window-write");

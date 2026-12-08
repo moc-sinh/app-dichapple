@@ -85,14 +85,18 @@ public sealed class Listener
 		}
 	}
 
-	/// <summary>The button went down: what the others were saying goes out, and from now on the sound is the user's.</summary>
-	public void BeginMine()
+	/// <summary>
+	/// The button went down: what the others were saying goes out, and from now on the sound is the user's.
+	/// `withRecent`: the last moments heard are the user's too (one microphone for everyone); not when the
+	/// others are heard from the computer's own sound.
+	/// </summary>
+	public void BeginMine(bool withRecent = true)
 	{
 		if (_mine != null) return;
 		bool phoneSpoke = _segmenter.Muted;
 		if (_segmenter.Flush() is { } utterance) Deliver(utterance);
 		var mine = new SampleBuffer();
-		if (!phoneSpoke) mine.Append(_recent);
+		if (withRecent && !phoneSpoke) mine.Append(_recent);
 		_mine = mine;
 		_minePieces = 0;
 	}

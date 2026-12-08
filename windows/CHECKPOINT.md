@@ -1,3 +1,18 @@
+# Windows 1.15.0: Hội thoại nghe thẳng tiếng máy tính (cuộc gọi, video) — 08/12/2026
+
+- Ô "Nguồn nghe" (Micrô / Máy tính) trên `ConversationView`; lưu ở `AppSettings.ConversationSource`,
+  `ConversationOptions.Source`, khoá khi đang nghe như Cách dịch.
+- `ComputerSound.cs` (mới): WASAPI loopback 24 kHz. Trước hết xin tiếng máy tính trừ tiến trình MSTrans
+  (`ActivateAudioInterfaceAsync`, `VAD\Process_Loopback`, EXCLUDE_TARGET_PROCESS_TREE); không được thì lấy cả hỗn hợp
+  loa mặc định và theo loa khi đổi. `SilenceClock`: Windows không gửi gì khi không ai phát, app chèn khoảng lặng.
+- `WindowsConversationAudio`: nguồn Máy tính mở thêm micrô cho lượt Tôi nói (`SetTalking`, 0,3 giây trước lúc bấm);
+  `CancelsEcho`/`LeavesOwnVoiceOut` đúng khi tiếng MSTrans được bỏ ra. Model: không tắt nghe lúc máy đọc, Dịch liền
+  phát giọng song song, lời mình vẫn chờ hết lượt (micrô không khử vọng), `TalkProblem` khi thiếu micrô.
+- Kiểm tra: core 248, streaming 17, conversation 8, audio, EXE 25/25 (bản 1.15.0). Thu thật trên máy này bằng tiếng
+  tút −60 dB: tiến trình khác nghe được, tiếng của mình không lọt. Chi tiết, giới hạn, việc chưa kiểm: `DOC-TRUOC-1.15.0.md`.
+- Chưa kiểm: một cuộc gọi thật có key; Windows 10; máy không loa/micrô. Chưa đẩy lúc ghi.
+
+---
 # Windows 1.14.0 + Mac 1.3.0: một nhánh, nút Kiểm tra key, Hội thoại sát điện thoại hơn — 08/12/2026
 
 - Nhánh Mac (`claude/mac-hoithoai-tab`, 1.2.0) đã gộp vào `claude/desktop-hoithoai` (`aa6dd54`): hai bản máy tính nay

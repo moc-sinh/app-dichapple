@@ -14,7 +14,9 @@ namespace TransLinguaWindows;
 /// and what the model asks to run there, goes one thing at a time, in order, to the audio thread. The
 /// translations play one after another on a speaker kept open, without a gap, read faster (the pitch
 /// kept) while behind. Windows' microphone does not take the computer's voice out (<see cref="CancelsEcho"/>
-/// is false). Construction opens no device and starts no thread.
+/// is false). The others can be heard from the computer's own sound instead (<see cref="ComputerSound"/>: a
+/// call, a video), the microphone kept open beside it for the user's turns; where Windows leaves MSTrans's
+/// voice out of that sound, it is as good as cancelled. Construction opens no device and starts no thread.
 /// </summary>
 public sealed class WindowsConversationAudio : IConversationAudio
 {
@@ -31,6 +33,17 @@ public sealed class WindowsConversationAudio : IConversationAudio
 	private readonly Player _player = new("MSTrans loa");
 	private readonly Player _alone = new("MSTrans loa đọc lại");
 	private Capture? _capture;
+	private ComputerSound? _computer;
+	private volatile ConversationSource _source;
+	/// <summary>The others are heard from the computer's sound (this session); the microphone only during the user's turns.</summary>
+	private volatile bool _hearsComputer;
+	private volatile bool _apart;
+	private volatile string? _talkProblem;
+	// On the audio thread only: the user's turn, the moment after it, and the microphone's last moments before it.
+	private bool _turn;
+	private long _turnEnds;
+	private readonly SampleBuffer _lead = new();
+	private const int LeadSamples = Pcm.Rate * 3 / 10;
 	private volatile Action<short[]>? _onSamples;
 	private volatile Action<string>? _onFailure;
 	private bool _disposed;
@@ -47,7 +60,46 @@ public sealed class WindowsConversationAudio : IConversationAudio
 		set => _onFailure = value;
 	}
 
-	public bool CancelsEcho => false;
+	/// <summary>Only the computer's own sound, taken without MSTrans's voice in it, is free of what the computer says.</summary>
+	public bool CancelsEcho => _apart;
+
+	public bool LeavesOwnVoiceOut => _apart;
+
+	public string? TalkProblem => _hearsComputer ? _talkProblem : null;
+
+	public void SetSource(ConversationSource source)
+	{
+		lock (_gate)
+		{
+			_source = source;
+			// Not listening: what the last session heard no longer says anything about the next.
+			if (_capture == null && _computer == null)
+			{
+				_apart = false;
+				_hearsComputer = false;
+			}
+		}
+	}
+
+	public void SetTalking(bool talking, int tailMilliseconds = 0) => Hand(() =>
+	{
+		if (!talking)
+		{
+			if (_turn) _turnEnds = Stopwatch.GetTimestamp() + Math.Max(0, tailMilliseconds) * Stopwatch.Frequency / 1000;
+			_turn = false;
+			return;
+		}
+		if (_turn) return;
+		bool continued = Stopwatch.GetTimestamp() < _turnEnds;
+		_turn = true;
+		// What the microphone heard just before the button: the first word, whole.
+		if (_hearsComputer && _talkProblem == null && !continued)
+		{
+			for (int from = 0; from < _lead.Size; from += Pcm.Rate / 10)
+				_onSamples?.Invoke(_lead.ToArray(from, Math.Min(_lead.Size, from + Pcm.Rate / 10)));
+		}
+		_lead.Clear();
+	});
 
 	public double Backlog => _player.Backlog;
 
@@ -56,8 +108,40 @@ public sealed class WindowsConversationAudio : IConversationAudio
 		lock (_gate)
 		{
 			ObjectDisposedException.ThrowIf(_disposed, this);
-			if (_capture != null) return;
+			if (_capture != null || _computer != null) return;
 			StartWorker();
+			Hand(() =>
+			{
+				_turn = false;
+				_turnEnds = 0;
+				_lead.Clear();
+			});
+			if (_source == ConversationSource.Computer)
+			{
+				var computer = new ComputerSound(HeardComputer, ComputerFailed);
+				computer.Open();
+				_computer = computer;
+				_apart = computer.LeavesOwnVoiceOut;
+				_hearsComputer = true;
+				// The user's turns: the microphone, open from now so a turn loses no first word. Without one, the
+				// computer is heard all the same, and Tôi nói says why it cannot be.
+				try
+				{
+					var turns = new Capture(this);
+					turns.Open();
+					_capture = turns;
+					_talkProblem = null;
+				}
+				catch (ConversationAudioException error)
+				{
+					_talkProblem = error.Message;
+					DiagnosticLog.Info("conversation.computer_sound", "no microphone for the user's turns");
+				}
+				return;
+			}
+			_hearsComputer = false;
+			_apart = false;
+			_talkProblem = null;
 			var capture = new Capture(this);
 			capture.Open();
 			_capture = capture;
@@ -73,11 +157,15 @@ public sealed class WindowsConversationAudio : IConversationAudio
 	public void Stop()
 	{
 		Capture? capture;
+		ComputerSound? computer;
 		lock (_gate)
 		{
 			capture = _capture;
 			_capture = null;
+			computer = _computer;
+			_computer = null;
 		}
+		computer?.Stop();
 		capture?.Stop();
 	}
 
@@ -108,6 +196,7 @@ public sealed class WindowsConversationAudio : IConversationAudio
 	public void Dispose()
 	{
 		Capture? capture;
+		ComputerSound? computer;
 		Thread? worker;
 		lock (_gate)
 		{
@@ -115,8 +204,11 @@ public sealed class WindowsConversationAudio : IConversationAudio
 			_disposed = true;
 			capture = _capture;
 			_capture = null;
+			computer = _computer;
+			_computer = null;
 			worker = _worker;
 		}
+		computer?.Stop();
 		capture?.Stop();
 		_player.Dispose();
 		_alone.Dispose();
@@ -158,8 +250,50 @@ public sealed class WindowsConversationAudio : IConversationAudio
 		}
 	}
 
-	/// <summary>The microphone's sound, to whoever listens at the time it gets there.</summary>
-	private void Heard(short[] samples) => Hand(() => _onSamples?.Invoke(samples));
+	/// <summary>
+	/// The microphone's sound, to whoever listens at the time it gets there. Beside the computer's sound, only
+	/// during the user's turn; otherwise its last moments are kept for the turn to come.
+	/// </summary>
+	private void Heard(short[] samples) => Hand(() =>
+	{
+		if (!_hearsComputer || InTurn())
+		{
+			_onSamples?.Invoke(samples);
+			return;
+		}
+		_lead.Append(samples);
+		if (_lead.Size > LeadSamples) _lead.RemoveFirst(_lead.Size - LeadSamples);
+	});
+
+	/// <summary>The computer's sound: the others, but for the user's turn.</summary>
+	private void HeardComputer(short[] samples) => Hand(() =>
+	{
+		if (!InTurn()) _onSamples?.Invoke(samples);
+	});
+
+	/// <summary>On the audio thread: the microphone is the one heard now (and there is one).</summary>
+	private bool InTurn() => _talkProblem == null && (_turn || Stopwatch.GetTimestamp() < _turnEnds);
+
+	private void ComputerFailed(ComputerSound computer, string message)
+	{
+		Capture? capture;
+		lock (_gate)
+		{
+			if (_computer != computer) return;
+			_computer = null;
+			capture = _capture;
+			_capture = null;
+		}
+		capture?.Stop();
+		try
+		{
+			_onFailure?.Invoke(message);
+		}
+		catch (Exception error)
+		{
+			DiagnosticLog.Error("conversation.computer_sound", error);
+		}
+	}
 
 	private void Failed(Capture capture, string message)
 	{
@@ -167,6 +301,12 @@ public sealed class WindowsConversationAudio : IConversationAudio
 		{
 			if (_capture != capture) return;
 			_capture = null;
+			if (_computer != null)
+			{
+				// Only the user's turns are lost: the computer's sound goes on, and Tôi nói says why it cannot be heard.
+				_talkProblem = message;
+				return;
+			}
 		}
 		try
 		{

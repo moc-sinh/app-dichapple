@@ -362,7 +362,8 @@ public sealed partial class ConversationModel
 		_speaking = true;
 		_speakingMine = _playingMine > 0;
 		Listener? listener = _listener;
-		if (WaitsForPause && _playingAloud == 1 && listener != null) _audio.OnAudioThread(listener.Mute);
+		// The computer's own sound without MSTrans's voice in it: the others are heard while it reads.
+		if (WaitsForPause && !_audio.LeavesOwnVoiceOut && _playingAloud == 1 && listener != null) _audio.OnAudioThread(listener.Mute);
 		Notify();
 	}
 

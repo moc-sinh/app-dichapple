@@ -18,6 +18,8 @@ var tests = new (string Name, Func<Task> Run)[]
 	("The microphone fails: listening stops, the reason is shown", Meetings.MicrophoneFails),
 	("Dịch liền: a quiet room is not sent; a caption becomes a sentence translated again by GPT and read", Meetings.LiveMeeting),
 	("Soniox: the room's sentence with its translation; stopping settles the last words", Meetings.SonioxMeeting),
+	("Tiếng máy tính: a call is heard while the computer reads; the user's turn is the microphone's, and needs one", Meetings.ComputerSound),
+	("Tiếng máy tính, Dịch liền: the live voice plays as it comes; the user's words wait for the end of the turn", Meetings.ComputerSoundLive),
 };
 
 int failed = 0;
@@ -178,6 +180,128 @@ static class Meetings
 		await meeting.Until(s => !s.Settling, "nothing left settling");
 	}
 
+	public static async Task ComputerSound()
+	{
+		// A microphone hears the computer read: the next sentence said meanwhile is not heard.
+		using (var room = new Harness())
+		{
+			room.Set(o => o with { ReadAloud = true });
+			Check(await room.Start(), "started: " + room.State.Problem);
+			Check(room.Audio.Sources.LastOrDefault() == ConversationSource.Microphone, "the audio is told to hear the microphone");
+			var noise = new Sound();
+			room.Audio.HoldPlayback = true;
+			room.Audio.Feed(noise.Quiet(1.0), noise.Speech(2.0), noise.Quiet(1.2));
+			await Until(() => room.Audio.PlayedBytes > 0, "the first sentence read aloud");
+			room.Audio.Feed(noise.Speech(2.0), noise.Quiet(1.2));
+			await Task.Delay(500);
+			Check(room.State.Entries.Count == 1, "through a microphone, what is said while the computer reads is not heard");
+			room.Audio.ReleasePlayback();
+		}
+
+		using var meeting = new Harness();
+		meeting.Audio.Apart = true;
+		meeting.Set(o => o with { Source = ConversationSource.Computer, ReadAloud = true });
+		Check(await meeting.Start(), "started: " + meeting.State.Problem);
+		Check(meeting.Audio.Sources.LastOrDefault() == ConversationSource.Computer, "the audio is told to hear the computer's sound");
+		meeting.Set(o => o with { Source = ConversationSource.Microphone, PartnerCode = "zh" });
+		ConversationOptions options = meeting.State.Options;
+		Check(options.Source == ConversationSource.Computer && options.PartnerCode == "zh", "where the others are heard from stays while listening; their language can change");
+		Check(meeting.Run(m => m.SpeedLogText).Contains("nghe tiếng máy tính"), "the speed log tells where the others are heard from");
+
+		// The computer reads the first sentence, and goes on reading: the call's next sentence is heard all the same.
+		var sound = new Sound();
+		meeting.Audio.HoldPlayback = true;
+		meeting.Audio.Feed(sound.Quiet(1.0), sound.Speech(2.0), sound.Quiet(1.2));
+		await Until(() => meeting.Audio.PlayedBytes > 0, "the first sentence read aloud");
+		meeting.Audio.Feed(sound.Speech(2.0), sound.Quiet(1.2));
+		await meeting.Until(s => s.Entries.Count == 2 && s.Entries[1].State == ConversationEntryState.Done, "the call's next sentence heard while the computer reads");
+		meeting.Audio.ReleasePlayback();
+
+		// The user's turn: the audio is told, so the microphone is heard instead of the call.
+		meeting.MineNext = true;
+		meeting.Do(m => m.BeginTalk());
+		Check(meeting.Audio.Talks.LastOrDefault() == (true, 0), "Tôi nói down: the audio hears the microphone");
+		meeting.Audio.Feed(sound.Speech(3.0));
+		meeting.Do(m => m.EndTalk());
+		Check(meeting.Audio.Talks.LastOrDefault() == (false, 0), "Tôi nói up: the audio hears the call again, at once with Chính xác");
+		var state = await meeting.Until(s => s.Entries.Any(e => e.Mine && e.State == ConversationEntryState.Done), "the user's sentence translated");
+		Check(state.Entries.Count(e => e.Mine) == 1, "one sentence of the user's");
+		meeting.MineNext = false;
+
+		// What the call said just before a turn is the others', not the user's first word.
+		meeting.Audio.Feed(sound.Speech(0.4));
+		meeting.Do(m => m.BeginTalk());
+		meeting.Audio.Feed(sound.Quiet(0.25));
+		meeting.Do(m => m.EndTalk());
+		state = await meeting.Until(s => s.Problem?.Contains("Chưa nghe thấy bạn nói") == true, "a turn with nothing said in it is told so");
+		Check(state.Entries.Count(e => e.Mine) == 1, "the call's last moments were not taken for the user's words");
+
+		// No microphone beside the computer's sound: the turn says why, and nothing is switched.
+		const string noMicrophone = "Không thấy micrô. Cắm micrô (hoặc bật micrô trong Cài đặt Windows › Âm thanh) rồi bấm Nghe.";
+		meeting.Audio.NoMicrophone = noMicrophone;
+		int told = meeting.Audio.Talks.Count;
+		meeting.Do(m => m.BeginTalk());
+		state = meeting.State;
+		Check(state.Problem == noMicrophone && !state.Talking && state.Running && meeting.Audio.Talks.Count == told,
+			$"no microphone: the turn is refused with the reason, listening goes on ({state.Problem})");
+
+		meeting.Do(m => m.Stop());
+		meeting.Set(o => o with { Source = ConversationSource.Microphone });
+		Check(meeting.State.Options.Source == ConversationSource.Microphone, "stopped: the source can be chosen again");
+		Check(meeting.Run(m => m.Snapshot.Options) == meeting.State.Options, "the choice is the model's");
+	}
+
+	public static async Task ComputerSoundLive()
+	{
+		using var meeting = new Harness();
+		meeting.Audio.Apart = true;
+		meeting.Set(o => o with { Engine = ConversationEngine.Live, PartnerCode = "zh", ReadAloud = true, Source = ConversationSource.Computer });
+		Check(await meeting.Start(), "started: " + meeting.State.Problem);
+		await Until(() => meeting.Sockets.Count == 2, "two sessions: the call's and the user's");
+		ScriptSocket room = await meeting.Socket(text => text == LiveEvent.LanguageMessage("vi"));
+		ScriptSocket mine = meeting.Sockets.First(s => s != room);
+		var sound = new Sound();
+		meeting.Audio.Feed(sound.Speech(1.5));
+		await Until(() => room.Sent.Any(x => x.Contains("input_audio_buffer.append")), "the call's speech is sent");
+		room.Feed("""{"type":"session.created"}""");
+		room.Feed("{\"type\":\"session.input_transcript.delta\",\"delta\":\"" + Question + "\"}");
+		room.Feed("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + Convert.ToBase64String(new byte[4_800]) + "\"}");
+		await Until(() => meeting.Audio.PlayedBytes >= 4_800, "the live voice is played as it comes: MSTrans's voice is not in what is heard");
+
+		// The user's turn is a microphone's, which hears the speaker: their words are played once they let go.
+		meeting.Do(m => m.BeginTalk());
+		Check(meeting.Audio.Talks.LastOrDefault() == (true, 350), "Tôi nói down: the audio hears the microphone");
+		long before = meeting.Audio.PlayedBytes;
+		mine.Feed("""{"type":"session.created"}""");
+		mine.Feed("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + Convert.ToBase64String(new byte[9_600]) + "\"}");
+		await Task.Delay(300);
+		Check(meeting.Audio.PlayedBytes == before, "nothing is played over the user while the microphone listens");
+		meeting.Do(m => m.EndTalk());
+		Check(meeting.Audio.Talks.LastOrDefault() == (false, 350), "Tôi nói up: the microphone a moment more, then the call");
+		await Until(() => meeting.Audio.PlayedBytes >= before + 9_600, "the user's words are played once the turn is over");
+
+		// The computer speaks the user's words (and goes on): the call is still sent, not silence.
+		meeting.Audio.HoldPlayback = true;
+		mine.Feed("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + Convert.ToBase64String(new byte[9_600]) + "\"}");
+		await Until(() => meeting.Audio.PlayedBytes >= before + 19_200, "the computer speaks the user's words");
+		await Task.Delay(500);
+		int heard = room.Sent.Count(Loud);
+		meeting.Audio.Feed(sound.Speech(1.5));
+		await Until(() => room.Sent.Count(Loud) > heard + 10, "the call is heard while the computer speaks the user's words (its sound is sent, not silence)", seconds: 4);
+		meeting.Audio.ReleasePlayback();
+		meeting.Do(m => m.Stop());
+	}
+
+	/// <summary>Sound sent to Dịch liền that is more than silence.</summary>
+	private static bool Loud(string message)
+	{
+		if (!message.Contains("input_audio_buffer.append")) return false;
+		string? audio = (string?)JsonNode.Parse(message)?["audio"];
+		if (audio == null) return false;
+		short[] samples = Pcm.Samples(Convert.FromBase64String(audio));
+		return samples.Length > 0 && Pcm.Dbfs(samples) > -45;
+	}
+
 	public static void Check(bool ok, string what)
 	{
 		if (!ok) throw new InvalidOperationException(what);
@@ -306,9 +430,51 @@ sealed class FakeAudio : IConversationAudio
 
 	public Action<short[]>? OnSamples { get; set; }
 	public Action<string>? OnFailure { get; set; }
-	public bool CancelsEcho => false;
+	/// <summary>The computer's own sound, MSTrans's voice left out of it.</summary>
+	public volatile bool Apart;
+	public bool CancelsEcho => Apart;
+	public bool LeavesOwnVoiceOut => Apart;
+	public volatile string? NoMicrophone;
+	public string? TalkProblem => NoMicrophone;
 	public volatile bool Started;
 	public long PlayedBytes => Interlocked.Read(ref _played);
+	private readonly List<ConversationSource> _sources = new();
+	private readonly List<(bool Talking, int Tail)> _talks = new();
+	private readonly List<Action> _heldPlayback = new();
+	/// <summary>What is given to play goes on playing until released (or stopped).</summary>
+	public volatile bool HoldPlayback;
+
+	public List<ConversationSource> Sources
+	{
+		get { lock (_sources) return _sources.ToList(); }
+	}
+
+	public List<(bool Talking, int Tail)> Talks
+	{
+		get { lock (_talks) return _talks.ToList(); }
+	}
+
+	public void SetSource(ConversationSource source)
+	{
+		lock (_sources) _sources.Add(source);
+	}
+
+	public void SetTalking(bool talking, int tailMilliseconds = 0)
+	{
+		lock (_talks) _talks.Add((talking, tailMilliseconds));
+	}
+
+	public void ReleasePlayback()
+	{
+		HoldPlayback = false;
+		List<Action> held;
+		lock (_heldPlayback)
+		{
+			held = _heldPlayback.ToList();
+			_heldPlayback.Clear();
+		}
+		foreach (Action done in held) done();
+	}
 
 	public void Start(bool echoCancelling) => Started = true;
 	public void SetEchoCancelling(bool on) { }
@@ -345,12 +511,27 @@ sealed class FakeAudio : IConversationAudio
 	public void Play(byte[] pcm, Action done)
 	{
 		Interlocked.Add(ref _played, pcm.Length);
+		if (HoldPlayback)
+		{
+			lock (_heldPlayback) _heldPlayback.Add(done);
+			return;
+		}
 		done();
 	}
 
 	public double Backlog => 0;
 	public void SetRate(float rate) { }
-	public void StopPlayback() { }
+
+	public void StopPlayback()
+	{
+		List<Action> held;
+		lock (_heldPlayback)
+		{
+			held = _heldPlayback.ToList();
+			_heldPlayback.Clear();
+		}
+		foreach (Action done in held) done();
+	}
 	public void PlayAlone(byte[] pcm, Action done) => done();
 	public void StopAlone() { }
 	public void Dispose() => Started = false;

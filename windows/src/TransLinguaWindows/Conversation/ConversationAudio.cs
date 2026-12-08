@@ -21,6 +21,33 @@ public interface IConversationAudio : IDisposable
 	/// </summary>
 	bool CancelsEcho { get; }
 
+	/// <summary>
+	/// Where the others are heard from, from the next <see cref="Start"/>: the microphone (a room), or the
+	/// computer's own sound (a call, a video). With the computer's sound, the user's turns are still the
+	/// microphone's (<see cref="SetTalking"/>).
+	/// </summary>
+	void SetSource(ConversationSource source)
+	{
+	}
+
+	/// <summary>
+	/// The others are heard from the computer's own sound with MSTrans's voice left out of it: they are
+	/// heard whatever the computer says meanwhile. (The user's turn, a microphone's, still hears the speaker.)
+	/// </summary>
+	bool LeavesOwnVoiceOut => false;
+
+	/// <summary>
+	/// The Tôi nói button went down or up. Listening to the computer's sound, the microphone is heard
+	/// instead during the turn (with its last moments before it, so the first word is whole) and for `tail`
+	/// milliseconds after. Takes effect on the audio thread, after the sound already taken.
+	/// </summary>
+	void SetTalking(bool talking, int tailMilliseconds = 0)
+	{
+	}
+
+	/// <summary>Why the user's turn cannot be heard now (no microphone while listening to the computer's sound), or null.</summary>
+	string? TalkProblem => null;
+
 	/// <summary>Starts listening; throws <see cref="ConversationAudioException"/> with a message the user can read. Listening already: nothing changes.</summary>
 	void Start(bool echoCancelling);
 

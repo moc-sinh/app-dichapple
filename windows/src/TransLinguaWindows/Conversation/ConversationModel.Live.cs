@@ -105,7 +105,10 @@ public sealed partial class ConversationModel
 		}
 		// The computer speaking the partners' language is not someone in the room to translate; nor is its
 		// Vietnamese when no echo cancelling takes it out.
-		bool computerSpeaks = _playingMine > 0 || (_playingAloud > 0 && !EchoCancelling);
+		// The computer's own sound without MSTrans's voice in it hears the others whatever MSTrans says; the
+		// user's turn is a microphone's, which hears the speaker.
+		bool apart = _audio.LeavesOwnVoiceOut && !mine;
+		bool computerSpeaks = !apart && (_playingMine > 0 || (_playingAloud > 0 && !EchoCancelling));
 		if (Engine == ConversationEngine.Soniox)
 		{
 			// Without GPT, Soniox's own translation of a sentence comes after its end, which Soniox sends only
@@ -197,7 +200,7 @@ public sealed partial class ConversationModel
 		{
 			// Without echo cancelling, the partners hear the user's words once the user has let go: played
 			// while they still speak, the microphone would take the computer's voice for theirs.
-			if (!EchoCancelling && (_talking || Millis() < _mineTailUntil))
+			if ((!EchoCancelling || _audio.LeavesOwnVoiceOut) && (_talking || Millis() < _mineTailUntil))
 			{
 				_heldMine.Add(pcm);
 				return;

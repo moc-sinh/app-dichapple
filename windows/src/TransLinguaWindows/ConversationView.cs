@@ -45,6 +45,13 @@ public sealed class ConversationView : UserControl
         new(ConversationEngine.Live, "Dịch liền"),
         new(ConversationEngine.Soniox, "Soniox")
     };
+    private static readonly Choice<ConversationSource>[] Sources =
+    {
+        new(ConversationSource.Microphone, "Micrô"),
+        new(ConversationSource.Computer, "Máy tính")
+    };
+    private const string SourceHint = "Micrô: nghe người ngồi quanh máy.\nMáy tính: nghe thẳng tiếng Windows đang phát (cuộc gọi Zalo, Zoom, video), đeo tai nghe vẫn dịch được. " +
+        "Lượt của bạn vẫn giữ Tôi nói rồi nói vào micrô.\nĐổi được khi chưa bấm Nghe.";
     private static readonly Choice<ConversationVoice>[] Voices =
     {
         new(ConversationVoice.Windows, "Windows (miễn phí)"),
@@ -73,6 +80,7 @@ public sealed class ConversationView : UserControl
     private readonly ProgressBar _meter = new() { Height = 3, Minimum = 0, Maximum = 1, Width = 90 };
     private readonly ComboBox _partner = new();
     private readonly ComboBox _engine = new();
+    private readonly ComboBox _source = new();
     private readonly CheckBox _readAloud = new() { Content = "Đọc to" };
     private readonly Button _listen = new();
     private readonly Button _talk = new();
@@ -233,22 +241,27 @@ public sealed class ConversationView : UserControl
         header.Children.Add(top);
 
         // Chosen before a meeting: who is spoken with and how; the voice and the rest are in Tuỳ chọn.
-        // The two lists share the width; in a wide window they stop growing and the rest of the row stays empty.
+        // The three lists share the width; in a wide window they stop growing and the rest of the row stays empty.
         var preferences = new Grid { Margin = new Thickness(0, 0, 0, 10) };
         preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.3, GridUnitType.Star), MaxWidth = 300 });
         preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
         preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MaxWidth = 230 });
+        preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.1, GridUnitType.Star), MaxWidth = 230 });
         preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         preferences.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.001, GridUnitType.Star) });
         preferences.Children.Add(Selector(_partner, "Tiếng đối tác", Languages, 0));
         preferences.Children.Add(Selector(_engine, "Cách dịch", Engines, 2));
+        // Where the others are heard from: people around the computer, or a call or a video it plays.
+        preferences.Children.Add(Selector(_source, "Nguồn nghe", Sources, 4));
+        _source.ToolTip = SourceHint;
+        ToolTipService.SetShowOnDisabled(_source, true);
         _readAloud.VerticalAlignment = VerticalAlignment.Bottom;
         _readAloud.Margin = new Thickness(0, 0, 0, 9);
-        _readAloud.ToolTip = "Đọc to bản dịch lời đối tác. Máy đọc lúc phòng ngừng nói, để micrô không nghe lại tiếng loa.";
         _readAloud.Checked += (_, _) => ApplyOptions();
         _readAloud.Unchecked += (_, _) => ApplyOptions();
-        Grid.SetColumn(_readAloud, 4);
+        Grid.SetColumn(_readAloud, 6);
         preferences.Children.Add(_readAloud);
         header.Children.Add(preferences);
 
@@ -315,7 +328,7 @@ public sealed class ConversationView : UserControl
         var status = new DockPanel { Margin = new Thickness(2, 7, 0, 0) };
         _meter.VerticalAlignment = VerticalAlignment.Center;
         _meter.Margin = new Thickness(10, 0, 0, 0);
-        AutomationProperties.SetName(_meter, "Mức âm thanh micrô");
+        AutomationProperties.SetName(_meter, "Mức âm thanh đang nghe");
         DockPanel.SetDock(_meter, Dock.Right);
         status.Children.Add(_meter);
         _title.FontSize = 11.5;
@@ -447,11 +460,12 @@ public sealed class ConversationView : UserControl
 
     private void ApplyOptions(double? silence = null, ConversationQuality? quality = null, ConversationVoice? voice = null)
     {
-        if (_syncing || _partner.SelectedValue is not string partner || _engine.SelectedValue is not ConversationEngine engine)
+        if (_syncing || _partner.SelectedValue is not string partner || _engine.SelectedValue is not ConversationEngine engine
+            || _source.SelectedValue is not ConversationSource source)
             return;
         ConversationOptions previous = _model.Snapshot.Options;
         var options = new ConversationOptions(engine, partner, _readAloud.IsChecked == true, voice ?? previous.Voice, _trade.IsChecked,
-            silence ?? previous.Silence, quality ?? previous.Quality);
+            silence ?? previous.Silence, quality ?? previous.Quality, source);
         if (options == previous)
         {
             // A ticked choice clicked again stays ticked.
@@ -571,6 +585,7 @@ public sealed class ConversationView : UserControl
         _syncing = true;
         _partner.SelectedValue = state.Options.PartnerCode;
         _engine.SelectedValue = state.Options.Engine;
+        _source.SelectedValue = state.Options.Source;
         _readAloud.IsChecked = state.Options.ReadAloud;
         _trade.IsChecked = state.Options.Trade;
         foreach (MenuItem item in _voiceChoices)
@@ -583,13 +598,20 @@ public sealed class ConversationView : UserControl
 
         bool capturing = state.Running || state.Starting;
         bool idle = !capturing && !state.Settling;
-        _state.Text = !state.AccessActive ? "Chưa cấp quyền" : state.Starting ? "Đang mở micrô" : state.Talking ? "Đang nghe bạn"
-            : state.Speaking ? "Đang đọc bản dịch" : state.Listening ? "Đang nghe phòng"
-            : state.Running ? "Micrô đang bật" : state.Settling ? "Đang xử lý" : "Micrô đang tắt";
+        bool computer = state.Options.Source == ConversationSource.Computer;
+        _state.Text = !state.AccessActive ? "Chưa cấp quyền" : state.Starting ? (computer ? "Đang mở tiếng máy tính" : "Đang mở micrô")
+            : state.Talking ? "Đang nghe bạn" : state.Speaking ? "Đang đọc bản dịch"
+            : state.Listening ? (computer ? "Đang nghe máy tính" : "Đang nghe phòng")
+            : state.Running ? (computer ? "Đang nghe máy tính" : "Micrô đang bật")
+            : state.Settling ? "Đang xử lý" : computer ? "Nghe máy tính đang tắt" : "Micrô đang tắt";
         // As on the phones: the partners' language can be changed while listening (a wrong guess of
         // "Tự động" is put right without stopping the meeting). Only the engine stays for a session.
         _partner.IsEnabled = !state.Settling && state.AccessActive;
         _engine.IsEnabled = idle && state.AccessActive;
+        _source.IsEnabled = idle && state.AccessActive;
+        _readAloud.ToolTip = computer
+            ? "Đọc to bản dịch lời đối tác. Nên đeo tai nghe: chỉ bạn nghe bản dịch, micrô của cuộc gọi không thu lại tiếng đọc."
+            : "Đọc to bản dịch lời đối tác. Máy đọc lúc phòng ngừng nói, để micrô không nghe lại tiếng loa.";
         _voice.IsEnabled = state.AccessActive;
         _voice.ToolTip = state.Options.Engine == ConversationEngine.Live
             ? "Dịch liền đọc lời bạn bằng giọng của dịch vụ. Lời đối tác được đọc bằng giọng chọn ở đây, lúc phòng ngừng nói."
@@ -611,7 +633,9 @@ public sealed class ConversationView : UserControl
         _readAloud.IsEnabled = state.AccessActive;
         _listen.IsEnabled = state.AccessActive && (capturing || !state.Settling);
         _listen.Content = capturing ? "Dừng" : "Nghe";
-        _listen.ToolTip = capturing ? "Dừng dùng micrô" : "Bắt đầu nghe qua micrô mặc định";
+        _listen.ToolTip = computer
+            ? capturing ? "Dừng nghe tiếng máy tính" : "Bắt đầu nghe tiếng máy tính đang phát (cuộc gọi, video)"
+            : capturing ? "Dừng dùng micrô" : "Bắt đầu nghe qua micrô mặc định";
         _listen.Style = (Style)FindResource(capturing ? "DangerButton" : "AccentButton");
         string? partnerCode = state.Options.PartnerCode == ConversationLanguage.Auto ? state.DetectedPartner : state.Options.PartnerCode;
         bool supported = partnerCode == null || state.Options.Engine switch
@@ -715,6 +739,7 @@ public sealed class ConversationView : UserControl
         content.Children.Add(new TextBlock { Text = "Bắt đầu hội thoại", FontFamily = (FontFamily)FindResource("TitleFont"), FontSize = 22 });
         content.Children.Add(Step("Nghe", ": bấm rồi để máy gần người nói. Lời đối tác hiện ở đây bằng tiếng Việt."));
         content.Children.Add(Step("Tôi nói", ": giữ nút hoặc phím Space trong lúc nói, thả ra để dịch. Hoặc bấm nhanh một lần, nói xong bấm lại."));
+        content.Children.Add(Step("Nguồn nghe", ": Micrô để nghe người ngồi quanh máy. Máy tính để dịch cuộc gọi Zalo, Zoom hay video đang phát, đeo tai nghe vẫn được."));
         content.Children.Add(Step("Cuộc họp", ": cuộc họp mới, đã lưu, tóm tắt, chép biên bản. Tuỳ chọn: giọng đọc, khoảng ngừng cuối câu."));
         return new Border { Padding = new Thickness(8, 12, 8, 12), Child = content };
     }

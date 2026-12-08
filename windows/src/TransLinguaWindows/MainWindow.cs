@@ -2193,6 +2193,7 @@ public partial class MainWindow : Window
 		_settings.ConversationTrade = options.Trade;
 		_settings.ConversationSilence = options.Silence;
 		_settings.ConversationQuality = options.Quality.ToString();
+		_settings.ConversationSource = options.Source.ToString();
 		_saveSettings(_settings);
 	}
 

@@ -14,12 +14,18 @@ public enum ConversationVoice { Windows, OpenAi, OpenAiMale, GoogleFemale, Googl
 /// <summary>How the others' words are translated (the user's own always use the app's translation model), as on the phones.</summary>
 public enum ConversationQuality { Economy, Best }
 
+/// <summary>
+/// Where the others are heard from: the microphone (people around the computer), or what the computer
+/// itself plays (a call on Zalo or Zoom, a video), with the user's own turns still from the microphone.
+/// </summary>
+public enum ConversationSource { Microphone, Computer }
+
 /// <summary>Preview: heard live, still being said (the phones' Hearing).</summary>
 public enum ConversationEntryState { Recognizing, Translating, Preview, Done, Failed }
 
 public sealed record ConversationOptions(ConversationEngine Engine = ConversationEngine.Accurate, string PartnerCode = "auto",
 	bool ReadAloud = false, ConversationVoice Voice = ConversationVoice.Windows, bool Trade = true, double Silence = 0.8,
-	ConversationQuality Quality = ConversationQuality.Economy);
+	ConversationQuality Quality = ConversationQuality.Economy, ConversationSource Source = ConversationSource.Microphone);
 
 public sealed record ConversationEntry(string Id, long At, bool Mine, string Language, string Text, string Translation,
 	string Target, string? Speaker, ConversationEntryState State, string? Problem = null, bool Retryable = false);
