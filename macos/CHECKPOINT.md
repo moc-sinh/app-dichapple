@@ -1,3 +1,13 @@
+# Mac 1.3.0 — nút Kiểm tra key, micrô mở lại khi đổi thiết bị — 08/12/2026
+
+- Chung nhánh với Windows 1.14.0 (`claude/desktop-hoithoai`). Chi tiết và việc còn lại: `../windows/DOC-TRUOC-1.14.0.md`.
+- `Sources/KeyCheck.swift` + Cài đặt › Hội thoại: nút "Kiểm tra key" cho Soniox (mở `SonioxSession`, nửa giây im lặng)
+  và Google (`GoogleVoice.check()`, danh sách giọng). `App/Conversation/AudioIO.swift`: `restartEngine` thử lại 3 lần
+  và báo `onInterruption` khi micrô không mở lại được sau khi đổi thiết bị (dùng chung với iPhone).
+- **Chưa biên dịch lần nào** (máy Windows không có Swift): GitHub dựng khi đẩy lên. Chưa chạy trên Mac thật.
+- Đã hỏi máy chủ Soniox thật: nó nhận key ở tiêu đề `Authorization: Bearer`, nên tin chào không có `api_key` là đúng.
+
+---
 # Codex tiếp tục — Windows và Mac 05/12/2026
 
 - Nguồn hiện tại: `D:/Claude/worktrees/mstrans-windows-conversation`, nhánh `codex/mstrans-windows-conversation`. Giữ nguyên worktree checkpoint ban đầu.

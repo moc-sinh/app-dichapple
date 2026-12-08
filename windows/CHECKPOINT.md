@@ -1,3 +1,17 @@
+# Windows 1.14.0 + Mac 1.3.0: một nhánh, nút Kiểm tra key, Hội thoại sát điện thoại hơn — 08/12/2026
+
+- Nhánh Mac (`claude/mac-hoithoai-tab`, 1.2.0) đã gộp vào `claude/desktop-hoithoai` (`aa6dd54`): hai bản máy tính nay
+  chung một nhánh. Đã commit trên máy, chưa đẩy.
+- Mới: `Conversation/KeyCheck.cs` (Soniox qua đúng `SonioxSession`, Google qua `GoogleVoice.CheckAsync`), nút
+  "Kiểm tra key" trong `SettingsWindow.cs`; bản Mac: `macos/Sources/KeyCheck.swift`, `SettingsView.swift`.
+  Windows: đổi Tiếng đối tác khi đang nghe, giọng OpenAI treo 30 s thì bỏ (`SpeechServices.VoicePatience`),
+  HTTP/2 (`ConversationHttp.Create`). Mac/iPhone: `AudioIO.restartEngine` thử lại và báo khi micrô không mở lại được.
+- Kiểm tra: core 248, streaming 17, conversation 6, audio, EXE 25/25 (bản 1.14.0). Soniox thật với key bịa: 401.
+  Soniox thật nhận key ở tiêu đề Bearer (bản Swift không gửi `api_key` trong tin chào là đúng).
+- So sánh với điện thoại và việc còn lại (khử tiếng vọng Windows, chọn micrô/loa Mac…): `DOC-TRUOC-1.14.0.md`.
+- Chưa kiểm: nút Kiểm tra key với key thật; phần Swift chưa biên dịch (chờ GitHub); micrô/loa thật.
+
+---
 # Hội thoại như bản điện thoại + thẻ Hội thoại — Windows 1.13.0 — 07/12/2026
 
 - Nguồn: `D:/Claude/worktrees/mstrans-desktop-hoithoai`, nhánh `claude/desktop-hoithoai` (từ `180952e`). Chưa commit, chưa đẩy lúc ghi.

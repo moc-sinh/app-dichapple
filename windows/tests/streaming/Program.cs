@@ -22,7 +22,22 @@ var tests = new (string Name, Func<Task> Run)[]
 	("Cancelled: nothing more is told", Cancelled),
 	("Real socket: bearer key, the language first, the last caption before the close handshake", LoopbackLive),
 	("Real socket: a 401 on upgrade is a wrong key", LoopbackRefused),
+	("Key check, Soniox: half a second of silence, settled; any answer means the key works; then the session ends", KeyCheckSonioxWorks),
+	("Key check, Soniox: a wrong key, no credit, a refused upgrade, no network, each told apart, the key never shown", KeyCheckSonioxRefused),
+	("Key check, Soniox: the newest model refused, the one before taken: the key works", KeyCheckSonioxOlderModel),
+	("Key check, Soniox: no answer is told in time; cancelled is cancelled", KeyCheckSonioxSilent),
+	("Key check, Google: taken, a wrong key, the API not switched on, no network", KeyCheckGoogle),
+	("OpenAI's voice: one that stops sending is given up as a network fault; what came is still heard; a stop is a stop", VoiceStalls),
+	("Hội thoại's requests ask for HTTP/2 and take what the server speaks", RequestsAskForHttp2),
 };
+
+// `--real-wrong-key`: what the real Soniox says to a made-up key (the only request this program ever sends out).
+if (args.Contains("--real-wrong-key"))
+{
+	KeyCheck.Result real = await KeyCheck.SonioxAsync("mstrans-made-up-key-for-a-check");
+	Console.WriteLine($"Soniox, a made-up key: {real.Outcome} ({real.Detail}) {real.Message}");
+	return real.Outcome == KeyCheck.Outcomes.BadKey ? 0 : 1;
+}
 
 int failed = 0;
 foreach (var test in tests)
@@ -161,6 +176,8 @@ static async Task SonioxOlderModel()
 	var session = new SonioxSession("k", "vi", new[] { "zh" }, "", On(model),
 		connect: (_, _, _) => { var s = sockets.Dequeue(); lock (opened) opened.Add(s); return Task.FromResult<WebSocket>(s); });
 	model.Run(() => { session.OnEvent = events.Add; session.Open(); });
+	// The socket is opened on another thread: it is there a moment after Open returns.
+	await Until(() => { lock (opened) return opened.Count == 1; });
 	var firstGreeting = JsonNode.Parse(Encoding.UTF8.GetString((await Opened(opened, 0).Take()).Data))!;
 	Check((string)firstGreeting["model"]! == "stt-rt-v6", "the newest first");
 	Opened(opened, 0).Feed("""{"error_code":400,"error_message":"Invalid model: stt-rt-v6"}""");
@@ -287,6 +304,210 @@ static async Task<Dictionary<string, string>> ReadUpgrade(NetworkStream stream)
 	return headers;
 }
 
+static async Task KeyCheckSonioxWorks()
+{
+	var socket = new ScriptSocket();
+	string? bearer = null;
+	Task<KeyCheck.Result> check = KeyCheck.SonioxAsync("  soniox-test \n", connect: (_, key, _) => { bearer = key; return Task.FromResult<WebSocket>(socket); });
+	var greeting = await socket.Take();
+	var config = JsonNode.Parse(Encoding.UTF8.GetString(greeting.Data))!;
+	Check(greeting.Type == WebSocketMessageType.Text && (string)config["model"]! == "stt-rt-v6" && (string)config["api_key"]! == "soniox-test" &&
+		bearer == "soniox-test" && config["context"] == null, "the greeting a meeting sends, the key trimmed, no glossary");
+	int bytes = 0;
+	for (int i = 0; i < 5; i++)
+	{
+		var sound = await socket.Take();
+		Check(sound.Type == WebSocketMessageType.Binary && sound.Data.All(b => b == 0), "silence");
+		bytes += sound.Data.Length;
+	}
+	Check(bytes == Pcm.Rate, "half a second of it: " + bytes);
+	Check(Encoding.UTF8.GetString((await socket.Take()).Data) == SonioxEvent.FinalizeMessage, "settled");
+	Check(!check.IsCompleted, "not answered before Soniox answers");
+	socket.Feed("""{"tokens":[],"final_audio_proc_ms":0,"total_audio_proc_ms":500}""");
+	KeyCheck.Result result = await check;
+	Check(result.Works && result.Outcome == KeyCheck.Outcomes.Works && result.Detail == "stt-rt-v6" && result.Message == "Key Soniox dùng được.", "works: " + result);
+	var end = await socket.Take();
+	Check(end.Type == WebSocketMessageType.Text && end.Data.Length == 0, "the session is ended");
+	socket.FeedClose();
+	Check((await KeyCheck.SonioxAsync("   ", connect: (_, _, _) => throw new InvalidOperationException("asked"))).Outcome == KeyCheck.Outcomes.BadKey, "no key: no one is asked");
+}
+
+static async Task KeyCheckSonioxRefused()
+{
+	const string Key = "soniox-secret-key";
+	foreach (var (said, outcome) in new[]
+	{
+		("""{"error_code":401,"error_message":"Invalid API key."}""", KeyCheck.Outcomes.BadKey),
+		("""{"error_code":402,"error_message":"Payment required."}""", KeyCheck.Outcomes.NoCredit),
+		("""{"error_code":429,"error_message":"Too many requests."}""", KeyCheck.Outcomes.NoCredit),
+		("""{"error_code":400,"error_message":"Bad request for soniox-secret-key: language_hints"}""", KeyCheck.Outcomes.Refused),
+	})
+	{
+		var socket = new ScriptSocket();
+		Task<KeyCheck.Result> check = KeyCheck.SonioxAsync(Key, connect: (_, _, _) => Task.FromResult<WebSocket>(socket));
+		await socket.Take();
+		socket.Feed(said);
+		socket.FeedClose();
+		KeyCheck.Result result = await check;
+		Check(result.Outcome == outcome && !result.Works && result.Message.Length > 0 && !result.Message.Contains(Key) && !result.Detail.Contains(Key),
+			said + ": " + result);
+	}
+	foreach (var (status, outcome) in new[] { (401, KeyCheck.Outcomes.BadKey), (403, KeyCheck.Outcomes.BadKey), (402, KeyCheck.Outcomes.NoCredit), (500, KeyCheck.Outcomes.Network) })
+	{
+		KeyCheck.Result result = await KeyCheck.SonioxAsync(Key, connect: (_, _, _) => throw new SocketLink.Refused(status));
+		Check(result.Outcome == outcome, $"HTTP {status}: " + result);
+	}
+	KeyCheck.Result offline = await KeyCheck.SonioxAsync(Key, connect: (_, _, _) => throw new WebSocketException("no route"));
+	Check(offline.Outcome == KeyCheck.Outcomes.Network && offline.Message.Contains("mạng"), "no network: " + offline);
+	var hungUp = new ScriptSocket();
+	Task<KeyCheck.Result> closed = KeyCheck.SonioxAsync(Key, connect: (_, _, _) => Task.FromResult<WebSocket>(hungUp));
+	await hungUp.Take();
+	hungUp.FeedClose();
+	Check((await closed).Outcome == KeyCheck.Outcomes.Network, "closed without a word");
+}
+
+static async Task KeyCheckSonioxOlderModel()
+{
+	var sockets = new Queue<ScriptSocket>(new[] { new ScriptSocket(), new ScriptSocket() });
+	var opened = new List<ScriptSocket>();
+	Task<KeyCheck.Result> check = KeyCheck.SonioxAsync("k", connect: (_, _, _) => { var s = sockets.Dequeue(); lock (opened) opened.Add(s); return Task.FromResult<WebSocket>(s); });
+	await Until(() => { lock (opened) return opened.Count == 1; });
+	ScriptSocket first;
+	lock (opened) first = opened[0];
+	await first.Take();
+	first.Feed("""{"error_code":400,"error_message":"Invalid model: stt-rt-v6"}""");
+	await Until(() => { lock (opened) return opened.Count == 2; });
+	ScriptSocket second;
+	lock (opened) second = opened[1];
+	var greeting = JsonNode.Parse(Encoding.UTF8.GetString((await second.Take()).Data))!;
+	Check((string)greeting["model"]! == "stt-rt-v5" && !check.IsCompleted, "asked again with the model before");
+	second.Feed("""{"tokens":[{"text":"<fin>","is_final":true}],"final_audio_proc_ms":500,"total_audio_proc_ms":500}""");
+	KeyCheck.Result result = await check;
+	Check(result.Works && result.Detail == "stt-rt-v5", "works on the older model: " + result);
+	second.FeedClose();
+}
+
+static async Task KeyCheckSonioxSilent()
+{
+	var socket = new ScriptSocket();
+	KeyCheck.Result result = await KeyCheck.SonioxAsync("k", connect: (_, _, _) => Task.FromResult<WebSocket>(socket), patience: TimeSpan.FromMilliseconds(200));
+	Check(result.Outcome == KeyCheck.Outcomes.Network && result.Detail == "timeout", "no answer: " + result);
+	socket.FeedClose();
+	var waiting = new ScriptSocket();
+	using var cancel = new CancellationTokenSource();
+	Task<KeyCheck.Result> check = KeyCheck.SonioxAsync("k", cancel.Token, connect: (_, _, _) => Task.FromResult<WebSocket>(waiting));
+	await waiting.Take();
+	cancel.Cancel();
+	try
+	{
+		await check;
+		Check(false, "a cancelled check has no answer");
+	}
+	catch (OperationCanceledException)
+	{
+	}
+	waiting.FeedClose();
+}
+
+static async Task KeyCheckGoogle()
+{
+	const string Key = "google-secret-key";
+	var asked = new List<(string Url, string? Header)>();
+	GoogleVoice Voice(int status, string body, bool offline = false) => new(Key, new HttpClient(new StubHandler(request =>
+	{
+		asked.Add((request.RequestUri!.ToString(), request.Headers.TryGetValues("X-Goog-Api-Key", out var v) ? v.Single() : null));
+		if (offline) throw new HttpRequestException("no route");
+		return new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+	})), "https://google.invalid");
+	KeyCheck.Result works = await KeyCheck.GoogleAsync(Key, voice: Voice(200, """{"voices":[]}"""));
+	Check(works.Works && works.Message == "Key Google dùng được.", "taken: " + works);
+	Check(asked.Count == 1 && asked[0].Url == "https://google.invalid/v1/voices?languageCode=vi-VN" && asked[0].Header == Key,
+		"the list of voices is asked, the key in a header, not in the address");
+	KeyCheck.Result wrong = await KeyCheck.GoogleAsync(Key, voice: Voice(400,
+		"""{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","details":[{"reason":"API_KEY_INVALID"}]}}"""));
+	Check(wrong.Outcome == KeyCheck.Outcomes.BadKey && !wrong.Message.Contains(Key), "a wrong key: " + wrong);
+	KeyCheck.Result off = await KeyCheck.GoogleAsync(Key, voice: Voice(403,
+		"""{"error":{"code":403,"message":"Cloud Text-to-Speech API has not been used in project 1 before or it is disabled.","details":[{"reason":"SERVICE_DISABLED"}]}}"""));
+	Check(off.Outcome == KeyCheck.Outcomes.Refused && off.Message.Contains("chưa bật"), "the API not switched on: " + off);
+	KeyCheck.Result offline = await KeyCheck.GoogleAsync(Key, voice: Voice(0, "", offline: true));
+	Check(offline.Outcome == KeyCheck.Outcomes.Network, "no network: " + offline);
+	Check((await KeyCheck.GoogleAsync(" ")).Outcome == KeyCheck.Outcomes.BadKey, "no key: no one is asked");
+	// The warm-up before a meeting keeps its manners: a key's own fault is told, the network's is not.
+	Check((await Voice(0, "", offline: true).WarmUpAsync()) == null && (await Voice(503, "").WarmUpAsync()) == null &&
+		(await Voice(401, "{}").WarmUpAsync())?.Kind == GoogleVoice.Failure.Kinds.BadKey, "the warm-up as before");
+}
+
+static async Task VoiceStalls()
+{
+	TimeSpan before = SpeechServices.VoicePatience;
+	SpeechServices.VoicePatience = TimeSpan.FromMilliseconds(250);
+	try
+	{
+		// A tenth of a second of voice, then nothing more, the connection left open.
+		SpeechServices Stalled() => new("sk-test", new HttpClient(new StubHandler(_ =>
+			new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StalledStream(new byte[4800])) })), "https://openai.invalid/v1");
+		var heard = new List<byte[]>();
+		try
+		{
+			await Stalled().SpeakAsync("Xin chào", "marin", ConversationLanguage.Vietnamese, heard.Add);
+			Check(false, "a voice that hangs does not end well");
+		}
+		catch (SpeechError error)
+		{
+			Check(error.Kind == SpeechError.Kinds.Network && error.Transient, "told as the network's fault: " + error.Kind);
+		}
+		Check(heard.Count == 1 && heard[0].Length == 4800, "what came before it stopped was heard");
+		// No answer at all.
+		var silent = new SpeechServices("sk-test", new HttpClient(new HangingHandler()), "https://openai.invalid/v1");
+		try
+		{
+			await silent.SpeakAsync("Xin chào", "marin", ConversationLanguage.Vietnamese);
+			Check(false, "no answer is not an answer");
+		}
+		catch (SpeechError error)
+		{
+			Check(error.Kind == SpeechError.Kinds.Network, "no answer: " + error.Kind);
+		}
+		// Stopped by the meeting (the user talks, listening ends): a stop, not a fault.
+		using var stop = new CancellationTokenSource(50);
+		try
+		{
+			await Stalled().SpeakAsync("Xin chào", "marin", ConversationLanguage.Vietnamese, cancel: stop.Token);
+			Check(false, "stopped");
+		}
+		catch (OperationCanceledException)
+		{
+		}
+	}
+	finally
+	{
+		SpeechServices.VoicePatience = before;
+	}
+}
+
+static async Task RequestsAskForHttp2()
+{
+	// The app's own client against a plain HTTP/1.1 loopback server: asked for 2, answered in 1.1.
+	using var listener = new HttpListener();
+	int port;
+	for (port = 47811; ; port++)
+	{
+		try { listener.Prefixes.Clear(); listener.Prefixes.Add($"http://localhost:{port}/"); listener.Start(); break; }
+		catch (HttpListenerException) when (port < 47850) { }
+	}
+	Task<HttpListenerContext> served = listener.GetContextAsync();
+	using HttpClient client = ConversationHttp.Create();
+	var request = new HttpRequestMessage(HttpMethod.Get, $"http://localhost:{port}/");
+	Task<HttpResponseMessage> answer = client.SendAsync(request);
+	HttpListenerContext context = await served;
+	context.Response.StatusCode = 204;
+	context.Response.Close();
+	using HttpResponseMessage response = await answer;
+	Check(request.Version == HttpVersion.Version20 && request.VersionPolicy == HttpVersionPolicy.RequestVersionOrLower, "asked for HTTP/2 or lower");
+	Check((int)response.StatusCode == 204 && response.Version == HttpVersion.Version11, "a server that speaks 1.1 is still answered: " + response.Version);
+	Check(ConversationHttp.Client.Timeout == Timeout.InfiniteTimeSpan && SpokenTranslator.Spare != ConversationHttp.Client, "the spare is a pool of its own");
+}
+
 static ValueTask SendText(WebSocket socket, string text) =>
 	socket.SendAsync(Encoding.UTF8.GetBytes(text).AsMemory(), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
 
@@ -301,6 +522,52 @@ static Action<Action> On(ModelContext model) => action => model.Post(_ => action
 static void Check(bool condition, string message)
 {
 	if (!condition) throw new InvalidOperationException(message);
+}
+
+/// <summary>An HTTP server that is the test: every request gets what `answer` says.</summary>
+sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+{
+	protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel) =>
+		Task.FromResult(answer(request));
+}
+
+/// <summary>A server that never answers.</summary>
+sealed class HangingHandler : HttpMessageHandler
+{
+	protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
+	{
+		await Task.Delay(Timeout.InfiniteTimeSpan, cancel);
+		throw new InvalidOperationException();
+	}
+}
+
+/// <summary>A body that sends `first`, then nothing more, without ending.</summary>
+sealed class StalledStream(byte[] first) : Stream
+{
+	private int _sent;
+	public override bool CanRead => true;
+	public override bool CanSeek => false;
+	public override bool CanWrite => false;
+	public override long Length => throw new NotSupportedException();
+	public override long Position { get => _sent; set => throw new NotSupportedException(); }
+	public override void Flush() { }
+	public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+	public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+	public override void SetLength(long value) => throw new NotSupportedException();
+	public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+	public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancel = default)
+	{
+		if (_sent >= first.Length)
+		{
+			await Task.Delay(Timeout.InfiniteTimeSpan, cancel);
+			return 0;
+		}
+		int n = Math.Min(buffer.Length, first.Length - _sent);
+		first.AsMemory(_sent, n).CopyTo(buffer);
+		_sent += n;
+		return n;
+	}
 }
 
 /// <summary>Events told on the meeting's thread, read from the test's.</summary>

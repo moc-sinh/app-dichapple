@@ -87,14 +87,36 @@ public static class Json
 /// <summary>One HTTP client for Hội thoại's requests: no overall timeout (voices stream for a while), cancelled per request.</summary>
 public static class ConversationHttp
 {
-	public static HttpClient Client { get; set; } = new HttpClient(new SocketsHttpHandler
+	public static HttpClient Client { get; set; } = Create();
+
+	/// <summary>
+	/// A client that asks for HTTP/2, as the phones' do: a meeting's requests at the same moment (four
+	/// sentences translated at once, a voice, a translation asked again) share one connection instead of
+	/// each opening its own, and a connection gone quiet is found out by its pings. A server that only
+	/// speaks HTTP/1.1 is still answered.
+	/// </summary>
+	public static HttpClient Create() => new HttpClient(new Http2Requests(new SocketsHttpHandler
 	{
 		PooledConnectionLifetime = TimeSpan.FromMinutes(5),
 		ConnectTimeout = TimeSpan.FromSeconds(10),
-	})
+		KeepAlivePingDelay = TimeSpan.FromSeconds(20),
+		KeepAlivePingTimeout = TimeSpan.FromSeconds(10),
+		KeepAlivePingPolicy = HttpKeepAlivePingPolicy.WithActiveRequests,
+	}))
 	{
 		Timeout = Timeout.InfiniteTimeSpan,
 	};
+
+	/// <summary>Every request asks for HTTP/2 and takes what the server speaks (a request made by hand asks for 1.1 otherwise).</summary>
+	private sealed class Http2Requests(HttpMessageHandler inner) : DelegatingHandler(inner)
+	{
+		protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
+		{
+			request.Version = System.Net.HttpVersion.Version20;
+			request.VersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
+			return base.SendAsync(request, cancel);
+		}
+	}
 }
 
 /// <summary>OpenAI's speech recognition and voices, with the user's key. (Ported from Android.)</summary>
@@ -190,6 +212,9 @@ public sealed class SpeechServices
 		return new Transcript(text, language == null ? null : Normalized(language));
 	}
 
+	/// <summary>How long OpenAI's voice may send nothing (no answer yet, or no more sound) before it is given up.</summary>
+	public static TimeSpan VoicePatience { get; set; } = TimeSpan.FromSeconds(30);
+
 	/// <summary>
 	/// The translation read aloud: 24 kHz mono PCM16. OpenAI sends the voice as it makes it: `heard`
 	/// gets it a tenth of a second at a time, so reading begins long before the end is made.
@@ -209,12 +234,20 @@ public sealed class SpeechServices
 			Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
 		};
 		request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+		// A voice that stops answering is given up (the phones' read timeout): sentences are read in
+		// order, so one that hangs would keep every later one from being read.
+		using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+		stall.CancelAfter(VoicePatience);
 		HttpResponseMessage response;
 		try
 		{
-			response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
+			response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token).ConfigureAwait(false);
 		}
 		catch (HttpRequestException)
+		{
+			throw SpeechError.Network();
+		}
+		catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
 		{
 			throw SpeechError.Network();
 		}
@@ -233,7 +266,8 @@ public sealed class SpeechServices
 				using Stream source = await response.Content.ReadAsStreamAsync(cancel).ConfigureAwait(false);
 				while (true)
 				{
-					int n = await source.ReadAsync(piece.AsMemory(filled, piece.Length - filled), cancel).ConfigureAwait(false);
+					stall.CancelAfter(VoicePatience);
+					int n = await source.ReadAsync(piece.AsMemory(filled, piece.Length - filled), stall.Token).ConfigureAwait(false);
 					if (n <= 0) break;
 					filled += n;
 					if (filled == piece.Length)
@@ -250,6 +284,10 @@ public sealed class SpeechServices
 				throw SpeechError.Network();
 			}
 			catch (HttpRequestException)
+			{
+				throw SpeechError.Network();
+			}
+			catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
 			{
 				throw SpeechError.Network();
 			}

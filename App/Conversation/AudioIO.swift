@@ -216,7 +216,24 @@ final class AudioIO: NSObject {
             #if os(iOS)
             try? AVAudioSession.sharedInstance().overrideOutputAudioPort(.speaker)
             #endif
-            try? self.startEngine()
+            self.restartEngine(triesLeft: 3)
+        }
+    }
+
+    /// The microphone opened again after the route changed. A headset still connecting does not open at
+    /// once: it is tried again a few times, and meanwhile the meeting is told the microphone is not
+    /// heard, instead of showing "listening" over silence (on the Mac nothing else would ever say so).
+    private func restartEngine(triesLeft: Int, failedBefore: Bool = false) {
+        do {
+            try startEngine()
+            if failedBefore { onInterruption?(false) }
+        } catch {
+            onInterruption?(true)
+            guard triesLeft > 0 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, self.running else { return }
+                self.restartEngine(triesLeft: triesLeft - 1, failedBefore: true)
+            }
         }
     }
 

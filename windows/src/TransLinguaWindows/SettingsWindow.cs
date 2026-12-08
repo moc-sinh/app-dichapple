@@ -42,9 +42,16 @@ public partial class SettingsWindow : Window
 	private readonly TextBlock _googleStatus = new();
 	private readonly Button _removeSoniox = new();
 	private readonly Button _removeGoogle = new();
+	private readonly Button _checkSoniox = new();
+	private readonly Button _checkGoogle = new();
 	private readonly Border _conversationKeys = new();
 	private bool _clearSoniox;
 	private bool _clearGoogle;
+
+	/// <summary>The last key tried for each service and what the service said: shown while that key is still the one in question.</summary>
+	private (string Key, Conversation.KeyCheck.Result Result)? _sonioxChecked;
+	private (string Key, Conversation.KeyCheck.Result Result)? _googleChecked;
+	private readonly CancellationTokenSource _keyChecks = new();
 
 	private CancellationTokenSource? _connectionTest;
 
@@ -130,8 +137,8 @@ public partial class SettingsWindow : Window
 		var help = CredentialNote("Windows mã hoá các key riêng trên tài khoản này. Bạn có thể dùng key do chủ ứng dụng cấp nếu đã có quyền.");
 		help.Margin = new Thickness(0, 5, 0, 0);
 		content.Children.Add(help);
-		AddProvider(content, "Soniox API key", _sonioxKey, _sonioxStatus, _removeSoniox, () => _clearSoniox = true);
-		AddProvider(content, "Google Cloud Text-to-Speech API key", _googleKey, _googleStatus, _removeGoogle, () => _clearGoogle = true);
+		AddProvider(content, "Soniox API key", _sonioxKey, _sonioxStatus, _checkSoniox, _removeSoniox, () => _clearSoniox = true);
+		AddProvider(content, "Google Cloud Text-to-Speech API key", _googleKey, _googleStatus, _checkGoogle, _removeGoogle, () => _clearGoogle = true);
 		var micPrivacy = new Button
 		{
 			Content = "Quyền micrô trong Windows…", HorizontalAlignment = HorizontalAlignment.Left,
@@ -147,7 +154,7 @@ public partial class SettingsWindow : Window
 		ConnectionPanel.Children.Insert(ConnectionPanel.Children.IndexOf((UIElement)ConnectionSaveButton.Parent), _conversationKeys);
 	}
 
-	private void AddProvider(StackPanel panel, string label, PasswordBox key, TextBlock status, Button remove, Action markRemoval)
+	private void AddProvider(StackPanel panel, string label, PasswordBox key, TextBlock status, Button check, Button remove, Action markRemoval)
 	{
 		panel.Children.Add(new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 13, 0, 6) });
 		key.ToolTip = "Nhập key mới khi cần thay đổi. Key đã lưu vẫn được giữ nếu để trống.";
@@ -167,14 +174,25 @@ public partial class SettingsWindow : Window
 		status.Foreground = (Brush)FindResource("MutedBrush");
 		status.FontSize = 11;
 		status.Margin = new Thickness(0, 6, 0, 0);
+		status.TextWrapping = TextWrapping.Wrap;
+		// What a check found is read out by a screen reader as it changes.
+		System.Windows.Automation.AutomationProperties.SetLiveSetting(status, System.Windows.Automation.AutomationLiveSetting.Polite);
 		panel.Children.Add(status);
+		var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+		check.Content = "Kiểm tra key";
+		check.ToolTip = "Thử key này với dịch vụ ngay bây giờ, chưa cần lưu.";
+		check.FontSize = 11;
+		check.Padding = new Thickness(8, 5, 8, 5);
+		check.MinHeight = 28;
+		check.Margin = new Thickness(0, 0, 8, 0);
+		System.Windows.Automation.AutomationProperties.SetName(check, "Kiểm tra " + label);
+		check.Click += (_, _) => CheckProviderKey(soniox: key == _sonioxKey);
+		actions.Children.Add(check);
 		remove.Content = "Xóa key riêng";
 		remove.Style = (Style)FindResource("DangerButton");
-		remove.HorizontalAlignment = HorizontalAlignment.Left;
 		remove.FontSize = 11;
 		remove.Padding = new Thickness(8, 5, 8, 5);
 		remove.MinHeight = 28;
-		remove.Margin = new Thickness(0, 6, 0, 0);
 		remove.Click += (_, _) =>
 		{
 			_loading = true;
@@ -184,7 +202,63 @@ public partial class SettingsWindow : Window
 			Credential_Changed(remove, new RoutedEventArgs());
 			RefreshConversationCredentials();
 		};
-		panel.Children.Add(remove);
+		actions.Children.Add(remove);
+		panel.Children.Add(actions);
+	}
+
+	/// <summary>The key a meeting would use if the connection were saved now: the one typed, else the one kept, else the owner's.</summary>
+	private string CandidateKey(bool soniox)
+	{
+		string typed = (soniox ? _sonioxKey : _googleKey).Password.Trim();
+		if (typed.Length > 0)
+			return typed;
+		string own = (soniox ? _clearSoniox : _clearGoogle) ? "" : soniox ? _current.SonioxKey : _current.GoogleKey;
+		if (own.Length > 0)
+			return own;
+		return (soniox ? AccessService.Shared.OwnerSonioxKey : AccessService.Shared.OwnerGoogleKey)?.Trim() ?? "";
+	}
+
+	/// <summary>Tries the key with the service itself, without saving it: the answer stays under the box.</summary>
+	private async void CheckProviderKey(bool soniox)
+	{
+		TextBlock status = soniox ? _sonioxStatus : _googleStatus;
+		Button check = soniox ? _checkSoniox : _checkGoogle;
+		string key = CandidateKey(soniox);
+		if (key.Length == 0)
+		{
+			status.Foreground = (Brush)FindResource("DangerBrush");
+			status.Text = "Chưa có key để kiểm tra. Dán key vào ô phía trên trước.";
+			return;
+		}
+		check.IsEnabled = false;
+		status.Foreground = (Brush)FindResource("MutedBrush");
+		status.Text = "Đang kiểm tra key…";
+		Conversation.KeyCheck.Result result;
+		try
+		{
+			result = soniox
+				? await Conversation.KeyCheck.SonioxAsync(key, _keyChecks.Token)
+				: await Conversation.KeyCheck.GoogleAsync(key, _keyChecks.Token);
+		}
+		catch (OperationCanceledException)
+		{
+			return;
+		}
+		catch (Exception error)
+		{
+			DiagnosticLog.Error("settings.key_check.failed", error, soniox ? "provider=soniox" : "provider=google");
+			result = new Conversation.KeyCheck.Result(Conversation.KeyCheck.Outcomes.Network, "Không kiểm tra được lúc này. Thử lại sau ít phút.");
+		}
+		finally
+		{
+			check.IsEnabled = true;
+		}
+		DiagnosticLog.Info("settings.key_check", $"provider={(soniox ? "soniox" : "google")} outcome={result.Outcome} detail={result.Detail}");
+		if (soniox)
+			_sonioxChecked = (key, result);
+		else
+			_googleChecked = (key, result);
+		RefreshConversationCredentials();
 	}
 
 	private TextBlock CredentialNote(string text) => new()
@@ -207,18 +281,44 @@ public partial class SettingsWindow : Window
 
 	private void RefreshConversationCredentials()
 	{
-		ProviderState(_sonioxStatus, _removeSoniox, _current.ProtectedSonioxKey, _current.SonioxKey, AccessService.Shared.OwnerSonioxKey, _clearSoniox);
-		ProviderState(_googleStatus, _removeGoogle, _current.ProtectedGoogleKey, _current.GoogleKey, AccessService.Shared.OwnerGoogleKey, _clearGoogle);
+		ProviderState(_sonioxStatus, _removeSoniox, _current.ProtectedSonioxKey, _current.SonioxKey, AccessService.Shared.OwnerSonioxKey, _clearSoniox,
+			_sonioxKey.Password.Trim().Length > 0, CandidateKey(soniox: true), _sonioxChecked);
+		ProviderState(_googleStatus, _removeGoogle, _current.ProtectedGoogleKey, _current.GoogleKey, AccessService.Shared.OwnerGoogleKey, _clearGoogle,
+			_googleKey.Password.Trim().Length > 0, CandidateKey(soniox: false), _googleChecked);
 	}
 
-	private static void ProviderState(TextBlock state, Button remove, string encrypted, string ownKey, string? ownerKey, bool pendingRemoval)
+	private void ProviderState(TextBlock state, Button remove, string encrypted, string ownKey, string? ownerKey, bool pendingRemoval,
+		bool typed, string candidate, (string Key, Conversation.KeyCheck.Result Result)? tried)
 	{
 		remove.IsEnabled = encrypted.Length > 0 && !pendingRemoval;
-		state.Text = pendingRemoval ? "Sẽ xóa key riêng khi lưu kết nối."
-			: ownKey.Length > 0 ? "Đã lưu key riêng trên máy."
+		(string text, string brush) = ProviderStateText(encrypted, ownKey, ownerKey, pendingRemoval, typed, candidate, tried);
+		state.Text = text;
+		state.Foreground = (Brush)FindResource(brush);
+	}
+
+	/// <summary>
+	/// The line under a key's box and its colour. What a check found is shown for as long as the key it
+	/// tried is still the one a meeting would use; a key typed since is new, and says so.
+	/// </summary>
+	internal static (string Text, string Brush) ProviderStateText(string encrypted, string ownKey, string? ownerKey, bool pendingRemoval,
+		bool typed, string candidate, (string Key, Conversation.KeyCheck.Result Result)? tried)
+	{
+		if (tried is { } found && candidate.Length > 0 && found.Key == candidate)
+		{
+			if (!found.Result.Works)
+				return (found.Result.Message, "DangerBrush");
+			string next = typed ? " Bấm Lưu cài đặt để dùng key này."
+				: pendingRemoval || ownKey.Length == 0 ? " Đây là key do chủ ứng dụng cấp."
+				: "";
+			return (found.Result.Message + next, "AccentBrush");
+		}
+		string text = typed ? "Key mới, chưa lưu. Bấm Kiểm tra key để thử, rồi bấm Lưu cài đặt."
+			: pendingRemoval ? "Sẽ xóa key riêng khi lưu kết nối."
+			: ownKey.Length > 0 ? "Đã lưu key riêng trên máy. Bấm Kiểm tra key để biết key còn dùng được không."
 			: encrypted.Length > 0 ? "Windows không mở được key đã lưu. Hãy nhập lại trên tài khoản này."
 			: !string.IsNullOrWhiteSpace(ownerKey) ? "Đang dùng key do chủ ứng dụng cấp."
 			: "Chưa có key.";
+		return (text, "MutedBrush");
 	}
 
 	private string SelectedModel()
@@ -636,6 +736,7 @@ public partial class SettingsWindow : Window
 	private void Window_Closing(object? sender, CancelEventArgs e)
 	{
 		_connectionTest?.Cancel();
+		_keyChecks.Cancel();
 	}
 
 	private void Cancel_Click(object sender, RoutedEventArgs e)

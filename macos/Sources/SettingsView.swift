@@ -62,6 +62,11 @@ struct SettingsView: View {
     @State private var testing = false
     @State private var testResult = ""
     @State private var testFailed = false
+    /// Hội thoại's keys: what the service said to the key last tried, until the key is changed.
+    @State private var sonioxCheck: KeyCheck.Verdict?
+    @State private var googleCheck: KeyCheck.Verdict?
+    @State private var checkingSoniox = false
+    @State private var checkingGoogle = false
     @State private var trusted = ChatBox.trusted
     @State private var microphone = MicrophoneState.current
     @State private var launchAtLogin = LoginItem.enabled
@@ -376,11 +381,15 @@ struct SettingsView: View {
             }
             MSSection(title: "Soniox") {
                 keyField("Key Soniox", text: $sonioxKey, owner: SharedStore.Key.ownerSonioxKey)
+                    .onChange(of: sonioxKey) { _ in sonioxCheck = nil }
+                keyCheck(checking: checkingSoniox, verdict: sonioxCheck, hasKey: SharedStore.sonioxKey != nil) { checkSoniox() }
                 hint("Cho Cách dịch Soniox: chữ và bản dịch chạy ngay khi mọi người đang nói, khoảng 0,2 USD mỗi giờ. Key chỉ lưu trên máy Mac này.")
                 link("Lấy key ở console.soniox.com", "https://console.soniox.com")
             }
             MSSection(title: "Giọng Google") {
                 keyField("Key Google Cloud", text: $googleKey, owner: SharedStore.Key.ownerGoogleKey)
+                    .onChange(of: googleKey) { _ in googleCheck = nil }
+                keyCheck(checking: checkingGoogle, verdict: googleCheck, hasKey: SharedStore.googleKey != nil) { checkGoogle() }
                 hint("Giọng Aoede (nữ), Charon (nam): tiếng Việt tự nhiên. Miễn phí 1 triệu ký tự mỗi tháng (khoảng 20 giờ đọc), dự án Google cần gắn thanh toán.")
                 link("Bật Cloud Text-to-Speech API và tạo key", "https://console.cloud.google.com/apis/library/texttospeech.googleapis.com")
             }
@@ -397,6 +406,41 @@ struct SettingsView: View {
             if text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && SharedStore.ownerGave(owner) {
                 MSChip(text: "Đang dùng key do chủ app cấp", tone: .fine)
             }
+        }
+    }
+
+    /// "Kiểm tra key" under a key's box: the key is tried with the service itself (the one typed, or the
+    /// owner's), and what the service said stays there until the key is changed.
+    private func keyCheck(checking: Bool, verdict: KeyCheck.Verdict?, hasKey: Bool, run: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(checking ? "Đang kiểm tra…" : "Kiểm tra key") { run() }
+                .buttonStyle(MSButtonStyle(kind: .secondary))
+                .disabled(checking || !hasKey)
+            if let verdict {
+                MSNote(text: verdict.message, tone: verdict.works ? .fine : .problem)
+            }
+        }
+    }
+
+    private func checkSoniox() {
+        guard let key = SharedStore.sonioxKey else { return }
+        checkingSoniox = true
+        sonioxCheck = nil
+        KeyCheck.soniox(key) { verdict in
+            checkingSoniox = false
+            // A key typed since is another key: this answer is not about it.
+            if SharedStore.sonioxKey == key { sonioxCheck = verdict }
+        }
+    }
+
+    private func checkGoogle() {
+        guard let key = SharedStore.googleKey else { return }
+        checkingGoogle = true
+        googleCheck = nil
+        Task {
+            let verdict = await KeyCheck.google(key)
+            checkingGoogle = false
+            if SharedStore.googleKey == key { googleCheck = verdict }
         }
     }
 

@@ -218,14 +218,7 @@ public sealed class SpokenTranslator
 	public const string Endpoint = "https://api.openai.com/v1/responses";
 
 	/// <summary>A second pool of connections, for the request asked again while the first one hangs.</summary>
-	public static HttpClient Spare { get; set; } = new HttpClient(new SocketsHttpHandler
-	{
-		PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-		ConnectTimeout = TimeSpan.FromSeconds(10),
-	})
-	{
-		Timeout = Timeout.InfiniteTimeSpan,
-	};
+	public static HttpClient Spare { get; set; } = ConversationHttp.Create();
 
 	private static long _warmedAt;
 

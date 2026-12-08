@@ -149,20 +149,36 @@ public sealed class GoogleVoice
 	/// <summary>Opens the connection before the first sentence, and tells at once when the key does not work.</summary>
 	public async Task<Failure?> WarmUpAsync(CancellationToken cancel = default)
 	{
-		using var request = new HttpRequestMessage(HttpMethod.Get, _base + "/v1/voices?languageCode=vi-VN");
-		request.Headers.Add("X-Goog-Api-Key", _apiKey);
-		(int status, string body) answer;
+		Failure? failure;
 		try
 		{
-			answer = await LoadAsync(request, cancel).ConfigureAwait(false);
+			failure = await CheckAsync(cancel).ConfigureAwait(false);
 		}
 		catch
 		{
 			return null;
 		}
-		if (answer.status == 200) return null;
-		Failure failure = FailureOf(answer.status, answer.body);
-		return failure.Kind == Failure.Kinds.Busy ? null : failure;
+		// A network or a server that is slow now may be fine by the first sentence: only the key's own faults are told.
+		return failure is null or { Kind: Failure.Kinds.Busy or Failure.Kinds.Network } ? null : failure;
+	}
+
+	/// <summary>
+	/// The key tried on Google's list of Vietnamese voices, which costs nothing: null when Google takes it,
+	/// otherwise why not (the network and a busy server too). Throws only when cancelled.
+	/// </summary>
+	public async Task<Failure?> CheckAsync(CancellationToken cancel = default)
+	{
+		using var request = new HttpRequestMessage(HttpMethod.Get, _base + "/v1/voices?languageCode=vi-VN");
+		request.Headers.Add("X-Goog-Api-Key", _apiKey);
+		try
+		{
+			(int status, string body) = await LoadAsync(request, cancel).ConfigureAwait(false);
+			return status == 200 ? null : FailureOf(status, body);
+		}
+		catch (Failure failure)
+		{
+			return failure;
+		}
 	}
 
 	private async Task<(int, string)> LoadAsync(HttpRequestMessage request, CancellationToken cancel)

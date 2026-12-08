@@ -44,6 +44,8 @@ enum MacInfo {
             .replacingOccurrences(of: "đặt iPhone giữa bàn", with: "đặt máy Mac gần người nói")
             // Cách dịch and Tiếng đối tác are in the Hội thoại tab's row of choices, not behind a ⋯ menu.
             .replacingOccurrences(of: "(menu ⋯)", with: "(hàng chọn phía trên)")
+            // The iPhone's round button is the Mac's button named Nghe.
+            .replacingOccurrences(of: "bấm nút tròn để nghe lại", with: "bấm Nghe để nghe lại")
     }
 
     /// System Settings › Privacy & Security › Microphone.

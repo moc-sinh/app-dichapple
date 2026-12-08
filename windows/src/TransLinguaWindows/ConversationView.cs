@@ -586,7 +586,9 @@ public sealed class ConversationView : UserControl
         _state.Text = !state.AccessActive ? "Chưa cấp quyền" : state.Starting ? "Đang mở micrô" : state.Talking ? "Đang nghe bạn"
             : state.Speaking ? "Đang đọc bản dịch" : state.Listening ? "Đang nghe phòng"
             : state.Running ? "Micrô đang bật" : state.Settling ? "Đang xử lý" : "Micrô đang tắt";
-        _partner.IsEnabled = idle && state.AccessActive;
+        // As on the phones: the partners' language can be changed while listening (a wrong guess of
+        // "Tự động" is put right without stopping the meeting). Only the engine stays for a session.
+        _partner.IsEnabled = !state.Settling && state.AccessActive;
         _engine.IsEnabled = idle && state.AccessActive;
         _voice.IsEnabled = state.AccessActive;
         _voice.ToolTip = state.Options.Engine == ConversationEngine.Live

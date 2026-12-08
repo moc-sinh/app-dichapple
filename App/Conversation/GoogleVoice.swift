@@ -132,6 +132,19 @@ struct GoogleVoice {
         return failure == .busy ? nil : failure
     }
 
+    /// The key tried on Google's list of Vietnamese voices, which costs nothing: nil when Google takes
+    /// it, otherwise why not (the network and a busy server too, which `warmUp` keeps to itself).
+    func check() async -> Failure? {
+        var request = URLRequest(url: URL(string: "https://texttospeech.googleapis.com/v1/voices?languageCode=vi-VN")!)
+        request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
+        do {
+            let (data, status) = try await Self.load(request)
+            return status == 200 ? nil : Self.failure(status: status, data: data)
+        } catch {
+            return (error as? Failure) ?? .network
+        }
+    }
+
     private static func load(_ request: URLRequest) async throws -> (Data, Int) {
         do {
             let (data, response) = try await session.data(for: request)
