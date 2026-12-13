@@ -101,6 +101,8 @@ public sealed class QuickResultWindow : PassiveWindow
 
 	public Action? UndoAction { get; set; }
 
+	public Action? ResetInputAction { get; set; }
+
 	private readonly Button _edit;
 
 	private readonly Button _retry;
@@ -270,7 +272,10 @@ public sealed class QuickResultWindow : PassiveWindow
 		_undo.Visibility = Visibility.Collapsed;
 		_undo.ToolTip = "Trả lại tin bạn viết vào ô chat";
 		AutomationProperties.SetName(_undo, "Hoàn tác: trả lại tin gốc vào ô chat");
-		Button[] array = new Button[6] { _apply, _undo, _copy, _settings, _retry, _cancel };
+		Button resetInput = MakeButton("Reset gõ", () => ResetInputAction?.Invoke());
+		resetInput.ToolTip = "Hủy thao tác dịch đang kẹt và khôi phục phím dịch; giữ nguyên nội dung ô chat";
+		AutomationProperties.SetName(resetInput, "Reset nhập liệu và phím dịch");
+		Button[] array = new Button[7] { _apply, _undo, _copy, _settings, _retry, _cancel, resetInput };
 		foreach (Button button2 in array)
 		{
 			button2.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);

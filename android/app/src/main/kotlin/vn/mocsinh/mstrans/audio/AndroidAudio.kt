@@ -126,6 +126,10 @@ class AndroidAudio(context: Context) : AudioPort {
             if (minimum <= 0) continue
             val rec = try {
                 AudioRecord(source, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, rate / 2 * 2))
+            } catch (e: SecurityException) {
+                // Permission can be revoked after start() checked it. Do not retry every sample rate
+                // for a permission denial; let the existing conversation error UI explain recovery.
+                throw IllegalStateException("MSTrans chưa được dùng micro. Cho phép micro trong Cài đặt của điện thoại.", e)
             } catch (e: Exception) {
                 continue
             }

@@ -58,6 +58,9 @@ class Composer {
         literal = false
         stray = 0
         lastSpaceAt = -10.0
+        spaceAfterWord = false
+        turnedAsTyped = false
+        seeded = null
     }
 
     /** The field reported its text. True when it was changed elsewhere, not just catching up. */
@@ -100,9 +103,14 @@ class Composer {
     fun forget() {
         text.forget()
         engine.reset()
+        engine.resetContext()
         shown = ""
         literal = false
         stray = 0
+        seeded = null
+        turnedAsTyped = false
+        lastSpaceAt = -10.0
+        spaceAfterWord = false
     }
 
     fun letter(c: Char, now: Double): List<Edit> {

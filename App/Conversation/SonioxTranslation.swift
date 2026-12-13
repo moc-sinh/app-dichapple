@@ -71,8 +71,8 @@ enum SonioxEvent: Equatable {
     }
 
     /// The session's first message: how the sound comes (24 kHz mono PCM16), the languages expected,
-    /// the words to hear right, and what everything heard is translated into. A sentence ends half a
-    /// second after the speaker stops (the shortest Soniox allows), so it is read aloud at once.
+    /// the words to hear right, and what everything heard is translated into. Continuous rooms keep
+    /// speaker history across pauses; explicit single-person turns retain endpoint detection.
     /// `speakers`: each word says who said it, so a room of several people is cut sentence by
     /// sentence, speaker by speaker (one sentence of two people translated together read as nonsense).
     /// `about`: what the talk is (its setting, topic, who the user is), for Soniox's `general` context,
@@ -80,18 +80,22 @@ enum SonioxEvent: Equatable {
     static func configMessage(target: String, hints: [String],
                               terms: [String], pairs: [(source: String, target: String)], speakers: Bool,
                               about: [(key: String, value: String)] = []) -> String {
+        let expected = (hints + (speakers ? ["vi", "en", "zh", target] : [])).reduce(into: [String]()) {
+            if !$1.isEmpty, !$0.contains($1) { $0.append($1) }
+        }
         var config: [String: Any] = [
             "model": "stt-rt-v6",
             "audio_format": "pcm_s16le",
             "sample_rate": PCM.rate,
             "num_channels": 1,
-            "language_hints": hints,
+            "language_hints": expected,
+            "language_hints_strict": false,
             "enable_language_identification": true,
-            "enable_endpoint_detection": true,
-            "max_endpoint_delay_ms": 500,
+            "enable_endpoint_detection": !speakers,
             "translation": ["type": "one_way", "target_language": target],
         ]
         if speakers { config["enable_speaker_diarization"] = true }
+        else { config["max_endpoint_delay_ms"] = 500 }
         var context: [String: Any] = [:]
         if !about.isEmpty { context["general"] = about.map { ["key": $0.key, "value": $0.value] } }
         if !terms.isEmpty { context["terms"] = terms }
@@ -176,13 +180,11 @@ enum SonioxEvent: Equatable {
 /// of a sentence (a word Soniox gave to the wrong person, or "对" said over the speaker) cuts it only
 /// once that speaker has said three syllables; when the first speaker goes on, they stay in it.
 ///
-/// Soniox sends what was said and its translation as one stream, each piece of translation right
-/// after the words it translates (its docs; its own SDK prints a piece under the words before it), and
-/// settles the stream from its start. So a piece of translation belongs to the sentence of the words
-/// just before it in the stream: a sentence cut at its full stop still gets the translation of its
-/// last words (`awaiting`, shown as a preview), and the next sentence's words settling mean that
-/// translation is all in. It used to go by time, and the first piece of a speaker who had just
-/// begun went to the sentence of the one before for a few seconds.
+/// Continuous rooms set `diarized`: every finalized speaker change starts its own turn, including
+/// short interjections. Translation chunks can arrive later and have no source timestamps, so the
+/// speaker and an unambiguous source turn anchor their destination (`awaiting`). An ambiguous
+/// delayed chunk stays unassigned; it must not become another person's statement. Individual
+/// streams without diarization retain their sequential source/translation handling.
 ///
 /// A sentence's language is the one most of its syllables were said in, not its first word's: "Dạ,
 /// 王总，我们下周一确认订单" is Chinese, and "OK，那我们下周一确认" too.
@@ -216,6 +218,9 @@ struct SonioxTranscript {
     let target: String
     /// Cut by speaker, language and sentence as it is said (see above).
     var splits = false
+    /// A continuous room has trustworthy finalized speaker IDs. Keep every speaker's turn, even
+    /// a brief interjection, and use translation speaker metadata instead of guessing its owner.
+    var diarized = false
     private var settled = Sentence()
     private var guess = Sentence()
     /// `splits`: settled words of another speaker in the middle of a sentence, not yet three
@@ -234,6 +239,12 @@ struct SonioxTranscript {
     private var awaitingGuess = ""
     private var awaitingGuessNumber = 0
     private var awaitingGuessCovered: Int?
+    private var speakerGuesses: [Int: (text: String, covered: Int?)] = [:]
+    private var guessedSpeakers: Set<String> = []
+    /// Once a translation has an unambiguous source turn, later chunks of that speaker can follow
+    /// it across response frames. A new source turn by that speaker invalidates the association.
+    private var sourceBySpeaker: [String: Int] = [:]
+    private var translationBySpeaker: [String: Int] = [:]
     /// The sentence of the words settled last (0: none yet): the next settled piece of translation is its.
     private var owner = 0
     private var nextNumber = 1
@@ -257,6 +268,7 @@ struct SonioxTranscript {
         for (language, count) in guess.syllables { sentence.syllables[language, default: 0] += count }
         sentence.language = Self.majority(sentence.syllables, first: sentence.language.isEmpty ? guess.language : sentence.language)
         if sentence.speaker.isEmpty { sentence.speaker = guess.speaker }
+        if hasMixedSpeakers { sentence.speaker = "" }
         if sentence.startMs == nil { sentence.startMs = guess.startMs }
         if let end = guess.endMs { sentence.endMs = end }
         return sentence
@@ -269,27 +281,34 @@ struct SonioxTranscript {
         guess = Sentence()
         awaitingGuess = ""
         awaitingGuessCovered = nil
+        speakerGuesses = [:]
+        guessedSpeakers = []
         released = []
         /// A guessed word came in this message: guessed translation after it is of the words being said.
         var guessing = false
         /// Where the last word of this message ends: a piece of translation after it has come for it.
         var saidEnd: Int?
+        var messageSources: Set<Int> = []
         for token in tokens {
             if token.endsSentence {
+                guard token.isFinal else { continue }
                 if splits { endSpoken(fin: token.isFin, into: &finished) } else { ended = true }
                 continue
             }
             if token.isTranslation {
-                addTranslation(token, guessing: guessing, after: saidEnd)
+                if diarized { addSpeakerTranslation(token, sources: messageSources, after: saidEnd) }
+                else { addTranslation(token, guessing: guessing, after: saidEnd) }
                 continue
             }
             if let end = token.endMs { saidEnd = end }
-            if token.isFinal, let end = token.endMs { settledEnd = Double(end) / 1000 }
+            if token.isFinal, let end = token.endMs { settledEnd = max(settledEnd ?? 0, Double(end) / 1000) }
             if splits {
                 if token.isFinal {
                     settleSplit(token, into: &finished)
+                    messageSources.insert(owner)
                 } else {
                     Self.add(token, to: &guess)
+                    if !token.speaker.isEmpty { guessedSpeakers.insert(token.speaker) }
                     guessing = true
                 }
                 continue
@@ -322,13 +341,26 @@ struct SonioxTranscript {
                 preview.translation += awaitingGuess
                 Self.cover(&preview, to: awaitingGuessCovered)
             }
+            if let pending = speakerGuesses[sentence.number] {
+                preview.translation += pending.text
+                Self.cover(&preview, to: pending.covered)
+            }
             preview.translation = preview.translation.trimmingCharacters(in: .whitespacesAndNewlines)
             return preview
         }
     }
 
     /// Something shown is Soniox's guess (words or translation): a message without it takes it back.
-    var showsGuess: Bool { !guess.isEmpty || !awaitingGuess.isEmpty }
+    var showsGuess: Bool { !guess.isEmpty || !awaitingGuess.isEmpty || !speakerGuesses.isEmpty }
+
+    /// Guessed speaker labels can change. A provisional caption spanning several people is shown
+    /// without a speaker label and is never handed to GPT as one person's sentence.
+    var hasMixedSpeakers: Bool {
+        guard diarized else { return false }
+        var speakers = guessedSpeakers
+        if !settled.text.isEmpty, !settled.speaker.isEmpty { speakers.insert(settled.speaker) }
+        return speakers.count > 1
+    }
 
     /// Words of the sentence being said are still Soniox's guess: its speaker goes on (or someone else
     /// begins). A pause is not ended until they settle: ended with them, the words came again as the
@@ -367,7 +399,7 @@ struct SonioxTranscript {
             kept.translation = settledTranslation.trimmingCharacters(in: .whitespacesAndNewlines)
             kept.coveredMs = settledCovered
             awaiting.append(kept)
-            while awaiting.count > 2 { awaiting.removeFirst() }
+            while awaiting.count > (diarized ? 16 : 2) { awaiting.removeFirst() }
         }
         return sentence
     }
@@ -376,6 +408,7 @@ struct SonioxTranscript {
     /// session is gone, and the sound of those words is sent again to the next one.
     mutating func finishSettled() -> Sentence? {
         guess = Sentence()
+        guessedSpeakers = []
         return finish()
     }
 
@@ -383,6 +416,17 @@ struct SonioxTranscript {
     /// language, a long speech's full stop), or wait to tell a word or two of another speaker.
     private mutating func settleSplit(_ token: SonioxToken, into finished: inout [Sentence]) {
         let wordless = !token.text.contains(where: { $0.isLetter || $0.isNumber })
+        if diarized {
+            let changedSpeaker = !wordless && !settled.text.isEmpty && !settled.speaker.isEmpty
+                && !token.speaker.isEmpty && token.speaker != settled.speaker
+            if changedSpeaker || startsAnotherLanguage(token) {
+                if let sentence = finish() { finished.append(sentence) }
+            }
+            ended = false
+            settle(token)
+            if endsLongSpeech(token), let sentence = finish() { finished.append(sentence) }
+            return
+        }
         if !switching.isEmpty {
             if token.speaker == switching[0].speaker || wordless { return hold(token, into: &finished) }
             if token.speaker.isEmpty || token.speaker == settled.speaker {
@@ -463,8 +507,14 @@ struct SonioxTranscript {
         Self.add(token, to: &settled)
         // Settled words of this sentence: what came before them, translations too, is settled.
         owner = settled.number
-        released += awaiting
-        awaiting = []
+        if diarized, !token.speaker.isEmpty, sourceBySpeaker[token.speaker] != settled.number {
+            sourceBySpeaker[token.speaker] = settled.number
+            translationBySpeaker[token.speaker] = nil
+        }
+        if !diarized {
+            released += awaiting
+            awaiting = []
+        }
     }
 
     /// Another language after a sentence or a clause of some length. A foreign word inside a
@@ -493,6 +543,48 @@ struct SonioxTranscript {
     private static let clauseEnds = ".?!。？！…,，、;；:："
     /// Syllables another speaker says in the middle of a sentence before it is theirs.
     private static let switchSyllables = 3
+
+    /// Translated tokens have no source timestamps, and chunks need not align one for one. A
+    /// delayed translation may belong to an earlier speaker. Only use an unambiguous speaker or
+    /// one source turn in this message; otherwise keep the original caption without guessing.
+    private mutating func addSpeakerTranslation(_ token: SonioxToken, sources: Set<Int>, after saidEnd: Int?) {
+        var candidates = awaiting
+        if !current.text.isEmpty { candidates.append(current) }
+        if !token.speaker.isEmpty {
+            candidates = candidates.filter { $0.speaker == token.speaker }
+        }
+        let inMessage = candidates.filter { sources.contains($0.number) }
+        if inMessage.count == 1 {
+            candidates = inMessage
+        } else if !token.speaker.isEmpty, let anchored = translationBySpeaker[token.speaker],
+                  sourceBySpeaker[token.speaker] == anchored {
+            candidates = candidates.filter { $0.number == anchored }
+        }
+        guard candidates.count == 1, let sentence = candidates.first else { return }
+        if !sentence.speaker.isEmpty { translationBySpeaker[sentence.speaker] = sentence.number }
+        // Source timestamps belong to their own turn, never to the last other speaker in this
+        // response. A final translation cannot claim to cover source words still provisional.
+        let covered = sentence.number == settled.number
+            ? (token.isFinal ? settled.endMs : guess.endMs ?? settled.endMs) : sentence.endMs
+        if sentence.number == settled.number {
+            if token.isFinal {
+                guard !settled.text.isEmpty else { return }
+                settled.translation += token.text
+                Self.cover(&settled, to: covered)
+            } else {
+                guess.translation += token.text
+                Self.cover(&guess, to: covered)
+            }
+        } else if let index = awaiting.firstIndex(where: { $0.number == sentence.number }) {
+            if token.isFinal {
+                awaiting[index].translation += token.text
+                Self.cover(&awaiting[index], to: covered)
+            } else {
+                let old = speakerGuesses[sentence.number]?.text ?? ""
+                speakerGuesses[sentence.number] = (old + token.text, covered)
+            }
+        }
+    }
 
     /// A piece of translation: of the words just before it. A settled piece follows the words settled
     /// last (`owner`), which may be a sentence already cut; a guessed one, the words guessed before it
@@ -583,6 +675,7 @@ struct MyVoiceFilter {
     private var theirs: [String: Int] = [:]
     /// The last settled word was taken out: the settled translation after it goes too.
     private var droppingSettled = false
+    private var droppingSpeaker: [String: Bool] = [:]
     /// Sound around a turn that is still the user's: the button pressed a moment after they began,
     /// and how far Soniox's times are off.
     static let margin = 0.3
@@ -604,6 +697,7 @@ struct MyVoiceFilter {
         mine = [:]
         theirs = [:]
         droppingSettled = false
+        droppingSpeaker = [:]
     }
 
     /// The room's tokens without the user's words said in their turns, and the translation of those
@@ -619,10 +713,14 @@ struct MyVoiceFilter {
             if token.endsSentence {
                 kept.append(token)
             } else if token.isTranslation {
-                if !dropping { kept.append(token) }
+                let own = token.speaker.isEmpty ? dropping : droppingSpeaker[token.speaker] ?? dropping
+                if !own { kept.append(token) }
             } else {
                 dropping = isMine(token, origin: origin)
-                if token.isFinal { droppingSettled = dropping }
+                if token.isFinal {
+                    droppingSettled = dropping
+                    if !token.speaker.isEmpty { droppingSpeaker[token.speaker] = dropping }
+                }
                 if !dropping { kept.append(token) }
             }
         }

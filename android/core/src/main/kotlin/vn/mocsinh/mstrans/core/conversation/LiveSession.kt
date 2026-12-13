@@ -31,7 +31,8 @@ sealed class LiveEvent {
         fun parse(text: String): LiveEvent? {
             val o = parseObject(text) ?: return null
             return when (o["type"].str()) {
-                "session.created" -> Ready
+                // The session took the language and the transcription asked for (as the iPhone and Windows apps).
+                "session.updated" -> Ready
                 "session.closed" -> Closed
                 "session.input_transcript.delta" -> o["delta"].str()?.let { Source(it) }
                 "session.output_transcript.delta" -> o["delta"].str()?.let { Target(it) }
@@ -51,8 +52,13 @@ sealed class LiveEvent {
         fun appendMessage(pcm: ByteArray): String =
             "{\"type\":\"session.input_audio_buffer.append\",\"audio\":\"" + Base64.getEncoder().encodeToString(pcm) + "\"}"
 
+        /**
+         * The language to translate into, and what was said written down too (`gpt-realtime-whisper`): without
+         * it a caption has no words of its own, and GPT cannot translate it again. The same as the iPhone app's.
+         */
         fun languageMessage(code: String): String =
-            "{\"type\":\"session.update\",\"session\":{\"audio\":{\"output\":{\"language\":\"$code\"}}}}"
+            "{\"type\":\"session.update\",\"session\":{\"audio\":{\"input\":{\"transcription\":{\"model\":\"gpt-realtime-whisper\"}}," +
+                "\"output\":{\"language\":\"$code\"}}}}"
 
         const val CLOSE_MESSAGE = "{\"type\":\"session.close\"}"
     }
@@ -67,9 +73,11 @@ class LiveSession(
     private val apiKey: String,
     val language: String,
     private val scope: CoroutineScope,
-    private val url: String = "wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate",
+    private val url: String = URL,
 ) {
     companion object {
+        const val URL = "wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate"
+
         /** The languages OpenAI's live translation can speak (any of 70 can be heard). */
         val outputLanguages = setOf("vi", "en", "zh", "ja", "ko", "es", "pt", "fr", "de", "ru", "it", "hi", "id")
 

@@ -63,7 +63,14 @@ public sealed class QuickInsertService : IQuickInsertService
 			return QuickInsertResult.Unsupported;
 		}
 		token.ThrowIfCancellationRequested();
-		if (capture.Origin == ChatTextOrigin.DraftCopy)
+		// Replacing the ValuePattern would turn rich @tags into plain text. Only a complete
+		// draft can use the verified edit-around path; a selection may start inside a native tag.
+		bool mentions = MentionText.HasMention(capture.SurfaceText);
+		if (mentions && capture.Origin == ChatTextOrigin.Selection)
+		{
+			return QuickInsertResult.MentionChanged;
+		}
+		if (capture.Origin == ChatTextOrigin.DraftCopy || (mentions && capture.Origin == ChatTextOrigin.Draft))
 		{
 			return await DraftKeys.ReplaceAsync(capture.SurfaceText, replacement, () => ChatWindows.GetForegroundWindow() == capture.Chat.Handle && ChatWindows.IsCurrent(capture.Chat), token, capture.Chat.AppId);
 		}
@@ -165,7 +172,7 @@ public sealed class QuickInsertService : IQuickInsertService
 					KeyEvent(86, up: true),
 					KeyEvent(17, up: true)
 				};
-				return (SendInput((uint)array.Length, array, Marshal.SizeOf<KeyboardEvent>()) != (uint)array.Length) ? QuickInsertResult.Failed : QuickInsertResult.Replaced;
+				return DraftKeys.SendPasteShortcut() ? QuickInsertResult.Replaced : QuickInsertResult.Failed;
 			}
 			}
 		}

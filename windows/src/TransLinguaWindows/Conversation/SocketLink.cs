@@ -61,6 +61,7 @@ public sealed class SocketLink
 	private long _queued;
 	private int _ended;
 	private TimeSpan _grace;
+	private readonly TaskCompletionSource _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
 	private volatile bool _canceled;
 	private volatile string? _failure;
 
@@ -89,6 +90,13 @@ public sealed class SocketLink
 	{
 		_grace = grace;
 		_outgoing.Writer.TryComplete();
+	}
+
+	/// <summary>The service confirmed its final response: complete the closing handshake immediately.</summary>
+	public void Finish()
+	{
+		_finished.TrySetResult();
+		Close(TimeSpan.Zero);
 	}
 
 	/// <summary>Drops the socket now: nothing more is sent or reported.</summary>
@@ -192,7 +200,7 @@ public sealed class SocketLink
 		}
 		if (_canceled || _failure != null) throw new OperationCanceledException(cancel);
 		// The server may still be answering what it was sent last: its last words come in meanwhile.
-		await Task.WhenAny(receive, Task.Delay(_grace, cancel)).ConfigureAwait(false);
+		await Task.WhenAny(receive, _finished.Task, Task.Delay(_grace, cancel)).ConfigureAwait(false);
 		if (receive.IsCompleted) return;
 		using var close = new CancellationTokenSource(TimeSpan.FromSeconds(1));
 		try { await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, close.Token).ConfigureAwait(false); }

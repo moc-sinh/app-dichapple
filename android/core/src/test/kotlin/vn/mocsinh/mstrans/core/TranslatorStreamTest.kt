@@ -265,7 +265,7 @@ class TranslatorStreamTest {
     }
 
     @Test
-    fun lunaWritesItsNotesFirstAndNothingOfThemIsShown() = runBlocking {
+    fun legacyNotesInAStreamNeverLeakIntoTheTranslation() = runBlocking {
         val notes = "User = em (I), partner = anh (you). \"2tr5\" = 2,500,000 VND; thứ 6 = Friday; chưa = not yet \\ {braces}"
         val output = buildJsonObject {
             put(Prompt.NOTES_KEY, notes)
@@ -286,13 +286,33 @@ class TranslatorStreamTest {
             assertTrue(texts.isNotEmpty() && texts.none { it.contains("User =") || it.contains("braces") }, "notes never shown: $texts")
             assertTrue(texts.all { "Hi, we have not received the 2,500,000 VND yet.".startsWith(it) }, "only the translation: $texts")
             assertEquals(listOf(true), heard.events.filter { it.second }.map { it.second })
-            // The schema asks for the notes, then the translation, then its meaning check.
+            // High reasoning no longer requests visible working notes; old-shaped responses remain safely parsed.
             val body = server.takeRequest().body.readUtf8()
             val schema = parseObject(body)!!["text"].obj()!!["format"].obj()!!["schema"].obj()!!
-            assertEquals(listOf(Prompt.NOTES_KEY, "translation", Prompt.MEANING_KEY), schema["required"].arr()!!.map { it.str() })
-            assertTrue(body.indexOf("\"${Prompt.NOTES_KEY}\":") < body.indexOf("\"translation\":"), body)
+            assertEquals(listOf("translation", Prompt.MEANING_KEY), schema["required"].arr()!!.map { it.str() })
+            assertEquals("high", parseObject(body)!!["reasoning"].obj()!!["effort"].str())
         } finally {
             server.shutdown()
+        }
+    }
+
+    @Test
+    fun highReasoningNeverMarksAnIncompleteOrDisconnectedTranslationInsertable() = runBlocking {
+        val incomplete = stream(events(both, end = "response.incomplete", status = "incomplete"))
+        val body = events(both)
+        val cut = body.indexOf("event: response.completed")
+        for (response in listOf(incomplete, dropped(body, cut))) {
+            val server = MockWebServer()
+            server.enqueue(response)
+            server.start()
+            try {
+                val luna = Translator("sk-test", TranslationModel.LUNA, Settings(MemoryStore()), server.url("/v1/responses").toString())
+                val heard = Heard()
+                assertFailsWith<TranslateError> { luna.outgoing(heard) }
+                assertTrue(heard.events.isNotEmpty(), "visible progress is allowed")
+                assertTrue(heard.events.none { it.second }, "no insertable result before response.completed")
+                assertEquals(1, server.requestCount, "a closed field followed by a failure is not silently retried")
+            } finally { server.shutdown() }
         }
     }
 

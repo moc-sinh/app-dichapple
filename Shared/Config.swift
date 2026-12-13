@@ -50,6 +50,10 @@ enum TranslationModel: String, CaseIterable {
         case .luna: return "none"
         }
     }
+
+    /// Written messages can wait for a careful interpretation. Live speech keeps its existing
+    /// low-latency effort above, independently of the keyboard's quality setting.
+    var textReasoningEffort: String { self == .luna ? "high" : reasoningEffort }
 }
 
 /// How formal outgoing messages sound.

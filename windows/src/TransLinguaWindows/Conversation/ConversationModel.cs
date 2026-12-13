@@ -129,6 +129,7 @@ public sealed partial class ConversationModel : IDisposable
 
 		public string Id { get; }
 		public long At { get; }
+		public Meeting.Line? RecordedLine { get; set; }
 		/// <summary>Said by the user with the Tôi nói button (translated and read aloud).</summary>
 		public bool Mine { get; }
 		/// <summary>What it was spoken in ("vi", "zh"…), empty until known.</summary>
@@ -1108,8 +1109,14 @@ public sealed partial class ConversationModel : IDisposable
 		if (entry == null || entry.Text.Length == 0) return;
 		var line = new Meeting.Line(entry.At, entry.Mine, entry.Language, entry.Text, entry.Translation, entry.Target,
 			entry.Speaker.Length == 0 ? null : entry.Speaker);
-		int index = _meeting.Lines.FindLastIndex(it => it.At <= line.At);
-		_meeting.Lines.Insert(index < 0 ? 0 : index + 1, line);
+		int recorded = entry.RecordedLine == null ? -1 : _meeting.Lines.IndexOf(entry.RecordedLine);
+		if (recorded >= 0) _meeting.Lines[recorded] = line;
+		else
+		{
+			int index = _meeting.Lines.FindLastIndex(it => it.At <= line.At);
+			_meeting.Lines.Insert(index < 0 ? 0 : index + 1, line);
+		}
+		entry.RecordedLine = line;
 		BillLive();
 		_store.Save(_meeting);
 	}

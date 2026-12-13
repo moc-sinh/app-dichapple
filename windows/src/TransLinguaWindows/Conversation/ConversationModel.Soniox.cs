@@ -42,7 +42,7 @@ public sealed partial class ConversationModel
 	private readonly Dictionary<bool, double> _replayFrom = new();
 	/// <summary>
 	/// Listening stopped with Soniox: its sessions settle what they heard, and their last words and
-	/// translations still come in, two seconds at most. The sides whose sessions have answered.
+	/// translations still come in until finished, bounded by ten seconds. The sides whose sessions have answered.
 	/// </summary>
 	private bool _draining;
 	private readonly HashSet<bool> _settledAll = new();
@@ -178,8 +178,8 @@ public sealed partial class ConversationModel
 	}
 
 	/// <summary>
-	/// Listening stopped: Soniox settles now what it heard (its last words and their translation come in),
-	/// and the sessions are closed once both have answered, or after two seconds.
+	/// Listening stopped: end audio with an empty text frame and retain both transcripts until the
+	/// service confirms finished, with a bounded drain for a lost connection.
 	/// </summary>
 	private void DrainSoniox()
 	{
@@ -188,12 +188,14 @@ public sealed partial class ConversationModel
 		_settledAll.Clear();
 		foreach ((bool fromOthers, SonioxSession? session) in new[] { (true, _sonioxToVietnamese), (false, _sonioxToPartner) })
 		{
-			if (session != null && session.IsOpen) session.Settle(); else _drained.Add(fromOthers);
+			if (session != null && session.IsOpen) session.Close(); else _drained.Add(fromOthers);
 		}
 		_drainJob?.Cancel();
 		_drainJob = Launch(async token =>
 		{
-			await Delay(2000, token);
+			await Delay(10000, token);
+			if (_draining && _drained.Count < 2)
+				Problem = "Soniox chưa xác nhận hết phần âm thanh cuối. Nội dung đã nhận được giữ lại; hãy kiểm tra câu cuối.";
 			EndDrain();
 		});
 		if (_drained.Count == 2) EndDrain();
@@ -208,7 +210,7 @@ public sealed partial class ConversationModel
 		_drainJob = null;
 		foreach (bool fromOthers in new[] { true, false })
 		{
-			if (_transcripts.TryGetValue(fromOthers, out SonioxTranscript? transcript) && transcript.Finish() is { } sentence)
+			if (_transcripts.TryGetValue(fromOthers, out SonioxTranscript? transcript) && transcript.FinishSettled() is { } sentence)
 				FinishSentence(sentence, fromOthers);
 		}
 		foreach (Caption current in _captions.Values.ToList()) FinishCaption(current.Id);
@@ -338,12 +340,12 @@ public sealed partial class ConversationModel
 	}
 
 	/// <summary>
-	/// Each sentence Soniox finishes is translated again by GPT (an OpenAI key is there), so sentences
-	/// are cut by speaker and language as they are said (see `SonioxTranscript.Splits`).
+	/// When an OpenAI key is present, finalized sentences keep the existing GPT refinement.
+	/// Speaker separation is enabled for Soniox-only meetings too.
 	/// </summary>
 	private bool SonioxUsesGpt => !string.IsNullOrEmpty(_apiKey);
 
-	private SonioxTranscript NewTranscript(string target) => new(target) { Splits = SonioxUsesGpt };
+	private SonioxTranscript NewTranscript(string target) => new(target) { Splits = true };
 
 	private void Soniox(SonioxEvent sonioxEvent, SonioxSession session)
 	{
@@ -358,6 +360,11 @@ public sealed partial class ConversationModel
 				if (fromOthers) NoteProcessed(processed.FinalMs, processed.TotalMs);
 				break;
 			case SonioxEvent.Finished:
+				if (_draining)
+				{
+					_drained.Add(fromOthers);
+					if (_drained.Count == 2) EndDrain();
+				}
 				break;
 			case SonioxEvent.Failed failed:
 				switch (failed.Code)
@@ -414,16 +421,9 @@ public sealed partial class ConversationModel
 			Remove(caption.Id);
 		}
 		if (fromOthers) TranslateAhead();
-		// Stopped: this side has answered once all it heard is settled and nothing of it is left.
-		if (_draining)
-		{
-			if (tokens.Any(token => token.IsFin)) _settledAll.Add(fromOthers);
-			if (_settledAll.Contains(fromOthers) && transcript.Current.Text.Length == 0)
-			{
-				_drained.Add(fromOthers);
-				if (_drained.Count == 2) EndDrain();
-			}
-		}
+		// <fin> can precede delayed translation tokens. Only finished:true or a closed
+		// connection completes draining; keep accepting the remaining final response.
+
 	}
 
 	private void SonioxClosed(SonioxSession session, bool fromOthers)
@@ -765,6 +765,12 @@ public sealed partial class ConversationModel
 			if (_ahead.Remove(id, out Ahead? state)) state.Job?.Cancel();
 			if (language.Length > 0) Update(id, it => it.Language = language);
 			FinishCaption(id);
+			if (!SonioxUsesGpt)
+			{
+				if (!_sonioxEntries.TryGetValue(fromOthers, out var retained)) _sonioxEntries[fromOthers] = retained = new();
+				retained[sentence.Number] = id;
+				while (retained.Count > 32) retained.Remove(retained.Keys.Min());
+			}
 			Entry? kept = Find(id);
 			if (kept == null || kept.State != ConversationEntryState.Done || kept.Translation.Length == 0) return;
 			if (kept.Mine || ReadAloud) SayOnce(kept);
@@ -898,13 +904,13 @@ public sealed partial class ConversationModel
 	{
 		foreach (SonioxTranscript.Sentence preview in previews)
 		{
-			if (preview.Translation.Length == 0) continue;
 			if (!_sonioxEntries.TryGetValue(fromOthers, out var numbers) || !numbers.TryGetValue(preview.Number, out string? id)) continue;
 			Entry? entry = Find(id);
-			if (entry == null || entry.State != ConversationEntryState.Translating) continue;
+			if (entry == null || (entry.State != ConversationEntryState.Translating && (SonioxUsesGpt || entry.State != ConversationEntryState.Done))) continue;
 			string translation = fromOthers ? ShownTranslation(id, preview) : preview.Translation;
 			if (entry.Translation == translation) continue;
 			Update(id, it => it.Translation = translation);
+			if (!SonioxUsesGpt && entry.State == ConversationEntryState.Done) Record(id);
 			NoteHeard(id, preview, fromOthers);
 		}
 	}

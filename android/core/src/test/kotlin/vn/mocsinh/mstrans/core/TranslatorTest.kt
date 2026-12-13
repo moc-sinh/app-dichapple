@@ -49,7 +49,7 @@ class TranslatorTest {
     }
 
     @Test
-    fun lunaGetsWorkingNotesOnlyForTheUsersOwnMessages() = runBlocking {
+    fun lunaUsesHighReasoningForTextWithoutVisibleWorkingNotes() = runBlocking {
         val server = MockWebServer()
         server.enqueue(MockResponse().setBody(answer("""{"notes":"em = I; T6 = Friday","translation":"See you Friday","translation_back_vi":"Hẹn anh thứ Sáu"}""")))
         server.enqueue(MockResponse().setBody(answer("""{"translation":"Hẹn gặp anh thứ Sáu"}""")))
@@ -64,9 +64,10 @@ class TranslatorTest {
         assertEquals("Hẹn anh thứ Sáu", mine.meaning)
         val body = server.takeRequest().body.readUtf8()
         val schema = Json.parseToJsonElement(body).jsonObject["text"]!!.jsonObject["format"]!!.jsonObject["schema"]!!.jsonObject
-        assertEquals("""["notes","translation","translation_back_vi"]""", schema["required"].toString())
-        assertTrue(body.indexOf("\"notes\":") < body.indexOf("\"translation\":"), body)
-        assertTrue(body.contains("at most 40 words"), "what the notes hold")
+        assertEquals("""["translation","translation_back_vi"]""", schema["required"].toString())
+        assertEquals("\"high\"", Json.parseToJsonElement(body).jsonObject["reasoning"]!!.jsonObject["effort"].toString())
+        assertTrue(!body.contains("\"notes\""), "working notes are no longer requested")
+        assertTrue(body.contains("16000"), "reasoning and translation share a sufficient output budget")
 
         // The partner's message into Vietnamese, and Sol: no notes.
         luna.translate("See you Friday", Language.vietnamese)
@@ -77,10 +78,23 @@ class TranslatorTest {
     }
 
     @Test
+    fun speechKeepsLowLatencyReasoning() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody(answer("""{"translation":"Please send the quote."}""")))
+        server.start()
+        try {
+            val translator = Translator("k", TranslationModel.LUNA, settings(), server.url("/v1/responses").toString())
+            translator.translateSpoken("Anh gửi em báo giá nhé", Language.named("en")!!, SpokenContext())
+            val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertEquals("\"none\"", body["reasoning"]!!.jsonObject["effort"].toString())
+        } finally { server.shutdown() }
+    }
+
+    @Test
     fun promptsForVietnameseChatLaoAndKhmer() {
         val english = Prompt.outgoing(Language.named("en")!!, settings())
         for (rule in listOf("thứ Sáu (thứ 6, T6) = Friday", "\"2tr5\" = 2,500,000", "chưa is \"not yet\"", "Anh gửi em báo giá nhé",
-                "15/12 = 15 December", "lít or xị = 100,000", "fill it first")) {
+                "15/12 = 15 December", "lít or xị = 100,000", "Meaning takes priority over elegance")) {
             assertTrue(english.contains(rule), "outgoing prompt has: $rule")
         }
         val lao = Prompt.outgoing(Language.named("lo")!!, settings())

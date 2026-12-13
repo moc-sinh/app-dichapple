@@ -430,6 +430,8 @@ class ConversationModel(
     var appVersion = "?"
     /** Where Soniox is reached (a test's own server, in a test). */
     var sonioxUrl = SonioxSession.URL
+    /** Where Dịch liền is reached (a test's own server, in a test). */
+    var liveUrl = LiveSession.URL
 
     private fun changed() {
         onChange?.invoke()
@@ -557,6 +559,7 @@ class ConversationModel(
     var meeting = Meeting(topic = topic.ifEmpty { null })
         private set
 
+    private val recordedLines = HashMap<String, Meeting.Line>()
     private var listener: Listener? = null
     private var apiKey: String? = null
     private var wantsToTalk = false
@@ -866,6 +869,7 @@ class ConversationModel(
         billLive()
         meetings.save(meeting)
         meeting = Meeting(topic = topic.ifEmpty { null })
+        recordedLines.clear()
         entries.clear()
         heardTimes.clear()
         for (state in ahead.values) state.job?.cancel()
@@ -1184,8 +1188,13 @@ class ConversationModel(
         if (entry.text.isEmpty()) return
         val line = Meeting.Line(entry.at, entry.mine, entry.language, entry.text, entry.translation, entry.target,
             entry.speaker.ifEmpty { null })
-        val index = meeting.lines.indexOfLast { it.at <= line.at }.let { if (it < 0) 0 else it + 1 }
-        meeting.lines.add(index, line)
+        val old = recordedLines[id]
+        val oldIndex = if (old == null) -1 else meeting.lines.indexOfFirst { it === old }
+        if (oldIndex >= 0) meeting.lines[oldIndex] = line else {
+            val index = meeting.lines.indexOfLast { it.at <= line.at }.let { if (it < 0) 0 else it + 1 }
+            meeting.lines.add(index, line)
+        }
+        recordedLines[id] = line
         billLive()
         meetings.save(meeting)
     }
@@ -1476,7 +1485,7 @@ class ConversationModel(
 
     private fun makeSession(code: String): LiveSession? {
         val apiKey = apiKey ?: return null
-        val session = LiveSession(apiKey, code, scope)
+        val session = LiveSession(apiKey, code, scope, liveUrl)
         session.onEvent = { live(it, session) }
         session.open()
         return session
@@ -1517,18 +1526,18 @@ class ConversationModel(
 
     /**
      * Listening stopped: Soniox settles now what it heard (its last words and their translation come in),
-     * and the sessions are closed once both have answered, or after two seconds.
+     * and the sessions are closed once both return finished:true, or after a bounded ten-second drain.
      */
     private fun drainSoniox() {
         if (!draining) return
         drained.clear()
         settledAll.clear()
         for ((fromOthers, session) in listOf(true to sonioxToVietnamese, false to sonioxToPartner)) {
-            if (session != null && session.isOpen) session.finalize() else drained.add(fromOthers)
+            if (session != null && session.isOpen) session.finish() else drained.add(fromOthers)
         }
         drainJob?.cancel()
         drainJob = scope.launch {
-            delay(2000)
+            delay(10_000)
             endDrain()
         }
         if (drained.size == 2) endDrain()
@@ -1540,13 +1549,27 @@ class ConversationModel(
         draining = false
         drainJob?.cancel()
         drainJob = null
-        for (fromOthers in listOf(true, false)) transcripts[fromOthers]?.finish()?.let { finishSentence(it, fromOthers) }
+        for (fromOthers in listOf(true, false)) finishSonioxSettled(fromOthers)
         for (current in captions.values.toList()) finishCaption(current.id)
         captions.clear()
         closeSoniox()
         billLive()
         meetings.save(meeting)
         changed()
+    }
+
+    /** On drain/close only settled words may enter the minutes; remove a provisional-only row. */
+    private fun finishSonioxSettled(fromOthers: Boolean) {
+        val transcript = transcripts[fromOthers] ?: return
+        val sentence = transcript.finishSettled()
+        if (sentence != null) finishSentence(sentence, fromOthers) else {
+            val caption = captions.remove(fromOthers)
+            if (caption != null && entries.firstOrNull { it.id == caption.id }?.state == State.Hearing) {
+                heardTimes.remove(caption.id)
+                remove(caption.id)
+            }
+        }
+        showPreviews(transcript.previews, fromOthers)
     }
 
     /**
@@ -1870,7 +1893,7 @@ class ConversationModel(
         val key = settings.sonioxKey ?: return null
         val room = target == Language.vietnamese.code
         val partner = SonioxEvent.code(partnerLanguage)
-        val hints = if (room) listOf(partner, Language.vietnamese.code) else listOf(Language.vietnamese.code)
+        val hints = if (room) listOf(partner, "vi", "en", "zh").distinct() else listOf(Language.vietnamese.code)
         // The trade's terms in the partners' language: theirs to hear in the room, the user's Vietnamese in theirs.
         val session = SonioxSession(key, target, hints, settings.glossary, scope, speakers = room, about = sonioxAbout, url = sonioxUrl,
             extra = if (trade) Trade.pairs(if (room) partner else target) else emptyList())
@@ -1932,7 +1955,7 @@ class ConversationModel(
      */
     private val sonioxUsesGPT: Boolean get() = !apiKey.isNullOrEmpty()
 
-    private fun newTranscript(target: String) = SonioxTranscript(target).also { it.splits = sonioxUsesGPT }
+    private fun newTranscript(target: String) = SonioxTranscript(target).also { it.splits = true }
 
     private fun soniox(event: SonioxEvent, session: SonioxSession) {
         if (session !== sonioxToVietnamese && session !== sonioxToPartner) return
@@ -1964,17 +1987,16 @@ class ConversationModel(
                     }
                 }
                 if (fromOthers) translateAhead()
-                // Stopped: this side has answered once all it heard is settled and nothing of it is left.
-                if (draining) {
-                    if (event.tokens.any { it.isFin }) settledAll.add(fromOthers)
-                    if (fromOthers in settledAll && transcript.current.text.isEmpty()) {
-                        drained.add(fromOthers)
-                        if (drained.size == 2) endDrain()
-                    }
-                }
+                // A manual-finalization token is not end-of-stream. Stop waits for finished:true;
+                // translations can arrive after <fin>.
+
             }
             is SonioxEvent.Processed -> if (fromOthers) noteProcessed(event.finalMs, event.totalMs)
-            SonioxEvent.Finished -> Unit
+            SonioxEvent.Finished -> if (draining) {
+                finishSonioxSettled(fromOthers)
+                drained.add(fromOthers)
+                if (drained.size == 2) endDrain()
+            }
             is SonioxEvent.Failed -> when (event.code) {
                 401 -> {
                     problem = "Key Soniox không dùng được. Kiểm tra lại trong Cài đặt › Soniox."
@@ -2268,6 +2290,11 @@ class ConversationModel(
         ahead[id]?.asks?.takeIf { it > 0 }?.let { note += " · hỏi GPT dịch trước $it lần" }
         log(id, note)
         val language = if (sentence.text.isEmpty()) sentence.language else language(sentence.text, sentence.language)
+        // Keep the bounded sentence map even without GPT: Soniox may translate a completed turn
+        // after the next speaker's original words have already appeared.
+        val sentenceEntries = sonioxEntries.getOrPut(fromOthers) { HashMap() }
+        sentenceEntries[sentence.number] = id
+        sentenceEntries.keys.removeAll { it < sentence.number - 16 }
         // A Vietnamese speaker in the room is shown as they said it.
         if (!sonioxUsesGPT || sentence.text.isEmpty() || (fromOthers && language == Language.vietnamese.code)) {
             heardTimes.remove(id)
@@ -2370,14 +2397,17 @@ class ConversationModel(
      */
     private fun showPreviews(previews: List<SonioxTranscript.Sentence>, fromOthers: Boolean) {
         for (preview in previews) {
-            if (preview.translation.isEmpty()) continue
             val id = sonioxEntries[fromOthers]?.get(preview.number) ?: continue
             val entry = entries.firstOrNull { it.id == id } ?: continue
-            if (entry.state != State.Translating) continue
-            val translation = if (fromOthers) shownTranslation(id, preview) else preview.translation
+            val liveOnly = !sonioxUsesGPT && entry.state == State.Done
+            if (entry.state != State.Translating && !liveOnly) continue
+            val translation = if (fromOthers && !liveOnly) shownTranslation(id, preview) else preview.translation
             if (entry.translation == translation) continue
             update(id) { it.translation = translation }
-            noteHeard(id, preview, fromOthers)
+            if (liveOnly) {
+                record(id)
+                if (entry.translation.isNotEmpty() && (entry.mine || readAloud)) sayOnce(entry)
+            } else noteHeard(id, preview, fromOthers)
         }
     }
 
@@ -2421,7 +2451,11 @@ class ConversationModel(
             // room's sentence ends after the quiet moment that ends a pause. Not while its words are still
             // guessed (they settle first).
             val paused = transcript?.ended == true || (fromOthers && turn && splits)
-            val wait = if (!paused || transcript?.hasGuess == true) 8000L else if (splits) PAUSE_ENDS else 2000L
+            // Group mode leaves server endpointing off for diarization. A settled full sentence can
+            // still leave the live row promptly, without forcing the server to finalize its audio.
+            val complete = splits && transcript?.hasGuess == false &&
+                SonioxTranscript.endsSentence(transcript.current.text)
+            val wait = if (complete) 650L else if (!paused || transcript?.hasGuess == true) 8000L else if (splits) PAUSE_ENDS else 2000L
             if (quiet < wait) continue
             val sentence = transcripts[fromOthers]?.finish()
             if (sentence != null) {

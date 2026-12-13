@@ -418,7 +418,6 @@ final class ConversationModel {
     /// translations still come in, two seconds at most (they were lost when the sessions closed at
     /// once). The sides whose sessions have answered.
     private var draining = false
-    @ObservationIgnored private var settledAll: Set<Bool> = []
     @ObservationIgnored private var drained: Set<Bool> = []
     @ObservationIgnored private var drainTask: Task<Void, Never>?
     /// What each Soniox session has heard (true: the others'), cut into sentences.
@@ -459,6 +458,8 @@ final class ConversationModel {
     /// How far behind the sound sent Soniox's room session has heard, and settled, lately (seconds), for
     /// the speed log every half minute.
     @ObservationIgnored private var sonioxLags = SonioxLags()
+    /// A gap in token delivery is not a pause while the microphone still hears someone speaking.
+    @ObservationIgnored private var roomSpeechAt = Date.distantPast
 
     /// The sound sent to one side's Soniox sessions lately, a tenth of a second at a time, each with
     /// where it begins in all the sound that side was sent.
@@ -1201,8 +1202,14 @@ final class ConversationModel {
         let line = Meeting.Line(at: entry.at, mine: entry.mine, language: entry.language, text: entry.text,
                                 translation: entry.translation, target: entry.target,
                                 speaker: entry.speaker.isEmpty ? nil : entry.speaker)
-        let index = meeting.lines.lastIndex { $0.at <= line.at }.map { $0 + 1 } ?? 0
-        meeting.lines.insert(line, at: index)
+        if let index = meeting.lines.firstIndex(where: { $0.at == line.at && $0.mine == line.mine }) {
+            // A delayed Soniox translation updates this turn, rather than adding another copy of
+            // the same utterance to the saved meeting (including provisional retractions).
+            meeting.lines[index] = line
+        } else {
+            let index = meeting.lines.lastIndex { $0.at <= line.at }.map { $0 + 1 } ?? 0
+            meeting.lines.insert(line, at: index)
+        }
         billLive()
         saveMeeting(meeting)
     }
@@ -1539,18 +1546,17 @@ final class ConversationModel {
         replayFrom = [:]
     }
 
-    /// Listening stopped: Soniox settles now what it heard (its last words and their translation
-    /// come in), and the sessions are closed once both have answered, or after two seconds.
+    /// Listening stopped: an empty text frame follows queued audio. Receive through `finished`,
+    /// including delayed translations; the socket's bounded close timeout covers a lost network.
     private func drainSoniox() {
         guard draining else { return }
         drained = []
-        settledAll = []
         for (fromOthers, session) in [(true, sonioxToVietnamese), (false, sonioxToPartner)] {
-            if let session, session.isOpen { session.finalize() } else { drained.insert(fromOthers) }
+            if let session, session.isOpen { session.close() } else { drained.insert(fromOthers) }
         }
         drainTask?.cancel()
         drainTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
             guard !Task.isCancelled else { return }
             self?.endDrain()
         }
@@ -1612,6 +1618,7 @@ final class ConversationModel {
         // is its Vietnamese (Đọc lại) when no echo cancelling takes it out.
         let phoneSpeaks = playingMine > 0 || (playingAloud > 0 && !echoCancelling)
         if engine == .soniox {
+            if !mine, !phoneSpeaks, speech || audible { roomSpeechAt = Date() }
             // Without GPT, Soniox's own translation of a sentence comes after its end, which Soniox sends
             // only after a quiet moment: the room is sent silence during the user's turn, as before.
             sendOthers(phoneSpeaks || (mine && !sonioxUsesGPT) ? silent : data)
@@ -1873,6 +1880,7 @@ final class ConversationModel {
         replayFrom = [:]
         myVoice = MyVoiceFilter()
         sonioxLags = SonioxLags(since: Self.now)
+        roomSpeechAt = .distantPast
         sonioxToVietnamese = makeSoniox(target: Language.vietnamese.code)
         openSonioxPartner()
     }
@@ -1941,13 +1949,13 @@ final class ConversationModel {
         sonioxToPartner = makeSoniox(target: code)
     }
 
-    /// Each sentence Soniox finishes is translated again by GPT (an OpenAI key is there), so
-    /// sentences are cut by speaker and language as they are said (see `SonioxTranscript.splits`).
+    /// Each sentence Soniox finishes is translated again by GPT when an OpenAI key is present.
     private var sonioxUsesGPT: Bool { !(apiKey ?? "").isEmpty }
 
     private func newTranscript(target: String) -> SonioxTranscript {
         var transcript = SonioxTranscript(target: target)
-        transcript.splits = sonioxUsesGPT
+        transcript.splits = sonioxUsesGPT || target == Language.vietnamese.code
+        transcript.diarized = target == Language.vietnamese.code
         return transcript
     }
 
@@ -1964,16 +1972,6 @@ final class ConversationModel {
             let heard = fromOthers ? myVoice.filter(tokens, origin: origins[true] ?? 0) : tokens
             let finished = transcript.take(heard)
             transcripts[fromOthers] = transcript
-            // Stopped: this side has answered once all it heard is settled and nothing of it is left.
-            defer {
-                if draining {
-                    if tokens.contains(where: \.isFin) { settledAll.insert(fromOthers) }
-                    if settledAll.contains(fromOthers), transcript.current.text.isEmpty {
-                        drained.insert(fromOthers)
-                        if drained.count == 2 { endDrain() }
-                    }
-                }
-            }
             // How far the words Soniox settled are behind the sound sent to it.
             let lag = transcript.settledEnd.map { (sonioxSent[fromOthers] ?? 0) - $0 }
             for sentence in finished { finishSentence(sentence, fromOthers: fromOthers, lag: lag) }
@@ -1993,7 +1991,11 @@ final class ConversationModel {
         case .processed(let finalMs, let totalMs):
             if fromOthers { noteProcessed(finalMs: finalMs, totalMs: totalMs) }
         case .finished:
-            break
+            if let sentence = transcripts[fromOthers]?.finish() { finishSentence(sentence, fromOthers: fromOthers) }
+            if draining {
+                drained.insert(fromOthers)
+                if drained.count == 2 { endDrain() }
+            }
         case .failed(let code, let message):
             switch code {
             case 401:
@@ -2055,7 +2057,7 @@ final class ConversationModel {
                 $0.text = sentence.text
                 $0.translation = translation
                 if !sentence.language.isEmpty { $0.language = sentence.language }
-                if !speaker.isEmpty { $0.speaker = speaker }
+                $0.speaker = speaker
             }
             // When its words last changed: how long the speaker has said nothing more.
             captions[fromOthers] = (current.id, shown.text == sentence.text ? current.last : now)
@@ -2114,7 +2116,7 @@ final class ConversationModel {
     /// sentence ends there). One question at a time; Luna, the quick one, whatever the final's model.
     private func translateAhead() {
         guard running, engine == .soniox, sonioxUsesGPT, let apiKey, let caption = captions[true], var state = ahead[caption.id],
-              state.asked == nil, state.asks < Self.aheadAsks, let transcript = transcripts[true],
+              state.asked == nil, state.asks < Self.aheadAsks, let transcript = transcripts[true], !transcript.hasMixedSpeakers,
               let entry = entries.first(where: { $0.id == caption.id }), entry.state == .hearing else { return }
         let sentence = transcript.current
         let text = sentence.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2248,6 +2250,7 @@ final class ConversationModel {
     /// read aloud (the user's always, the others' with Đọc to). Without one, Soniox's is kept.
     private func finishSentence(_ sentence: SonioxTranscript.Sentence, fromOthers: Bool, lag: Double? = nil) {
         let id = showSentence(sentence, fromOthers: fromOthers)
+        sonioxEntries[fromOthers, default: [:]][sentence.number] = id
         captions[fromOthers] = nil
         // The phone's Vietnamese voice heard again through the microphone.
         let said = saidTime(sentence, fromOthers: fromOthers)
@@ -2366,12 +2369,14 @@ final class ConversationModel {
     /// Soniox's translation of the sentences GPT is still translating, as it comes (or GPT's asked ahead,
     /// while it has come further).
     private func showPreviews(_ previews: [SonioxTranscript.Sentence], fromOthers: Bool) {
-        for preview in previews where !preview.translation.isEmpty {
+        for preview in previews {
             guard let id = sonioxEntries[fromOthers]?[preview.number],
-                  let entry = entries.first(where: { $0.id == id }), entry.state == .translating else { continue }
+                  let entry = entries.first(where: { $0.id == id }),
+                  entry.state == .translating || (!sonioxUsesGPT && entry.state == .done) else { continue }
             let translation = fromOthers ? shownTranslation(id, of: preview) : preview.translation
             guard entry.translation != translation else { continue }
             update(id) { $0.translation = translation }
+            if !sonioxUsesGPT { record(id) }
             noteHeard(id, preview, fromOthers: fromOthers)
         }
     }
@@ -2401,6 +2406,7 @@ final class ConversationModel {
     /// sending words for (the connection hung): finished with what is known, after a moment.
     private func expireSentences() {
         let turn = talking || Date() < mineTailUntil
+        let roomIsQuiet = Date().timeIntervalSince(roomSpeechAt) >= Self.pauseEnds
         for (fromOthers, current) in captions {
             let quiet = Date().timeIntervalSince(current.last)
             let transcript = transcripts[fromOthers]
@@ -2408,7 +2414,8 @@ final class ConversationModel {
             // While the user speaks, the room's Soniox hears their turn and sends no end of sentence:
             // the room's sentence ends after the quiet moment that ends a pause. Not while its words are
             // still guessed (they settle first).
-            let paused = transcript?.ended == true || (fromOthers && turn && splits)
+            let paused = transcript?.ended == true
+                || (fromOthers && splits && (turn || (roomIsQuiet && transcript?.hasGuess == false)))
             let wait: Double = !paused || transcript?.hasGuess == true ? 8 : splits ? Self.pauseEnds : 2
             guard quiet >= wait else { continue }
             if let sentence = transcripts[fromOthers]?.finish() {

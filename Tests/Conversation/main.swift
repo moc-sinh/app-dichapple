@@ -496,8 +496,11 @@ do {
     check(object["audio_format"] as? String == "pcm_s16le" && object["sample_rate"] as? Int == 24_000
           && object["num_channels"] as? Int == 1, "the sound as the microphone gives it")
     check((object["translation"] as? [String: String]) == ["type": "one_way", "target_language": "vi"], "translated into Vietnamese")
-    check(object["enable_endpoint_detection"] as? Bool == true && object["max_endpoint_delay_ms"] as? Int == 500,
-          "a sentence ends half a second after the speaker stops")
+    check(object["enable_endpoint_detection"] as? Bool == false && object["max_endpoint_delay_ms"] == nil,
+          "a continuous room keeps diarization context across pauses")
+    check(Set(object["language_hints"] as? [String] ?? []) == Set(["zh", "vi", "en"])
+          && object["language_hints_strict"] as? Bool == false, "mixed English, Chinese and Vietnamese are hints, not restrictions")
+    check(object["model"] as? String == "stt-rt-v6" && object["api_key"] == nil, "v6 with header authentication")
     let context = object["context"] as? [String: Any] ?? [:]
     check((context["translation_terms"] as? [[String: String]]) == [["source": "报价", "target": "báo giá"]], "the glossary goes along")
     check(SonioxEvent.code(for: Language.named("zh-Hant")!) == "zh" && SonioxEvent.code(for: .vietnamese) == "vi", "language codes")
@@ -588,6 +591,63 @@ do {
     let alone = SonioxEvent.configMessage(target: "zh", hints: ["vi"], terms: [], pairs: [],
                                           speakers: false)
     check(!alone.contains("diarization") && !alone.contains("context"), "the user's turn is one person, no glossary sent empty")
+    let aloneObject = (try? JSONSerialization.jsonObject(with: Data(alone.utf8))) as? [String: Any] ?? [:]
+    check(aloneObject["enable_endpoint_detection"] as? Bool == true && aloneObject["max_endpoint_delay_ms"] as? Int == 500,
+          "explicit individual turns retain fast endpointing")
+
+    // Four finalized voices remain four turns, even when one interjects only a single word. Late
+    // translations follow their speaker metadata instead of the last person who happened to talk.
+    var four = SonioxTranscript(target: "vi")
+    four.splits = true
+    four.diarized = true
+    func translated(_ text: String, _ speaker: String, final: Bool = true) -> SonioxToken {
+        SonioxToken(text: text, isFinal: final, isTranslation: true, language: "vi", speaker: speaker)
+    }
+    let turns = four.take([spoken("The price is", "1", language: "en"), spoken("不行", "2"),
+                           spoken("Why?", "3", language: "en"), spoken("请等一下", "4")])
+    check(turns.map(\.speaker) == ["1", "2", "3"] && turns.map(\.text) == ["The price is", "不行", "Why?"]
+          && four.current.speaker == "4", "four turn-taking people never get merged")
+    _ = four.take([translated("Không được", "2"), translated("Giá là", "1"), translated("Tại sao?", "3")])
+    check(four.previews.map(\.translation) == ["Giá là", "Không được", "Tại sao?"] && four.current.translation.isEmpty,
+          "late translation stays with the original speaker in turn order")
+    _ = four.take([translated("Chờ", "4", final: false)])
+    check(four.current.translation == "Chờ", "the current provisional translation shows immediately")
+    _ = four.take([translated("Vui lòng đợi", "4", final: false)])
+    check(four.current.translation == "Vui lòng đợi", "provisional translation replaces its previous tail")
+    _ = four.take([translated("Vui lòng đợi một chút", "4")])
+    check(four.current.translation == "Vui lòng đợi một chút", "final translation is appended once")
+    _ = four.take([spoken("嗯", "1", final: false), spoken("Yes", "3", language: "en", final: false)])
+    check(four.hasMixedSpeakers && four.current.speaker.isEmpty, "mixed provisional voices have no guessed owner")
+    _ = four.take([])
+    check(!four.hasMixedSpeakers && four.current.speaker == "4" && four.current.text == "请等一下",
+          "retracted guesses cannot change finalized source text")
+
+    var repeated = SonioxTranscript(target: "vi")
+    repeated.splits = true
+    repeated.diarized = true
+    var ordered: [SonioxTranscript.Sentence] = []
+    for turn in 0..<24 {
+        let speaker = String(turn % 4 + 1)
+        ordered += repeated.take([spoken("turn \(turn)", speaker, language: "en"), translated("lượt \(turn)", speaker)])
+        check(repeated.current.translation == "lượt \(turn)", "repeated speaker \(speaker), turn \(turn): current source anchors translation")
+        _ = repeated.take([translated(" đã rõ", speaker)])
+        check(repeated.current.translation == "lượt \(turn) đã rõ", "later response chunks retain the established source turn")
+    }
+    if let last = repeated.finish() { ordered.append(last) }
+    check(ordered.count == 24 && ordered.enumerated().allSatisfy { $1.text == "turn \($0)" && $1.translation == "lượt \($0) đã rõ" },
+          "more than sixteen alternating turns preserve order and translations")
+    _ = repeated.take([spoken("another turn", "1", language: "en")])
+    let unassigned = repeated.take([translated("không rõ thuộc lượt nào", "1")])
+    check(unassigned.isEmpty && !repeated.previews.contains { $0.translation.contains("không rõ") },
+          "an ambiguous delayed repeated-speaker translation is not assigned to someone else's turn")
+
+    var retract = SonioxTranscript(target: "vi")
+    retract.splits = true
+    retract.diarized = true
+    _ = retract.take([spoken("Hello.", "1", language: "en"), spoken("<end>", ""), translated("Xin", "1", final: false)])
+    check(retract.previews.first?.translation == "Xin", "a finished turn can show a provisional translation")
+    _ = retract.take([])
+    check(retract.previews.first?.translation == "", "a retracted provisional translation clears the old preview")
     let told = SonioxEvent.configMessage(target: "vi", hints: ["zh", "vi"], terms: [], pairs: [],
                                          speakers: true, about: [("setting", "Business meeting"), ("topic", "báo giá máy CNC")])
     let toldObject = (try? JSONSerialization.jsonObject(with: Data(told.utf8))) as? [String: Any] ?? [:]

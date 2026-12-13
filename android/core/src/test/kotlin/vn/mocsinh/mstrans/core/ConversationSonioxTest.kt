@@ -1,6 +1,8 @@
 package vn.mocsinh.mstrans.core
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -75,6 +77,11 @@ class ConversationSonioxTest {
         val sound = ConcurrentHashMap<WebSocket, Int>()
         /** Connections asked for what is left (the app closing them). */
         val emptied: MutableSet<WebSocket> = Collections.newSetFromMap(ConcurrentHashMap())
+        val closed: MutableSet<WebSocket> = Collections.newSetFromMap(ConcurrentHashMap())
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            closed.add(webSocket)
+            webSocket.close(code, reason)
+        }
         private val targets = ConcurrentHashMap<WebSocket, String>()
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -158,6 +165,55 @@ class ConversationSonioxTest {
         }
         model.partnerCode = "th"
         assertTrue(model.sonioxHearsPartner, "Thai is heard")
+    }
+
+    @Test
+    fun fourPeopleWithoutOpenAIKeepLateTranslationsAndOneRecordPerTurn() = runBlocking {
+        val server = MockWebServer()
+        val stand = Stand()
+        repeat(2) { server.enqueue(MockResponse().withWebSocketUpgrade(stand)) }
+        server.start()
+        val scope = CoroutineScope(coroutineContext + Job())
+        val folder = Files.createTempDirectory("soniox-four-speakers").toFile()
+        val settings = Settings(MemoryStore()).apply { sonioxKey = "test-only" }
+        val services = ConversationServices(
+            transcribe = { _, _, _ -> error("No OpenAI request needed") },
+            translate = { _, _, _, _, _, _ -> error("No OpenAI request needed") },
+            speak = { _, _, _, _, _ -> ByteArray(0) }, warmUp = {},
+        )
+        val model = ConversationModel(settings, MemoryStore(), FakeAudio(), MeetingStore(folder), scope, services)
+        model.engine = ConversationModel.Engine.SONIOX
+        model.readAloud = false
+        model.partnerCode = "zh"
+        model.sonioxUrl = server.url("/").toString().replaceFirst("http", "ws")
+        try {
+            model.start()
+            waitFor("two sessions") { stand.sockets.size == 2 }
+            val room = stand.sockets["vi"]!!
+            val partner = stand.sockets["zh"]!!
+            room.say(word("We can ship on Friday.", "1", "en"), word("这个价格还没有确定。", "2"),
+                word("Please confirm the quantity.", "3", "en"), word("我们下周一再确认。", "4"))
+            waitFor("four separate speakers") { model.entries.size == 4 }
+            assertEquals(listOf("1", "2", "3", "4"), model.entries.map { it.speaker })
+            room.send("""{"tokens":[{"text":"Chúng tôi có thể gửi vào thứ Sáu.","is_final":true,"language":"vi","source_language":"en","speaker":"1","translation_status":"translation"}]}""")
+            waitFor("speaker one's late translation") { model.entries.first().translation == "Chúng tôi có thể gửi vào thứ Sáu." }
+            assertTrue(model.entries.drop(1).all { it.translation.isEmpty() })
+            assertEquals(3, model.meeting.lines.size, "a late update replaces the saved line instead of duplicating it")
+            assertEquals("Chúng tôi có thể gửi vào thứ Sáu.", model.meeting.lines.first().translation)
+            model.stop()
+            waitFor("end of audio") { room in stand.emptied && partner in stand.emptied }
+            room.send("""{"finished":true}""")
+            partner.send("""{"finished":true}""")
+            waitFor("drained") { room in stand.closed && partner in stand.closed }
+            assertEquals(4, model.meeting.lines.size)
+            assertEquals(4, model.entries.size)
+            assertTrue(model.entries.all { it.state == State.Done })
+        } finally {
+            if (model.running) model.stop()
+            scope.cancel()
+            server.shutdown()
+            folder.deleteRecursively()
+        }
     }
 
     @Test
@@ -426,14 +482,15 @@ class ConversationSonioxTest {
         // Stop while Soniox has not settled the last words: they still come in.
         again.say(word("我们下周", "1"), word("一确认", "1", final = false))
         waitFor("the last words shown") { model.entries.last().text == "我们下周一确认" }
-        val zhBefore = stand.finalized["zh"] ?: 0
         model.stop()
-        waitFor("stopped: Soniox is asked to settle what it heard") { (stand.finalized["vi"] ?: 0) >= 1 && (stand.finalized["zh"] ?: 0) > zhBefore }
-        assertFalse(again in stand.emptied, "and kept open for its answer")
+        waitFor("stopped: both sessions receive end-of-audio") { again in stand.emptied && partner in stand.emptied }
+        assertFalse(again in stand.closed, "socket stays open for the last answer")
         again.say(word("一确认订单，价格不变。", "1"), mark("<fin>"))
         partner.say(mark("<fin>"))
         waitFor("the last words said before Stop are kept") { model.entries.any { it.text == "我们下周一确认订单，价格不变。" } }
-        waitFor("then the sessions close") { again in stand.emptied && partner in stand.emptied }
+        again.send("""{"finished":true}""")
+        partner.send("""{"finished":true}""")
+        waitFor("then the sessions close") { again in stand.closed && partner in stand.closed }
         waitFor("every sentence finished") { model.entries.all { it.state == State.Done } }
         val lines = model.meeting.lines
         assertEquals(model.entries.size, lines.size, "all in the minutes")
@@ -575,7 +632,9 @@ class ConversationSonioxTest {
         model.stop()
         room.say(mark("<fin>"))
         partner.say(mark("<fin>"))
-        waitFor("the sessions close") { room in stand.emptied && partner in stand.emptied }
+        room.send("""{"finished":true}""")
+        partner.send("""{"finished":true}""")
+        waitFor("the sessions close") { room in stand.closed && partner in stand.closed }
         server.shutdown()
         folder.deleteRecursively()
         Unit
@@ -644,7 +703,9 @@ class ConversationSonioxTest {
         model.stop()
         room.say(mark("<fin>"))
         partner.say(mark("<fin>"))
-        waitFor("the sessions close") { room in stand.emptied && partner in stand.emptied }
+        room.send("""{"finished":true}""")
+        partner.send("""{"finished":true}""")
+        waitFor("the sessions close") { room in stand.closed && partner in stand.closed }
         server.shutdown()
         folder.deleteRecursively()
         Unit

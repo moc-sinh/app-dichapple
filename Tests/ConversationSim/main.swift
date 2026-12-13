@@ -16,8 +16,8 @@ func w(_ text: String, _ speaker: String, _ language: String = "zh", final: Bool
     SonioxToken(text: text, isFinal: final, isTranslation: false, language: language, speaker: speaker, startMs: start, endMs: end)
 }
 
-func t(_ text: String, final: Bool = true) -> SonioxToken {
-    SonioxToken(text: text, isFinal: final, isTranslation: true, language: "vi")
+func t(_ text: String, final: Bool = true, speaker: String = "") -> SonioxToken {
+    SonioxToken(text: text, isFinal: final, isTranslation: true, language: "vi", speaker: speaker)
 }
 
 final class Calls: @unchecked Sendable {
@@ -137,10 +137,10 @@ struct Simulation {
         check(model.entries.count == 1 && model.entries[0].speaker == "1" && model.entries[0].state == .hearing,
               "the first speaker's words show as they come")
         check(calls.warmUps >= 2, "someone starts speaking: OpenAI's connection is made ready for the end of the sentence")
-        others.say([t("Giá này"), t(" được không?", final: false)])
+        others.say([t("Giá này", speaker: "1"), t(" được không?", final: false, speaker: "1")])
         check(model.entries[0].translation == "Giá này được không?" && model.entries[0].state == .hearing,
               "Soniox's translation shows on the sentence as it is said")
-        others.say([t(" được không?"), w("Được anh", "2", "vi", start: 2100, end: 2400)])
+        others.say([t(" được không?", speaker: "1"), w("Được anh", "2", "vi", start: 2100, end: 2400)])
         check(model.entries.count == 2 && model.entries[0].state == .translating && model.entries[0].text == "这个价格可以吗？"
               && model.entries[0].translation == "Giá này được không?" && model.entries[1].translation.isEmpty,
               "another speaker starts: the first sentence goes to GPT, Soniox's translation shown meanwhile: \(model.entries.map(\.translation))")
@@ -166,10 +166,9 @@ struct Simulation {
 
         // Someone is cut by another speaker: the new speaker's first piece of Soniox's translation shows
         // on their sentence at once (it used to go to the sentence before for a few seconds).
-        others.say([w("交货期", "1", start: 4000, end: 4400)])
-        others.say([t("Thời hạn giao hàng")])
+        others.say([w("交货期", "1", start: 4000, end: 4400), t("Thời hạn giao hàng", speaker: "1")])
         others.say([w("没问题。", "2", start: 4600, end: 5000), w("<end>", "")])
-        others.say([t("Không vấn đề.")])
+        others.say([t("Không vấn đề.", speaker: "2")])
         let cutBy = Array(model.entries.suffix(2))
         check(cutBy.count == 2 && cutBy[1].translation == "Không vấn đề." && !cutBy[0].translation.contains("Không vấn đề"),
               "the second speaker's translation shows on their sentence: \(cutBy.map(\.translation))")
@@ -244,10 +243,9 @@ struct Simulation {
 
         // GPT fails: asked again a moment later, Soniox's translation still coming in meanwhile (it was
         // kept as it was when GPT failed, cut short); failing again, Soniox's stays, and is read.
-        others.say([w("FAIL 这个。", "1"), w("<end>", "")])
-        others.say([t("Cái")])
+        others.say([w("FAIL 这个。", "1"), w("<end>", ""), t("Cái", speaker: "1")])
         await sleep(0.6)
-        others.say([t(" này.")])
+        others.say([t(" này.", speaker: "1")])
         check(model.entries.last?.state == .translating && model.entries.last?.translation == "Cái này.",
               "GPT failed once: Soniox's translation still comes in")
         await sleep(1.8)
@@ -259,8 +257,7 @@ struct Simulation {
 
         // GPT very slow: Soniox's translation is read after five seconds, and not again for GPT's.
         calls.translateDelay = 6_500_000_000
-        others.say([w("我们再考虑一下。", "2"), w("<end>", "")])
-        others.say([t("Chúng tôi sẽ cân nhắc thêm.")])
+        others.say([w("我们再考虑一下。", "2"), w("<end>", ""), t("Chúng tôi sẽ cân nhắc thêm.", speaker: "2")])
         await sleep(5.6)
         check(calls.spoken.last == "Chúng tôi sẽ cân nhắc thêm.", "slow GPT: Soniox's translation is read meanwhile")
         let readBefore = calls.spoken.count
@@ -335,7 +332,7 @@ struct Simulation {
         check(entry(lagging)?.translation == "[vi] 这个月的订单我们已经安排" && entry(lagging)?.state == .hearing,
               "1.2 s without one: GPT's translation of the sentence so far: \(entry(lagging)?.translation ?? "")")
         check(calls.translated.last?.model == .luna, "with Luna, the quick one")
-        others.say([t("Đơn hàng tháng này")])
+        others.say([t("Đơn hàng tháng này", speaker: "4")])
         check(entry(lagging)?.translation == "[vi] 这个月的订单我们已经安排", "Soniox's, reaching fewer words, does not replace it")
         others.say([w("我们已经安排生产了，", "4", start: s + 1000, end: s + 2400), w("预计下周三", "4", final: false, start: s + 2500, end: s + 3000)])
         await sleep(0.05)
@@ -343,7 +340,7 @@ struct Simulation {
         await feed(speech(0.5))
         check(entry(lagging)?.translation == "[vi] 这个月的订单我们已经安排生产了，预计下周三", "and its answer shows")
         // Soniox's reaching a little past GPT's: the text does not jump back to it.
-        others.say([w("预计下周三可以", "4", final: false, start: s + 2500, end: s + 3300), t(" dự kiến thứ Tư có thể", final: false)])
+        others.say([w("预计下周三可以", "4", final: false, start: s + 2500, end: s + 3300), t(" dự kiến thứ Tư có thể", final: false, speaker: "4")])
         check(entry(lagging)?.translation == "[vi] 这个月的订单我们已经安排生产了，预计下周三",
               "Soniox's a little further: GPT's stays shown: \(entry(lagging)?.translation ?? "")")
         await sleep(0.05)
@@ -365,9 +362,9 @@ struct Simulation {
         // Soniox's translation keeping up with the words: GPT is not asked before the sentence ends.
         let askedBefore = calls.translated.count
         s = Int(others.sent * 1000)
-        others.say([w("好的，", "5", start: s, end: s + 500), t("Được,")])
+        others.say([w("好的，", "5", start: s, end: s + 500), t("Được,", speaker: "5")])
         await feed(speech(1.5))
-        others.say([w("没问题。", "5", start: s + 600, end: s + 1200), t(" không vấn đề."), w("<end>", "")])
+        others.say([w("没问题。", "5", start: s + 600, end: s + 1200), t(" không vấn đề.", speaker: "5"), w("<end>", "")])
         await sleep(0.6)
         check(calls.translated.count == askedBefore + 1 && model.entries.last?.state == .done, "Soniox keeping up: GPT once, at the end")
         check(model.speedLogText.contains("bản dịch Soniox chậm tối đa"), "how late Soniox's translation came is in the speed log")
@@ -375,7 +372,7 @@ struct Simulation {
         // A pause: GPT translates the sentence so far at once; nothing more said, that is its translation
         // the moment it ends.
         s = Int(others.sent * 1000)
-        others.say([w("我们考虑一下", "5", start: s, end: s + 900), t("Chúng tôi sẽ cân nhắc"), w("<end>", "")])
+        others.say([w("我们考虑一下", "5", start: s, end: s + 900), t("Chúng tôi sẽ cân nhắc", speaker: "5"), w("<end>", "")])
         let paused = model.entries.last?.id
         await sleep(0.05)
         check(calls.translated.last?.text == "我们考虑一下", "a pause: GPT asked at once")
@@ -471,12 +468,17 @@ struct Simulation {
         again.say([w("我们下周", "1"), w("一确认", "1", final: false)])
         model.stop()
         await sleep(0.2)
-        check(again.finalized == 1 && partner.finalized == partnerFinalized + 1, "stopped: Soniox is asked to settle what it heard")
-        check(again.isOpen, "and kept open for its answer")
+        check(again.finalized == 0 && partner.finalized == partnerFinalized && again.closing && partner.closing,
+              "Stop ends audio with the empty text frame, without forcing another endpoint")
+        check(again.connected, "and kept connected for its final answer")
+        await sleep(2.1)
         again.say([w("一确认订单，价格不变。", "1"), w("<fin>", "")])
         partner.say([w("<fin>", "")])
         check(model.entries.last?.text == "我们下周一确认订单，价格不变。", "the last words said before Stop are kept: \(model.entries.last?.text ?? "")")
-        check(!again.isOpen && !partner.isOpen, "then the sessions close")
+        check(again.connected && partner.connected, "even fin markers do not discard the trailing translation")
+        again.finish()
+        partner.finish()
+        check(!again.connected && !partner.connected, "then finished closes both sessions")
         await sleep(0.5)
         let lines = model.meeting.lines
         check(lines.contains { $0.speaker == "3" } && model.meeting.transcript.contains("Người 1 · "),
@@ -552,6 +554,40 @@ struct Simulation {
         check(live.entries.allSatisfy { $0.state == .done }, "every caption finished: \(live.entries.map(\.state))")
         check(live.meeting.lines.count == live.entries.count, "all in the minutes")
         print(live.speedLogText)
+
+        // Soniox-only users also get four separate speakers. Late/retracted translations update
+        // the existing turn and saved meeting, without needing an OpenAI key or creating duplicates.
+        SharedStore.apiKey = nil
+        let sonioxOnly = ConversationModel()
+        sonioxOnly.engine = .soniox
+        sonioxOnly.readAloud = false
+        sonioxOnly.partnerCode = "zh"
+        sonioxOnly.services = model.services
+        await sonioxOnly.start()
+        guard let plainRoom = SonioxSession.all.last(where: { $0.target == "vi" }),
+              let plainMine = SonioxSession.all.last(where: { $0.target == "zh" }) else {
+            print("FAIL: Soniox-only sessions missing"); exit(1)
+        }
+        plainRoom.say([w("Hello.", "1", "en"), w("<end>", "")])
+        plainRoom.say([t("Xin", final: false, speaker: "1")])
+        check(sonioxOnly.entries.first?.translation == "Xin", "Soniox-only delayed provisional translation updates its turn")
+        plainRoom.say([])
+        check(sonioxOnly.entries.first?.translation == "" && sonioxOnly.meeting.lines.first?.translation == "",
+              "retracted provisional translation clears both the caption and the saved turn")
+        plainRoom.say([t("Xin chào.", speaker: "1")])
+        check(sonioxOnly.meeting.lines.count == 1 && sonioxOnly.meeting.lines.first?.translation == "Xin chào.",
+              "final translation updates one saved utterance")
+        for turn in 0..<24 {
+            let speaker = String(turn % 4 + 1)
+            plainRoom.say([w("source \(turn)", speaker, "en"), t("câu \(turn)", speaker: speaker)])
+            check(sonioxOnly.entries.last?.speaker == speaker && sonioxOnly.entries.last?.translation == "câu \(turn)",
+                  "Soniox-only repeated speaker \(speaker) keeps turn \(turn)")
+        }
+        sonioxOnly.stop()
+        plainRoom.finish()
+        plainMine.finish()
+        check(sonioxOnly.entries.count == 25 && sonioxOnly.meeting.lines.count == 25
+              && sonioxOnly.entries.allSatisfy { $0.state == .done }, "four speakers stay ordered without GPT or duplicate minutes")
         print(failed == 0 ? "SIMULATION PASSED" : "SIMULATION FAILED \(failed)")
         exit(failed == 0 ? 0 : 1)
     }

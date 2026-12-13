@@ -2,7 +2,8 @@ name: Android
 
 # Every push that touches the Android app: the core's tests (typing, translation, Hội thoại), then
 # the APK, the APK's checks (package, version code, signature, SHA-256) and Android Lint.
-# Only the delivery branch publishes a public GitHub release, so the newest one always downloads from
+# The delivery branch and the owner's explicitly requested quality release publish a GitHub release.
+# The newest APK always downloads from
 # https://github.com/moc-sinh/app-dichapple/releases/latest/download/MSTrans.apk
 # Any other branch (a test build) gets a DRAFT release instead: not public, only people with write
 # access to the repository see it, and it never becomes "latest".
@@ -24,6 +25,7 @@ permissions:
 env:
   # The one branch whose builds are published for everyone.
   DELIVERY_BRANCH: claude/funny-gates-s6pl2c
+  QUALITY_RELEASE_BRANCH: release/translation-quality-20261214
 
 jobs:
   build:
@@ -134,13 +136,13 @@ jobs:
 
       # Only the delivery branch keeps a downloadable artifact; a test build goes to a draft release.
       - uses: actions/upload-artifact@v4
-        if: github.ref_name == env.DELIVERY_BRANCH
+        if: github.ref_name == env.DELIVERY_BRANCH || github.ref_name == env.QUALITY_RELEASE_BRANCH
         with:
           name: MSTrans-apk
           path: android/MSTrans.apk
 
       - name: Keep the test build private (draft release)
-        if: github.ref_name != env.DELIVERY_BRANCH
+        if: github.ref_name != env.DELIVERY_BRANCH && github.ref_name != env.QUALITY_RELEASE_BRANCH
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -153,13 +155,13 @@ jobs:
           echo "::notice title=Draft release::$TAG"
 
       - name: Publish the release
-        if: github.ref_name == env.DELIVERY_BRANCH
+        if: github.ref_name == env.DELIVERY_BRANCH || github.ref_name == env.QUALITY_RELEASE_BRANCH
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="android-$VERSION-$MSTRANS_BUILD"
-          gh release create "$TAG" MSTrans.apk \
+          gh release create "$TAG" MSTrans.apk MSTrans.apk.sha256 \
             --target "$GITHUB_SHA" \
             --title "MSTrans Android $VERSION (bản $MSTRANS_BUILD)" \
-            --notes "Bản Android build từ ${GITHUB_SHA::7} (nhánh ${GITHUB_REF_NAME}). Tải MSTrans.apk về điện thoại rồi mở để cài; lần đầu Android hỏi cho phép cài app từ trình duyệt hoặc trình quản lý tệp." \
+            --notes-file ../docs/releases/2026-12-14-android.md \
             --latest

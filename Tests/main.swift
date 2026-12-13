@@ -675,6 +675,64 @@ do {
     }
 }
 
+// Reset/cursor/paste/translation start a fresh composing context without changing any existing
+// draft characters. The next Vietnamese word works even after an English word or stale Telex undo.
+do {
+    var composer = Composer()
+    composer.start(before: "", after: "", now: 0)
+    for c in "khoongk" { _ = composer.letter(c, now: 0.1) }
+    _ = composer.space(now: 0.2)
+    composer.forget()
+    let prefix = "@Nguyễn Văn An\u{2005}Please send the price. "
+    composer.start(before: prefix, after: "", now: 1)
+    composer.fieldCaughtUp(before: "@Ngu", after: "", now: 1.01)
+    var field = Array(prefix)
+    func apply(_ edits: [Composer.Edit]) {
+        for edit in edits {
+            switch edit {
+            case .delete(let count): field.removeLast(count)
+            case .insert(let text): field.append(contentsOf: text)
+            }
+        }
+    }
+    for c in "tieesng" { apply(composer.letter(c, now: 1.1)) }
+    apply(composer.space(now: 1.2))
+    for c in "Vieejt" { apply(composer.letter(c, now: 1.3)) }
+    fastChecks += 1
+    if String(field) != prefix + "tiếng Việt" { failed += 1; print("FAIL Vietnamese after reset/translation: \(String(field))") }
+
+    // Imported decomposed characters keep their exact form: the shared engine deliberately
+    // refuses to rewrite them because a host can delete combining marks separately. A new word
+    // after the paste still composes, and cursor movement discards the old composition/history.
+    let decomposed = "chào".decomposedStringWithCanonicalMapping
+    composer.start(before: decomposed, after: " bạn", now: 2)
+    field = Array(decomposed)
+    apply(composer.space(now: 2.1))
+    for c in "banj" { apply(composer.letter(c, now: 2.15)) }
+    fastChecks += 1
+    if String(field) != decomposed + " bạn" || !String(field).hasPrefix(decomposed) {
+        failed += 1; print("FAIL Vietnamese after decomposed paste: \(String(field))")
+    }
+    composer.moveCursor(by: 4, now: 2.2)
+    composer.start(before: "cháo ban", after: "", now: 3)
+    field = Array("cháo ban")
+    apply(composer.letter("j", now: 3.1))
+    apply(composer.deleteBackward(now: 3.2))
+    apply(composer.letter("n", now: 3.3))
+    fastChecks += 1
+    if String(field) != "cháo bạn" { failed += 1; print("FAIL cursor/delete after paste: \(String(field))") }
+
+    // A reset clears the double-space timer as well as the word engine.
+    composer.start(before: "chào", after: "", now: 4)
+    field = Array("chào")
+    apply(composer.space(now: 4.1))
+    composer.forget()
+    composer.start(before: String(field), after: "", now: 4.2)
+    apply(composer.space(now: 4.3))
+    fastChecks += 1
+    if String(field) != "chào  " { failed += 1; print("FAIL reset inherited double-space action") }
+}
+
 // Speed: keys through the engine and the composer as the keyboard sends them, one at a time.
 let sample = ["nguwowif", "dduwowcj", "tieesng", "vieetj", "khoong", "aaaaaaaaaaaaaaaaaaaa",
               "hahahahahahahahahahahahahahahahahahahaha", "facebook", "guwir", "baos", "gias", "chuaw", "ngwoif"]

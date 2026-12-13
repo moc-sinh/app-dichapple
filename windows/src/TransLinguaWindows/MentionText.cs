@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -12,26 +13,50 @@ public static class MentionText
 {
 	public sealed record Plan(string Head, string NewHead, string Kept, string Tail, string NewTail, int Lost);
 
-	// "@" at the start or after a space or punctuation, followed by a letter or digit; e-mail addresses do not match.
-	private static readonly Regex Anchor = new Regex("(?<![\\p{L}\\p{M}\\p{N}_.@])@(?=[\\p{L}\\p{N}_])", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+	// Chat editors may put a native tag directly after prose without a separating space.
+	// Inspect every @; only a complete adjacent ASCII email token is exempt.
+	private static readonly Regex Anchor = new Regex("@", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+	private static readonly Regex Email = new Regex("\\A[A-Za-z0-9_%+-]+(?:\\.[A-Za-z0-9_%+-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+\\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
 	public static bool HasMention(string text)
 	{
-		return Anchor.IsMatch(text);
+		return text.IndexOf('\uFFFC') >= 0 || Anchors(text).Count > 0;
+	}
+
+	private static List<Match> Anchors(string text)
+	{
+		var anchors = new List<Match>();
+		foreach (Match match in Anchor.Matches(text))
+		{
+			int left = match.Index;
+			int right = match.Index + 1;
+			while (left > 0 && !IsAddressDelimiter(text[left - 1])) left--;
+			while (right < text.Length && !IsAddressDelimiter(text[right])) right++;
+			if (!Email.IsMatch(text.Substring(left, right - left))) anchors.Add(match);
+		}
+		return anchors;
+	}
+
+	private static bool IsAddressDelimiter(char c)
+	{
+		return char.IsWhiteSpace(c) || "<>()[]{}:,;!?\"".IndexOf(c) >= 0;
 	}
 
 	// Null when the draft has no mention, or when the translation does not carry the first one over unchanged.
 	public static Plan? PlanFor(string draft, string translation)
 	{
-		MatchCollection anchors = Anchor.Matches(draft);
-		if (anchors.Count == 0)
+		// A rich-text object copied without its display name has no reliable text boundary.
+		if (draft.IndexOf('\uFFFC') >= 0 || translation.IndexOf('\uFFFC') >= 0) return null;
+		List<Match> anchors = Anchors(draft);
+		List<Match> translatedAnchors = Anchors(translation);
+		if (anchors.Count == 0 || translatedAnchors.Count != anchors.Count)
 		{
 			return null;
 		}
 		int start = anchors[0].Index;
 		int at = -1;
 		int length = 0;
-		foreach (Match match in Anchor.Matches(translation))
+		foreach (Match match in translatedAnchors)
 		{
 			int run = 0;
 			while (start + run < draft.Length && match.Index + run < translation.Length && draft[start + run] == translation[match.Index + run])
@@ -49,7 +74,22 @@ public static class MentionText
 		{
 			length--;
 		}
-		if (length < 2)
+		if (length < 2 || (start == 0 && at != 0))
+		{
+			return null;
+		}
+		// Never cut a display-name emoji or Vietnamese combining cluster in half.
+		if (start + length < draft.Length && !System.Array.Exists(StringInfo.ParseCombiningCharacters(draft), index => index == start + length)) return null;
+		if (at + length < translation.Length && !System.Array.Exists(StringInfo.ParseCombiningCharacters(translation), index => index == at + length)) return null;
+		// A matching first name is not proof that the whole native display name survived.
+		// Without a delimiter, an uppercase or uncased word immediately after the proposed boundary could
+		// be a remaining surname (including Chinese/Japanese display names). Refuse that ambiguous boundary; the user can select the suffix.
+		string tail = draft.Substring(start + length);
+		string afterSpace = tail.TrimStart(' ', '\t', ' ');
+		string kept = draft.Substring(start, length);
+		string keptWithoutSpace = kept.TrimEnd(' ', '\t', ' ');
+		if (afterSpace.Length > 0 && (char.IsUpper(afterSpace[0]) || CharUnicodeInfo.GetUnicodeCategory(afterSpace[0]) == UnicodeCategory.OtherLetter) && keptWithoutSpace.Length > 0 &&
+			IsWord(keptWithoutSpace[^1]) && (char.IsWhiteSpace(tail.Length > 0 ? tail[0] : '\0') || kept.Length != keptWithoutSpace.Length))
 		{
 			return null;
 		}
@@ -79,18 +119,20 @@ public static class MentionText
 
 	internal static bool SelfTest()
 	{
-		Plan? lead = PlanFor("@Olga Kashparova Tôi muốn dịch", "@Olga Kashparova I want to translate");
+		Plan? lead = PlanFor("@Olga Kashparova tôi muốn dịch", "@Olga Kashparova I want to translate");
 		Plan? middle = PlanFor("Chào @Olga, em gửi hóa đơn", "Hi @Olga, I'm sending the invoice");
 		Plan? comma = PlanFor("@Olga Kashparova ok chị", "@Olga Kashparova, okay");
 		Plan? two = PlanFor("@Olga @Elena xin chào", "@Olga @Elena hello");
 		Plan? spread = PlanFor("@Olga chào chị, @Elena cảm ơn", "@Olga hi, @Elena thanks");
-		return lead == new Plan("", "", "@Olga Kashparova ", "Tôi muốn dịch", "I want to translate", 0)
+		return lead == new Plan("", "", "@Olga Kashparova ", "tôi muốn dịch", "I want to translate", 0)
 			&& middle == new Plan("Chào ", "Hi ", "@Olga, ", "em gửi hóa đơn", "I'm sending the invoice", 0)
 			&& comma == new Plan("", "", "@Olga Kashparova", " ok chị", ", okay", 0)
 			&& two == new Plan("", "", "@Olga @Elena ", "xin chào", "hello", 0)
 			&& spread?.Kept == "@Olga " && spread.Lost == 1
 			&& PlanFor("@Olga Kashparova Tôi", "@Ольга I") == null
-			&& PlanFor("@Olga Kashparova Tôi muốn", "@Olga Kashparova Tomorrow")?.Kept == "@Olga Kashparova "
+			&& PlanFor("@Olga Kashparova tôi muốn", "@Olga Kashparova Tomorrow")?.Kept == "@Olga Kashparova "
+			&& PlanFor("@Olga Kashparova Tôi muốn dịch", "@Olga I want to translate") == null
+			&& PlanFor("@Olga Kashparova, Tôi muốn dịch", "@Olga Kashparova, I want to translate")?.Kept == "@Olga Kashparova, "
 			&& !HasMention("gửi a@b.com nhé") && HasMention("(@Olga)")
 			&& CaretStops("Tiếng Việt") == 10 && CaretStops("ok 👍🏽\r\nmai") == 8 && CaretStops("á") == 1;
 	}
