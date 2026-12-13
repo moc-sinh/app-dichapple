@@ -12,7 +12,7 @@ data class MentionDraft(val source: String, val prefix: String, val suffix: Stri
     fun stillMatches(current: String): Boolean = current == source
 
     companion object {
-        /** Native span ranges, when supplied by the editor, take precedence over display-name guesses. */
+        /** Native span ranges, when supplied by the editor, provide the exact display-name boundary. */
         fun read(text: String, nativeMentions: List<IntRange> = emptyList()): MentionDraft {
             val native = nativeMentions.filter { it.first >= 0 && it.last >= it.first && it.last < text.length }
             var boundary = native.maxOfOrNull { it.last + 1 } ?: 0
@@ -21,18 +21,23 @@ data class MentionDraft(val source: String, val prefix: String, val suffix: Stri
             while (at < text.length) {
                 val ch = text[at]
                 if (ch == '\uFFFC') {
-                    // Some editors expose a mention chip as an object replacement character.
-                    boundary = maxOf(boundary, at + 1)
-                } else if (ch == '@' && (at == 0 || text[at - 1].isWhitespace() || text[at - 1] in "([{,;:><")) {
+                    // An opaque editor object may be a mention, attachment or emoji. Without its
+                    // native range, do not guess that everything before it is an address prefix.
+                    if (native.none { at in it }) ambiguous = true
+                } else if (ch == '@') {
                     val exact = native.filter { at in it || it.first == at + 1 }.maxOfOrNull { it.last + 1 }
-                    val end = exact ?: plainMentionEnd(text, at)
-                    if (end < 0) ambiguous = true
-                    else if (end > at + 1) boundary = maxOf(boundary, end)
+                    // Chat hosts may join a native tag directly to preceding CJK/Vietnamese
+                    // prose. Only a complete ASCII email token can bypass mention protection.
+                    if (exact != null || !isEmailAt(text, at)) {
+                        val end = exact ?: plainMentionEnd(text, at)
+                        if (end < 0) ambiguous = true
+                        else if (end > at + 1) boundary = maxOf(boundary, end)
+                    }
                 }
                 at++
             }
-            // A surname cannot be guessed from spaces/capitalisation ("@张 三 明天…",
-            // "@Olga Kashparova Anh gửi…"). Leave the editor untouched and offer the copy panel.
+            // Ordinary spaces, punctuation and NBSP can be inside a name or in message prose.
+            // An uncertain boundary must preserve the entire message for the existing copy panel.
             if (ambiguous) return MentionDraft(text, "", text, canReplace = false)
             if (boundary > 0) {
                 // Delimiters belong to the protected prefix too; translation cannot consume the
@@ -43,26 +48,46 @@ data class MentionDraft(val source: String, val prefix: String, val suffix: Stri
             return MentionDraft(text, text.substring(0, boundary), text.substring(boundary))
         }
 
-        private fun plainMentionEnd(text: String, at: Int): Int {
-            // Discord's rendered and raw IDs are both kept. Ordinary e-mail @ signs never get here.
-            if (at > 0 && text[at - 1] == '<') {
-                val close = text.indexOf('>', at + 1)
-                if (close >= 0) return close + 1
-            }
-            if (at + 1 >= text.length) return at + 1
-            if (text[at + 1].isWhitespace()) return at + 1
-            // Display names may begin with emoji or symbols. Without a native span their only
-            // safe automatic boundary is an explicit delimiter, just as for a multiword name.
+        private fun isEmailAt(text: String, at: Int): Boolean {
+            fun asciiAlphanumeric(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9'
+            fun delimiter(c: Char) = c.isWhitespace() || c == '\u00A0' || c in "<>()[]{}:,;!?\""
+            var start = at
             var end = at + 1
-            while (end < text.length) {
-                val c = text[end]
-                if (c in "\u00A0\u2005\n\t,:;，：、") return end
-                if (c == '@') return -1
-                end++
+            while (start > 0 && !delimiter(text[start - 1])) start--
+            while (end < text.length && !delimiter(text[end])) end++
+            val local = text.substring(start, at)
+            if (local.isEmpty() || local.startsWith('.') || local.endsWith('.') || local.contains("..") ||
+                local.any { !asciiAlphanumeric(it) && it !in "._%+-" }) return false
+            val labels = text.substring(at + 1, end).split('.')
+            return labels.size > 1 && labels.all { label ->
+                label.isNotEmpty() && label.length <= 63 && asciiAlphanumeric(label.first()) &&
+                    asciiAlphanumeric(label.last()) && label.all { asciiAlphanumeric(it) || it == '-' }
             }
-            // A bare single handle contains no prose. With spaces, its boundary is unknown.
-            return if (text.substring(at + 1).none { it.isWhitespace() }) text.length else -1
         }
 
+        private fun plainMentionEnd(text: String, at: Int): Int {
+            if (at > 0 && text[at - 1] == '<') {
+                val close = text.indexOf('>', at + 1)
+                if (close < 0) return -1
+                // Discord user/legacy-user/role mentions contain an unsigned 64-bit decimal ID.
+                // A generic <@anything> string is not an authoritative mention boundary.
+                val marked = text.substring(at + 1, close)
+                val id = if (marked.firstOrNull() in listOf('!', '&')) marked.drop(1) else marked
+                if (id.isEmpty() || id.first() !in '1'..'9' || id.length > 20 ||
+                    id.any { it !in '0'..'9' } || id.toULongOrNull() == null) return -1
+                return close + 1
+            }
+            if (at + 1 >= text.length) return -1
+            if (text[at + 1].isWhitespace()) return -1
+            // U+2005 is a host-inserted separator in chat mention text. In particular, neither
+            // the first NBSP nor a later comma/colon/newline proves where a display name ends.
+            for (end in at + 1 until text.length) {
+                when (text[end]) {
+                    '\u2005' -> return end
+                    '@', '\n', '\r' -> return -1
+                }
+            }
+            return -1
+        }
     }
 }

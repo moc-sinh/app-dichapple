@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -12,12 +13,33 @@ public static class MentionText
 {
 	public sealed record Plan(string Head, string NewHead, string Kept, string Tail, string NewTail, int Lost);
 
-	// Standalone @ starts a protected tag candidate, including emoji/symbol display names. E-mail addresses do not match.
-	private static readonly Regex Anchor = new Regex("(?<![\\p{L}\\p{M}\\p{N}_.@])@(?=\\S|$)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+	// Chat editors may put a native tag directly after prose without a separating space.
+	// Inspect every @; only a complete adjacent ASCII email token is exempt.
+	private static readonly Regex Anchor = new Regex("@", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+	private static readonly Regex Email = new Regex("\\A[A-Za-z0-9_%+-]+(?:\\.[A-Za-z0-9_%+-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+\\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
 	public static bool HasMention(string text)
 	{
-		return Anchor.IsMatch(text) || text.IndexOf('\uFFFC') >= 0;
+		return text.IndexOf('\uFFFC') >= 0 || Anchors(text).Count > 0;
+	}
+
+	private static List<Match> Anchors(string text)
+	{
+		var anchors = new List<Match>();
+		foreach (Match match in Anchor.Matches(text))
+		{
+			int left = match.Index;
+			int right = match.Index + 1;
+			while (left > 0 && !IsAddressDelimiter(text[left - 1])) left--;
+			while (right < text.Length && !IsAddressDelimiter(text[right])) right++;
+			if (!Email.IsMatch(text.Substring(left, right - left))) anchors.Add(match);
+		}
+		return anchors;
+	}
+
+	private static bool IsAddressDelimiter(char c)
+	{
+		return char.IsWhiteSpace(c) || "<>()[]{}:,;!?\"".IndexOf(c) >= 0;
 	}
 
 	// Null when the draft has no mention, or when the translation does not carry the first one over unchanged.
@@ -25,15 +47,16 @@ public static class MentionText
 	{
 		// A rich-text object copied without its display name has no reliable text boundary.
 		if (draft.IndexOf('\uFFFC') >= 0 || translation.IndexOf('\uFFFC') >= 0) return null;
-		MatchCollection anchors = Anchor.Matches(draft);
-		if (anchors.Count == 0 || Anchor.Matches(translation).Count != anchors.Count)
+		List<Match> anchors = Anchors(draft);
+		List<Match> translatedAnchors = Anchors(translation);
+		if (anchors.Count == 0 || translatedAnchors.Count != anchors.Count)
 		{
 			return null;
 		}
 		int start = anchors[0].Index;
 		int at = -1;
 		int length = 0;
-		foreach (Match match in Anchor.Matches(translation))
+		foreach (Match match in translatedAnchors)
 		{
 			int run = 0;
 			while (start + run < draft.Length && match.Index + run < translation.Length && draft[start + run] == translation[match.Index + run])

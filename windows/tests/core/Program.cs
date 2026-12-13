@@ -156,6 +156,14 @@ static class P
 		Check(MentionText.SelfTest(), "mentions: whole names, punctuation, Unicode and emails");
 		Check(MentionText.HasMention("@👩‍💼 Alice, gửi giúp tôi") && MentionText.HasMention("@🌸Lan gửi giúp tôi") && MentionText.HasMention("\uFFFC gửi giúp tôi") && !MentionText.HasMention("alice@example.com"),
 			"mentions: emoji names and opaque native objects cannot bypass protected replacement");
+		Check(MentionText.HasMention("你好@王总 请确认") && MentionText.HasMention("cảm ơn@Nam gửi lại") && MentionText.HasMention("hello@Nam please resend"),
+			"mentions: tags adjacent to Chinese, Vietnamese or ASCII prose stay protected");
+		Check(MentionText.HasMention("Hi @john.smith") && MentionText.HasMention("send to @minh.nguyen") && !MentionText.HasMention("gửi <alice.smith+orders@example.co.uk>, cảm ơn"),
+			"mentions: dotted handles are protected and only adjacent complete ASCII email tokens are exempt");
+		Check(MentionText.PlanFor("你好@王总, 请确认", "Hello @王总, please confirm") is { Head: "你好", NewHead: "Hello ", Kept: "@王总, ", Lost: 0 }
+			&& MentionText.PlanFor("cảm ơn@Nam gửi lại", "thanks @Nam please resend") is { Head: "cảm ơn", NewHead: "thanks ", Kept: "@Nam ", Lost: 0 }
+			&& MentionText.PlanFor("你好@王总 请确认", "Hello, please confirm") == null,
+			"mentions: edit plans retain adjacent tags and refuse translations that omit them");
 		Check(MentionText.PlanFor("@👩‍💼 Alice, gửi giúp tôi", "@👩‍💼 Alice, please send it") is { Kept: "@👩‍💼 Alice, " } && MentionText.PlanFor("\uFFFC gửi giúp tôi", "please send it") == null && MentionText.PlanFor("@👩‍💼 gửi tôi", "@👩 send it") == null,
 			"mentions: complete emoji tag stays, opaque or partial-grapheme boundaries are refused");
 		Check(MentionText.PlanFor("@Olga Kashparova Tôi muốn dịch", "@Olga I want to translate") == null,
