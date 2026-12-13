@@ -84,6 +84,28 @@ internal static class WindowChecks
         window.Left = -32000;
         window.Top = -32000;
         T Named<T>(string name) where T : DependencyObject => (T)LogicalTreeHelper.FindLogicalNode(window, name);
+        var input = Named<TextBox>("InputBox");
+        const string vietnamese = "Tôi chưa chốt giá, anh gửi giúp 12 thùng nhé.";
+        input.Text = vietnamese;
+        InputMethod.SetIsInputMethodEnabled(input, false);
+        var originalLanguage = InputLanguageManager.Current.CurrentInputLanguage;
+        Click(Named<Button>("ResetInputButton"));
+        Require(input.Text == vietnamese && InputMethod.GetIsInputMethodEnabled(input), "Reset gõ restores input without deleting Vietnamese text.");
+        Require(InputLanguageManager.Current.CurrentInputLanguage.Equals(originalLanguage), "Reset gõ preserves the user's Windows keyboard layout.");
+        var composition = new TextComposition(InputManager.Current, input, "a");
+        input.RaiseEvent(new TextCompositionEventArgs(InputManager.Current.PrimaryKeyboardDevice, composition)
+        {
+            RoutedEvent = TextCompositionManager.PreviewTextInputStartEvent
+        });
+        input.Text = new string('a', 4001);
+        Require(input.Text.Length == 4001, "A live IME composition is not rewritten at the text limit.");
+        input.RaiseEvent(new TextCompositionEventArgs(InputManager.Current.PrimaryKeyboardDevice, composition)
+        {
+            RoutedEvent = TextCompositionManager.PreviewTextInputEvent
+        });
+        Until(() => input.Text.Length == 4000, 2000);
+        Require(input.Text.Length == 4000, "The text limit applies after composition finishes.");
+        input.Text = vietnamese;
         Require(!Children(window).OfType<ConversationView>().Any(), "Hội thoại is made only when its tab is first opened.");
         Click(Named<Button>("ConversationTabButton"));
         ConversationView view = Children(window).OfType<ConversationView>().Single();

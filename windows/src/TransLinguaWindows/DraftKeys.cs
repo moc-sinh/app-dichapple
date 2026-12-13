@@ -96,10 +96,14 @@ public static class DraftKeys
 		}
 		else
 		{
-			text = await CopyAsync(SelectAll().Concat(Chord(Control, KeyC)).ToArray(), ok, token);
-			if (ok())
+			try
 			{
-				Send(Tap(Right));
+				text = await CopyAsync(SelectAll().Concat(Chord(Control, KeyC)).ToArray(), ok, token);
+			}
+			finally
+			{
+				// Cancellation while waiting for the clipboard must not leave the draft selected.
+				if (ok()) Send(Tap(Right));
 			}
 			result = (text == null) ? "none" : ((text.Trim().Length == 0) ? "empty" : ((MentionText.Plain(text).Split('\n').Length > MaxDraftLines) ? "not_draft" : "text"));
 		}
@@ -114,7 +118,18 @@ public static class DraftKeys
 	{
 		Stopwatch timer = Stopwatch.StartNew();
 		MentionText.Plan? plan = MentionText.PlanFor(draft, translation);
-		QuickInsertResult result = await ReplaceCoreAsync(draft, translation, plan, ok, token);
+		QuickInsertResult result;
+		try
+		{
+			result = await ReplaceCoreAsync(draft, translation, plan, ok, token);
+		}
+		catch (OperationCanceledException)
+		{
+			// Wait for the user's real modifiers before collapsing our temporary selection.
+			// A rejected plan never enters this cleanup or moves the user's caret.
+			if (ok() && await ModifiersReleasedAsync(CancellationToken.None)) Collapse(ok);
+			throw;
+		}
 		DiagnosticLog.Info("insert.draft", $"app={app} result={result} mentions={(plan != null ? "kept" : (MentionText.HasMention(draft) ? "changed" : "none"))} lost={plan?.Lost ?? 0} head={plan?.Head.Length ?? 0} tail={plan?.Tail.Length ?? draft.Length} ms={timer.ElapsedMilliseconds}");
 		return result;
 	}
@@ -270,6 +285,7 @@ public static class DraftKeys
 	// Null when pasted (an empty piece is deleted instead).
 	private static async Task<QuickInsertResult?> PasteAsync(string text, Func<bool> ok, CancellationToken token)
 	{
+		token.ThrowIfCancellationRequested();
 		if (!ok())
 		{
 			return QuickInsertResult.FocusChanged;
@@ -399,13 +415,32 @@ public static class DraftKeys
 		};
 	}
 
+	// Only keys actually injected by MSTrans and not yet released are recovered. Never reset
+	// the user's keyboard layout or send Ctrl+Shift/Alt+Shift (which can switch a Vietnamese IME).
+	private static readonly System.Collections.Generic.HashSet<ushort> InjectedDown = new();
+
+	public static bool SendPasteShortcut() => Send(Chord(Control, KeyV));
+
+	public static void ResetInjectedKeys()
+	{
+		if (InjectedDown.Count == 0) return;
+		KeyboardEvent[] releases = InjectedDown.Select(key => Key(key, up: true)).ToArray();
+		uint sent = SendInput((uint)releases.Length, releases, Marshal.SizeOf<KeyboardEvent>());
+		foreach (KeyboardEvent item in releases.Take((int)sent)) InjectedDown.Remove(item.Data.Keyboard.VirtualKey);
+	}
+
 	private static bool Send(KeyboardEvent[] keys)
 	{
-		if (SendInput((uint)keys.Length, keys, Marshal.SizeOf<KeyboardEvent>()) == (uint)keys.Length)
+		uint sent = SendInput((uint)keys.Length, keys, Marshal.SizeOf<KeyboardEvent>());
+		foreach (KeyboardEvent item in keys.Take((int)sent))
 		{
-			return true;
+			if ((item.Data.Keyboard.Flags & 2u) != 0) InjectedDown.Remove(item.Data.Keyboard.VirtualKey);
+			else InjectedDown.Add(item.Data.Keyboard.VirtualKey);
 		}
-		DiagnosticLog.Warn("draft.sendinput.failed", $"win32={Marshal.GetLastWin32Error()} keys={keys.Length}");
+		if (sent == (uint)keys.Length) return true;
+		int error = Marshal.GetLastWin32Error();
+		ResetInjectedKeys();
+		DiagnosticLog.Warn("draft.sendinput.failed", $"win32={error} keys={keys.Length}");
 		return false;
 	}
 }

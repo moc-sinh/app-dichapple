@@ -142,12 +142,32 @@ static class P
 		ConversationPortChecks.Run(Check);
 		Settings();
 		Prompts();
+		Mentions();
 		Partner();
 		await Streaming();
 		await NotStreaming();
 		await Access();
 		Console.WriteLine($"{passes} passed, {failures} failed");
 		return failures == 0 ? 0 : 1;
+	}
+
+	static void Mentions()
+	{
+		Check(MentionText.SelfTest(), "mentions: whole names, punctuation, Unicode and emails");
+		Check(MentionText.HasMention("@👩‍💼 Alice, gửi giúp tôi") && MentionText.HasMention("@🌸Lan gửi giúp tôi") && MentionText.HasMention("\uFFFC gửi giúp tôi") && !MentionText.HasMention("alice@example.com"),
+			"mentions: emoji names and opaque native objects cannot bypass protected replacement");
+		Check(MentionText.PlanFor("@👩‍💼 Alice, gửi giúp tôi", "@👩‍💼 Alice, please send it") is { Kept: "@👩‍💼 Alice, " } && MentionText.PlanFor("\uFFFC gửi giúp tôi", "please send it") == null && MentionText.PlanFor("@👩‍💼 gửi tôi", "@👩 send it") == null,
+			"mentions: complete emoji tag stays, opaque or partial-grapheme boundaries are refused");
+		Check(MentionText.PlanFor("@Olga Kashparova Tôi muốn dịch", "@Olga I want to translate") == null,
+			"mentions: matching first name cannot authorize replacing the rest of a native display name");
+		Check(MentionText.PlanFor("@Olga Kashparova, tôi chưa chốt giá", "@Olga Kashparova, I haven't finalized the price") is { Kept: "@Olga Kashparova, ", Lost: 0 },
+			"mentions: full multiword native tag and delimiter stay outside the edited suffix");
+		Check(MentionText.PlanFor("@王总 @Alice gửi giúp 12 thùng", "@王总 @Alice please send 12 cartons") is { Kept: "@王总 @Alice ", Lost: 0 },
+			"mentions: multiple Chinese/English tags stay together");
+		Check(MentionText.PlanFor("@王 小明 gửi giúp tôi", "@王 please send it") == null,
+			"mentions: a partial uncased Chinese display name is not a safe tag boundary");
+		Check(MentionText.PlanFor("@Olga chào chị @Alice cảm ơn", "@Olga hello @Alice thanks") is { Lost: 1 },
+			"mentions: scattered tags cannot use a single replacement suffix");
 	}
 
 	static void Settings()
@@ -190,13 +210,13 @@ static class P
 		Check(aboutOut.Contains("The user is female.") && aboutOut.Contains("tôi xưng em") && aboutOut.Contains("About the user: phụ trách mua hàng") && Instructions(about, In()).Contains("The user is female."), "prompt: Về bạn both ways");
 		Check(!Instructions(WithKey(s => s.TradeTermsEnabled = false), In()).Contains("鸡爪"), "prompt: trade terms can be off");
 		string luna = Instructions(WithKey(s => s.Model = AppSettings.LunaModel), Out());
-		Check(luna.Contains("notes field comes first"), "prompt: Luna writes notes first");
+		Check(!luna.Contains("notes field comes first") && luna.Contains("negation scope") && luna.Contains("not finalized yet"), "prompt: Luna preserves intent with native reasoning, no artificial notes");
 		Check(!Instructions(WithKey(s => s.MeaningCheckEnabled = false), Out()).Contains("translation_back_vi"), "prompt: no meaning when off");
 		JsonObject sol = AssistantClient.DirectBody(settings, Out(), stream: true);
 		Check(sol["model"]!.GetValue<string>() == "gpt-6.1-sol" && sol["reasoning"]!["effort"]!.GetValue<string>() == "low" && sol["max_output_tokens"]!.GetValue<int>() == 16000 && !sol["store"]!.GetValue<bool>() && sol["stream"]!.GetValue<bool>(), "body: Sol, low effort, 16000 tokens, not stored");
 		Check(SchemaKeys(sol).SequenceEqual(new[] { "detected_language", "result", "translation_back_vi" }), "body: outgoing schema order (meaning after result)");
 		JsonObject lunaBody = AssistantClient.DirectBody(WithKey(s => s.Model = AppSettings.LunaModel), Out(), stream: false);
-		Check(lunaBody["model"]!.GetValue<string>() == "gpt-6-luna" && lunaBody["reasoning"]!["effort"]!.GetValue<string>() == "none" && SchemaKeys(lunaBody).SequenceEqual(new[] { "notes", "detected_language", "result", "translation_back_vi" }) && lunaBody["stream"] == null, "body: Luna, no effort, notes first");
+		Check(lunaBody["model"]!.GetValue<string>() == "gpt-6-luna" && lunaBody["reasoning"]!["effort"]!.GetValue<string>() == "high" && lunaBody["max_output_tokens"]!.GetValue<int>() == 16000 && SchemaKeys(lunaBody).SequenceEqual(new[] { "detected_language", "result", "translation_back_vi" }) && lunaBody["stream"] == null, "body: Luna high, reasoning budget retained, no extra notes");
 		JsonObject inBody = AssistantClient.DirectBody(WithKey(s => s.Model = AppSettings.LunaModel), In(), stream: true);
 		Check(SchemaKeys(inBody).SequenceEqual(new[] { "detected_language", "result" }), "body: incoming has no notes, no meaning");
 		string input = sol["input"]!.GetValue<string>();
@@ -295,13 +315,33 @@ static class P
 		AssistantResult read = await AssistantClient.SendStreamingAsync(WithKey(), In(), new Collect(), new HttpClient(handler), CancellationToken.None);
 		Check(read.Result == "Gửi báo giá cho tôi" && read.DetectedLanguage == "zh-Hans" && read.Meaning.IsCompleted && read.Meaning.Result == null, "stream: incoming read whole, no meaning");
 
-		// Luna's notes are written first and never shown.
+		// Older answers containing notes remain parseable but notes are never requested or shown.
 		const string withNotes = "{\"notes\":\"I = em (user), you = anh. Asks for a quote.\",\"detected_language\":\"vi\",\"result\":\"请给我报价\",\"translation_back_vi\":\"Xin gửi báo giá cho tôi\"}";
 		handler.Stream(new GatedStream(Sse(Deltas(withNotes).Append(Completed(withNotes))), "", Task.FromResult(true)));
 		Collect seen = new Collect();
 		AssistantResult notes = await AssistantClient.SendStreamingAsync(WithKey(s => s.Model = AppSettings.LunaModel), Out(), seen, new HttpClient(handler), CancellationToken.None);
 		string? notesMeaning = await notes.Meaning.WaitAsync(TimeSpan.FromSeconds(5));
 		Check(notes.Result == "请给我报价" && notesMeaning == "Xin gửi báo giá cho tôi" && seen.Seen.All(x => !x.Contains("user")), "stream: Luna notes hidden, translation and meaning kept");
+		// Closed translation JSON is still provisional until Luna high confirms response.completed.
+		var highGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+		handler.Stream(new GatedStream(first, rest, highGate.Task));
+		var highCall = AssistantClient.SendStreamingAsync(WithKey(s => s.Model = AppSettings.LunaModel), Out(), new Collect(), new HttpClient(handler), CancellationToken.None);
+		await Task.Delay(60);
+		Check(!highCall.IsCompleted, "stream: Luna high cannot insert a closed result before terminal completion");
+		highGate.SetResult(true);
+		Check((await highCall).Result == "请发报价给我", "stream: Luna high returns the complete translation and meaning in one request");
+		foreach (bool disconnect in new[] { false, true })
+		{
+			var failedGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			string incomplete = Sse(new object[] { new { type = "response.incomplete", response = new { status = "incomplete" } } });
+			handler.Stream(new GatedStream(Sse(Deltas(full)), incomplete, failedGate.Task));
+			var failedHigh = AssistantClient.SendStreamingAsync(WithKey(s => s.Model = AppSettings.LunaModel), Out(), new Collect(), new HttpClient(handler), CancellationToken.None);
+			failedGate.SetResult(!disconnect);
+			bool refused = false;
+			try { await failedHigh; } catch (InvalidOperationException) { refused = true; }
+			Check(refused, disconnect ? "stream: Luna high disconnect after closed JSON cannot replace the draft" : "stream: Luna high incomplete after closed JSON cannot replace the draft");
+		}
+
 	}
 
 	static async Task NotStreaming()

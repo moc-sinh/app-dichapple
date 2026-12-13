@@ -45,9 +45,9 @@ let english = Language.named("en")!
 let both = json(["translation": "Hello, I am sending this month's price again.", Prompt.meaningKey: "Chào anh, em gửi lại giá tháng này."])
 
 func translate(_ heard: Heard, _ text: String = "Chào anh, em gửi lại giá tháng này.", to target: Language = english,
-               meaning: Bool = true) async -> Result<Translation, Error> {
+               meaning: Bool = true, model: TranslationModel = .sol) async -> Result<Translation, Error> {
     do {
-        return .success(try await Translator(apiKey: "sk-test", model: .sol)
+        return .success(try await Translator(apiKey: "sk-test", model: model)
             .translate(text, to: target, checkMeaning: meaning) { heard.add($0, $1) })
     } catch {
         return .failure(error)
@@ -187,6 +187,36 @@ do {
     FakeOpenAI.answers = []
     _ = try? await Translator(apiKey: "sk-test", model: .luna).translate("x", to: english)
     expect(FakeOpenAI.bodies.isEmpty, "no stream without progress")
+}
+
+// Luna's high effort is confined to text. A truncated response never emits an insertable result,
+// even if the JSON translation string closed before the cutoff in its meaning check.
+do {
+    FakeOpenAI.bodies = []
+    FakeOpenAI.answers = [.init(lines: events(both))]
+    let heard = Heard()
+    let result = try? await translate(heard, model: .luna).get()
+    let body = FakeOpenAI.bodies.first ?? [:]
+    let format = (body["text"] as? [String: Any])?["format"] as? [String: Any]
+    let schema = format?["schema"] as? [String: Any]
+    expect(result?.text == "Hello, I am sending this month's price again.", "Luna text completes")
+    expect((body["reasoning"] as? [String: String])?["effort"] == "high", "Luna text uses high")
+    expect(TranslationModel.luna.reasoningEffort == "none", "live speech retains its low latency effort")
+    expect(!(schema?["required"] as? [String] ?? []).contains(Prompt.notesKey), "no synthetic working notes in text request")
+    expect(body["max_output_tokens"] as? Int == 16_000 && FakeOpenAI.bodies.count == 1, "one request with reasoning room")
+    expect(heard.events.filter { $0.1 }.count == 1, "one terminal insertable result")
+
+    FakeOpenAI.answers = [.init(lines: events(String(both.dropLast(12)), end: "response.incomplete", status: "incomplete"))]
+    let cut = Heard()
+    let truncated = await translate(cut, model: .luna)
+    if case .success = truncated { expect(false, "incomplete high effort must fail") }
+    expect(cut.events.allSatisfy { !$0.1 }, "an incomplete Luna response never replaces the draft")
+
+    FakeOpenAI.answers = [.init(lines: events(both), dropBefore: events(both).count - 6)]
+    let dropped = Heard()
+    let disconnected = await translate(dropped, model: .luna)
+    if case .success = disconnected { expect(false, "a disconnected high effort response must fail") }
+    expect(dropped.events.allSatisfy { !$0.1 }, "no insertion without terminal success")
 }
 
 print("Stream end to end: \(checks - failures)/\(checks) checks passed")

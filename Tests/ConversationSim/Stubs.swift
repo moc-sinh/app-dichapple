@@ -3,6 +3,19 @@
 import Foundation
 final class UIApplication { static let shared = UIApplication(); var isIdleTimerDisabled = false }
 
+#if os(Linux)
+extension ProcessInfo {
+    struct ActivityOptions: OptionSet {
+        let rawValue: Int
+        static let userInitiated = ActivityOptions(rawValue: 1)
+        static let idleSystemSleepDisabled = ActivityOptions(rawValue: 2)
+        static let idleDisplaySleepDisabled = ActivityOptions(rawValue: 4)
+    }
+    func beginActivity(options: ActivityOptions, reason: String) -> NSObjectProtocol { NSObject() }
+    func endActivity(_ activity: NSObjectProtocol) {}
+}
+#endif
+
 /// AudioIO without AVFoundation: plays in "real time" (done after the sound's length at the rate).
 final class AudioIO: NSObject {
     static var current: AudioIO?
@@ -59,12 +72,14 @@ enum AppleVoice {
 
 final class SonioxSession {
     static var all: [SonioxSession] = []
-    static let models = ["stt-rt-v5"]
+    static let models = ["stt-rt-v6"]
     let target: String
     let speakers: Bool
     let about: [(key: String, value: String)]
     var onEvent: ((SonioxEvent) -> Void)?
-    private(set) var isOpen = false
+    private(set) var connected = false
+    private(set) var closing = false
+    var isOpen: Bool { connected && !closing }
     var sent = 0.0
     var finalized = 0
     let extra: [(vietnamese: String, other: String)]
@@ -76,11 +91,17 @@ final class SonioxSession {
         self.extra = extra
         SonioxSession.all.append(self)
     }
-    func open() { isOpen = true }
+    func open() { connected = true; closing = false }
     func send(audio pcm: Data) { sent += PCM.seconds(pcm) }
     func finalize() { finalized += 1 }
-    func cancel() { onEvent = nil; isOpen = false }
-    func close() { guard isOpen else { return }; isOpen = false; onEvent?(.closed) }
+    func cancel() { onEvent = nil; connected = false }
+    func close() { guard isOpen else { return }; closing = true }
+    func finish() {
+        guard connected else { return }
+        onEvent?(.finished)
+        connected = false
+        onEvent?(.closed)
+    }
     /// The test speaks for Soniox.
     func say(_ tokens: [SonioxToken]) { onEvent?(.tokens(tokens)) }
 }

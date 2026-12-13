@@ -11,6 +11,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /** What went wrong with a translation, in Vietnamese. */
 class TranslateError(val kind: Kind, message: String) : Exception(message) {
@@ -78,7 +79,8 @@ data class SpokenContext(
 
 /**
  * The translation as far as it has been written while the answer streams in, and whether it is whole
- * (all that comes after it is the meaning check). Called on OkHttp's thread.
+ * (all that comes after it is the meaning check). Deltas arrive on OkHttp's thread; high reasoning
+ * marks the result whole only after the request's completed response has been validated.
  */
 typealias TranslationProgress = (text: String, whole: Boolean) -> Unit
 
@@ -96,9 +98,8 @@ class Translator(
      * else means the user's own message, optionally with a back-translation. With `progress`, the
      * answer is streamed: the translation can be shown, or put in the chat, as it comes, before the
      * meaning check after it is written.
-     * The user's own message translated by Luna gets working notes first (`Prompt.NOTES_KEY`): Luna
-     * does not think before it writes, and the notes are where it works out who "anh" and "em" are
-     * and what each number, date and "chưa" means before the translation is written.
+     * Text uses Luna's high reasoning internally. Speech keeps its separate low-latency setting;
+     * no working notes or extra quality-check request are needed for the keyboard.
      */
     suspend fun translate(
         text: String,
@@ -111,7 +112,7 @@ class Translator(
         val instructions = if (outgoing) Prompt.outgoing(target, settings) else Prompt.incoming(settings)
         return request(
             instructions, Prompt.input(text, context), target, outgoing && checkMeaning, progress,
-            notes = outgoing && model == TranslationModel.LUNA,
+            effort = if (model == TranslationModel.LUNA) "high" else model.reasoningEffort,
         )
     }
 
@@ -133,16 +134,16 @@ class Translator(
         target: Language,
         withMeaning: Boolean,
         progress: TranslationProgress? = null,
-        notes: Boolean = false,
+        effort: String = model.reasoningEffort,
     ): Translation {
-        if (progress != null) return streamed(instructions, input, target, withMeaning, progress, notes)
+        if (progress != null) return streamed(instructions, input, target, withMeaning, progress, effort)
         var usedFormat = true
         val json = try {
-            send(requestBody(instructions, input, withMeaning, notes = notes))
+            send(requestBody(instructions, input, withMeaning, effort = effort))
         } catch (e: TranslateError) {
             if (e.kind != TranslateError.Kind.FORMAT_UNSUPPORTED) throw e
             usedFormat = false
-            send(requestBody(instructions, input, null))
+            send(requestBody(instructions, input, null, effort = effort))
         }
         return translation(json, target, usedFormat)
     }
@@ -174,8 +175,9 @@ class Translator(
         target: Language,
         withMeaning: Boolean,
         progress: TranslationProgress,
-        notes: Boolean = false,
+        effort: String = model.reasoningEffort,
     ): Translation {
+        val requiresCompleted = model == TranslationModel.LUNA && effort == "high"
         var structured = true
         // Written on OkHttp's thread; read here once the request is over.
         var whole: String? = null
@@ -183,18 +185,25 @@ class Translator(
         while (true) {
             val asked = structured
             try {
-                val body = requestBody(instructions, input, if (asked) withMeaning else null, stream = true, notes = notes)
+                val body = requestBody(instructions, input, if (asked) withMeaning else null, stream = true, effort = effort)
                 val json = streamOnce(body) { output ->
                     if (whole != null) return@streamOnce
                     if (!asked) return@streamOnce progress(output.trim(), false)
                     val (text, complete) = Prompt.partialTranslation(output) ?: return@streamOnce
                     if (complete) whole = text
-                    progress(text, complete)
+                    progress(text, complete && !requiresCompleted)
                 }
                 return try {
-                    translation(json, target, asked)
+                    val result = translation(json, target, asked)
+                    if (requiresCompleted) {
+                        if (json["status"].str() != "completed") throw TranslateError.server("Bản dịch chưa hoàn tất. Thử lại.")
+                        progress(result.text, true)
+                    }
+                    result
                 } catch (e: TranslateError) {
-                    // The meaning check was cut off, or came unreadable: the translation came whole.
+                    // High reasoning may still revise or fail after a JSON field closes. Only a
+                    // completed response is allowed to replace text in the user's editor.
+                    if (requiresCompleted) throw e
                     Translation(whole ?: throw e, null, target, TokenUsage.from(json))
                 }
             } catch (e: TranslateError) {
@@ -205,7 +214,10 @@ class Translator(
                         retried = true
                         delay(700)
                     }
-                    else -> return Translation(whole ?: throw e, null, target)
+                    else -> {
+                        if (requiresCompleted) throw e
+                        return Translation(whole ?: throw e, null, target)
+                    }
                 }
             }
         }
@@ -224,7 +236,9 @@ class Translator(
             .build()
         val stream = ResponseStream()
         val (status, text) = try {
-            (if (spare) Http.spare else Http.client).newCall(request).lines { if (stream.feed(it)) heard(stream.text) }
+            (if (spare) Http.spare else Http.client).newCall(request).apply {
+                timeout().timeout(120, TimeUnit.SECONDS)
+            }.lines { if (stream.feed(it)) heard(stream.text) }
         } catch (e: IOException) {
             if (e.isTimeout()) throw TranslateError.server("OpenAI trả lời quá lâu. Thử lại, hoặc chia tin ngắn hơn.")
             throw TranslateError.network()
@@ -254,29 +268,29 @@ class Translator(
 
     /**
      * Keys in sorted order, so the schema asks for the translation before its meaning check (the
-     * model writes the fields in schema order: a meaning written first checks nothing), and Luna's
-     * working notes, when asked for, before the translation.
+     * model writes the fields in schema order: a meaning written first checks nothing). Reasoning
+     * remains internal, so the visible response starts with the translation.
      */
     private fun requestBody(
         instructions: String,
         input: String,
         withMeaning: Boolean?,
         stream: Boolean = false,
-        notes: Boolean = false,
+        effort: String = model.reasoningEffort,
     ): JsonObject = buildJsonObject {
         put("input", input)
         put("instructions", instructions)
         // Reasoning counts too: a long message with its meaning check went over 4,000 and was cut off.
         put("max_output_tokens", 16_000)
         put("model", model.id)
-        putJsonObject("reasoning") { put("effort", model.reasoningEffort) }
+        putJsonObject("reasoning") { put("effort", effort) }
         put("store", false)
         if (stream) put("stream", true)
         if (withMeaning != null) {
             putJsonObject("text") {
                 putJsonObject("format") {
                     put("name", "chat_translation")
-                    put("schema", Prompt.schema(withMeaning, notes))
+                    put("schema", Prompt.schema(withMeaning))
                     put("strict", true)
                     put("type", "json_schema")
                 }
@@ -302,7 +316,9 @@ class Translator(
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
         val (status, text) = try {
-            (if (spare) Http.spare else Http.client).newCall(request).text()
+            (if (spare) Http.spare else Http.client).newCall(request).apply {
+                timeout().timeout(120, TimeUnit.SECONDS)
+            }.text()
         } catch (e: IOException) {
             // Not tried again: it was probably still writing, and a second request is paid for too.
             if (e.isTimeout()) throw TranslateError.server("OpenAI trả lời quá lâu. Thử lại, hoặc chia tin ngắn hơn.")
@@ -466,6 +482,7 @@ You are a professional interpreter for a Vietnamese user who chats with foreign 
 Translate the user's own message inside <message> (usually written in Vietnamese) into $lang.
 
 How to translate:
+- Meaning takes priority over elegance. Preserve who does what to whom, negation, conditions, uncertainty and the strength of requests or commitments. "Not yet decided" is not a refusal; "try to send" is not a promise or an order.
 - Write what a native $lang speaker would naturally write in this chat: ${settings.tone.instruction}. Never translate word for word.
 - Keep the meaning exactly. Do not add, drop, soften or strengthen anything. Keep names, numbers, prices, currencies, units, dates, times, product codes, links, emoji and line breaks.
 - Vietnamese forms of address and particles (anh, chị, em, bên em, bên anh, ạ, nhé, nha…) carry politeness and the relationship; express them the way $lang does, not literally.
@@ -477,7 +494,7 @@ How to translate:
         guidance[target.code]?.let { s += "\n- $it" }
         s += "\n\n" + VIETNAMESE_CHAT
         s += aboutUser(settings)
-        s += "\n\nWhen the answer has a $NOTES_KEY field, fill it first as its description says, then write the translation so that it agrees with the notes."
+        s += "\n\nBefore returning the translation, silently check it against the source for omitted conditions, changed speakers, quantities and certainty. Keep unresolved ambiguity when context does not resolve it. Never invent facts or explanations. Preserve @mentions, handles and placeholders exactly; they are identities, not words to translate."
         s += "\nIn $MEANING_KEY (when asked for), translate your translation back into Vietnamese faithfully, so the user can check exactly what the partner will read."
         return s
     }

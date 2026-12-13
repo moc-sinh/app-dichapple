@@ -163,7 +163,7 @@ static class ConversationPortChecks
 		c(Same(SonioxEvent.Parse("""{"tokens":[],"total_audio_proc_ms":100}"""), new SonioxEvent.Tokens(Array.Empty<SonioxToken>())) &&
 			SonioxEvent.Parse("not json").Count == 0, "soniox: an empty list is told, garbage is not");
 
-		var config = JsonNode.Parse(SonioxEvent.ConfigMessage("k", "stt-rt-v5", "vi", new[] { "zh", "vi" }, new[] { "报价" }, new[] { ("报价", "báo giá") }))!;
+		var config = JsonNode.Parse(SonioxEvent.ConfigMessage("k", "stt-rt-v6", "vi", new[] { "zh", "vi" }, new[] { "报价" }, new[] { ("报价", "báo giá") }))!;
 		c((string)config["audio_format"]! == "pcm_s16le" && (int)config["sample_rate"]! == 24_000 && (int)config["num_channels"]! == 1,
 			"soniox: the sound as the microphone gives it");
 		c((string)config["translation"]!["type"]! == "one_way" && (string)config["translation"]!["target_language"]! == "vi", "soniox: translated into Vietnamese");
@@ -174,12 +174,18 @@ static class ConversationPortChecks
 		c(SonioxEvent.LanguageCode("zh-Hant") == "zh" && SonioxEvent.LanguageCode("vi") == "vi", "soniox: language codes");
 		c(Same(SonioxEvent.Parse("""{"tokens":[{"text":"好","is_final":true,"language":"zh","speaker":"2","start_ms":1700,"end_ms":1840}]}"""),
 			new SonioxEvent.Tokens(new[] { new SonioxToken("好", true, false, "zh", "2", 1700, 1840) })), "soniox: who said it, and when, is read");
-		var room = JsonNode.Parse(SonioxEvent.ConfigMessage("k", "stt-rt-v5", "vi", new[] { "zh", "vi" }, Array.Empty<string>(),
+		var room = JsonNode.Parse(SonioxEvent.ConfigMessage("k", "stt-rt-v6", "vi", new[] { "zh", "vi" }, Array.Empty<string>(),
 			Array.Empty<(string, string)>(), speakers: true, about: new[] { ("setting", "Business meeting"), ("topic", "báo giá máy CNC") }))!;
 		c((bool)room["enable_speaker_diarization"]!, "soniox: each word says who said it");
+		c(!(bool)room["enable_endpoint_detection"]! && room["max_endpoint_delay_ms"] == null,
+			"soniox: continuous meetings keep speaker context instead of forcing endpoints");
+		c(room["api_key"] == null && !(bool)room["language_hints_strict"]! && room["language_hints"]!.AsArray().Select(x => (string)x!).SequenceEqual(new[] { "zh", "vi", "en" }),
+			"soniox: bearer-only authentication, English/Chinese/Vietnamese as nonstrict hints");
+		c(SonioxEvent.Parse("""{"type":"pong","id":1}""").Count == 0 && SonioxEvent.Parse("""{"final_audio_proc_ms":10,"total_audio_proc_ms":20}""").All(e => e is not SonioxEvent.Tokens),
+			"soniox: pongs and processed-only frames do not retract provisional words");
 		c(room["context"]!.ToJsonString(Plain) == """{"general":[{"key":"setting","value":"Business meeting"},{"key":"topic","value":"báo giá máy CNC"}]}""",
 			"soniox: what the meeting is about goes to Soniox's general context: " + room["context"]!.ToJsonString(Plain));
-		string alone = SonioxEvent.ConfigMessage("k", "stt-rt-v5", "zh", new[] { "vi" }, Array.Empty<string>(), Array.Empty<(string, string)>());
+		string alone = SonioxEvent.ConfigMessage("k", "stt-rt-v6", "zh", new[] { "vi" }, Array.Empty<string>(), Array.Empty<(string, string)>());
 		c(!alone.Contains("diarization") && !alone.Contains("context"), "soniox: the user's turn is one person, no glossary sent empty");
 
 		string glossary = "báo giá = 报价\nMộc Sinh = Mộc Sinh\nFOB = giá FOB\n\n";
@@ -208,7 +214,7 @@ static class ConversationPortChecks
 			foreach (bool intoVietnamese in new[] { true, false })
 			{
 				var full = SonioxEvent.Glossary(glossary, intoVietnamese, extra);
-				string whole = SonioxEvent.ConfigMessage("k", "stt-rt-v5", "vi", new[] { "zh", "vi" }, full.Terms, full.Pairs, true, about);
+				string whole = SonioxEvent.ConfigMessage("k", "stt-rt-v6", "vi", new[] { "zh", "vi" }, full.Terms, full.Pairs, true, about);
 				var sources = full.Pairs.Select(x => x.Source).ToHashSet();
 				c(whole.Length < 8_000 && extra.All(x => sources.Contains(intoVietnamese ? x.Other : x.Vietnamese)),
 					$"trade: the whole trade fits: {whole.Length} characters");
@@ -216,7 +222,7 @@ static class ConversationPortChecks
 		}
 		string longGlossary = string.Join("\n", Enumerable.Range(1, 400).Select(i => $"thuật ngữ số {i} = 术语{i}"));
 		var crowded = SonioxEvent.Glossary(longGlossary, intoVietnamese: true, extra: Trade.Pairs("en"));
-		string crowdedConfig = SonioxEvent.ConfigMessage("k", "stt-rt-v5", "vi", new[] { "en", "vi" }, crowded.Terms, crowded.Pairs, true, about);
+		string crowdedConfig = SonioxEvent.ConfigMessage("k", "stt-rt-v6", "vi", new[] { "en", "vi" }, crowded.Terms, crowded.Pairs, true, about);
 		c(crowdedConfig.Length < 8_500 && crowded.Pairs[0].Source == "术语1" && crowded.Terms[0] == "thuật ngữ số 1",
 			$"soniox: a very long glossary: its first lines kept, under Soniox's limit: {crowdedConfig.Length} characters");
 
@@ -283,13 +289,53 @@ static class ConversationPortChecks
 		c(pause.Ended && pause.Take(T(Spoken("<fin>", ""))).Select(x => x.Text).SequenceEqual(new[] { "好的" }), "pause: a turn ended on purpose ends it");
 
 		var over = new SonioxTranscript("vi") { Splits = true };
-		c(over.Take(T(Spoken("这个价格", "1"), Spoken("可以", "2"))).Count == 0 && over.Current.Text == "这个价格可以", "speakers: another speaker's word in the middle is held");
-		c(over.Take(T(Spoken("便宜吗？", "1"))).Count == 0, "speakers: the speaker goes on");
-		c(over.Take(T(Spoken("<end>", ""))).SequenceEqual(new[] { S("这个价格可以便宜吗？", speaker: "1") }), "speakers: one sentence, the speaker's");
-		over.Take(T(Spoken("这个型号", "1"), Spoken("好的", "2")));
+		c(over.Take(T(Spoken("这个价格", "1"), Spoken("可以", "2"))).SequenceEqual(new[] { S("这个价格", speaker: "1") }) && over.Current.Text == "可以" && over.Current.Speaker == "2",
+			"speakers: a confirmed two-syllable interruption belongs to speaker two");
+		c(over.Take(T(Spoken("便宜吗？", "1"))).SequenceEqual(new[] { S("可以", speaker: "2") }), "speakers: the previous speaker resumes as a separate turn");
+		c(over.Take(T(Spoken("<end>", ""))).SequenceEqual(new[] { S("便宜吗？", speaker: "1") }), "speakers: no short response is merged into someone else's sentence");
+		var shortTurn = over.Take(T(Spoken("这个型号", "1"), Spoken("好的", "2")));
 		var theirs = over.Take(T(Spoken("没问题", "2")));
-		c(theirs.SequenceEqual(new[] { S("这个型号", speaker: "1") }) && over.Current.Text == "好的没问题" && over.Current.Speaker == "2",
-			"speakers: three syllables: theirs, a sentence of their own");
+		c(shortTurn.SequenceEqual(new[] { S("这个型号", speaker: "1") }) && theirs.Count == 0 && over.Current.Text == "好的没问题" && over.Current.Speaker == "2",
+			"speakers: the next confirmed words extend their own turn");
+
+		var four = new SonioxTranscript("vi") { Splits = true };
+		var turns = four.Take(T(Spoken("Please confirm", "1", "en"), Spoken("好的", "2"), Spoken("Wait", "3", "en"), Spoken("明天", "4")));
+		c(turns.Select(x => x.Speaker).SequenceEqual(new[] { "1", "2", "3" }) && four.Current.Speaker == "4" && four.Current.Text == "明天",
+			"speakers: four alternating English/Chinese speakers keep even one-word replies");
+		four.Take(T(new SonioxToken("Vui lòng xác nhận", false, true, "vi", "1"), new SonioxToken("Được", false, true, "vi", "2")));
+		c(four.Previews.Any(x => x.Speaker == "1" && x.Translation == "Vui lòng xác nhận") && four.Previews.Any(x => x.Speaker == "2" && x.Translation == "Được") && four.Current.Translation.Length == 0,
+			"speakers: delayed provisional translations for two earlier speakers do not leak to speaker four");
+		four.Take(T(new SonioxToken("Xin xác nhận", true, true, "vi", "1"), new SonioxToken("Được rồi", true, true, "vi", "2"), new SonioxToken("Chờ", true, true, "vi", "3"), new SonioxToken("Ngày mai", true, true, "vi", "4")));
+		c(four.Previews.Any(x => x.Speaker == "1" && x.Translation == "Xin xác nhận") && four.Previews.Any(x => x.Speaker == "2" && x.Translation == "Được rồi") && four.Previews.Any(x => x.Speaker == "3" && x.Translation == "Chờ") && four.Current.Translation == "Ngày mai",
+			"speakers: final translations replace guesses and return to their own retained turns");
+		four.Take(T(Spoken("Again", "1", "en")));
+		four.Take(T(new SonioxToken("Lại nữa", true, true, "vi", "1", SourceLanguage: "en")));
+		c(four.Current.Translation == "Lại nữa", "speakers: a returning speaker's untranslated turn continues instead of being dropped");
+		var repeated = new SonioxTranscript("vi") { Splits = true };
+		bool allRounds = true;
+		for (int turn = 0; turn < 24; turn++)
+		{
+			string speaker = (turn % 4 + 1).ToString();
+			string language = turn % 2 == 0 ? "en" : "zh";
+			repeated.Take(T(Spoken("Turn " + turn, speaker, language)));
+			repeated.Take(T(new SonioxToken("Lượt " + turn, true, true, "vi", speaker, SourceLanguage: language)));
+			allRounds &= repeated.Current.Translation == "Lượt " + turn;
+		}
+		c(allRounds, "speakers: 24 alternating turns across four speakers keep translations after the retention limit");
+		var unresolved = new SonioxTranscript("vi") { Splits = true };
+		unresolved.Take(T(Spoken("First", "1", "en"), Spoken("好", "2"), Spoken("Again", "1", "en")));
+		unresolved.Take(T(new SonioxToken("Ambiguous", true, true, "vi", "1", SourceLanguage: "en")));
+		c(unresolved.Current.Translation.Length == 0, "speakers: truly ambiguous untranslated same-speaker turns do not receive guessed text");
+		var retract = new SonioxTranscript("vi") { Splits = true };
+		retract.Take(T(Spoken("First", "1", "en"), Spoken("好", "2")));
+		retract.Take(T(new SonioxToken("Một", false, true, "vi", "1", SourceLanguage: "en")));
+		retract.Take(Array.Empty<SonioxToken>());
+		c(retract.Previews.Any(sentence => sentence.Speaker == "1" && sentence.Translation.Length == 0), "speakers: empty replacement tails retract an older turn's provisional translation");
+		four.Take(T(Spoken("unknown", "", "en")));
+		c(four.Current.Speaker.Length == 0, "speakers: missing identity is kept unknown");
+		var provisional = new SonioxTranscript("vi") { Splits = true };
+		provisional.Take(T(Spoken("Please", "1", "en"), Spoken("yes", "2", "en", final: false)));
+		c(provisional.Current.Text == "Please" && provisional.Current.Speaker == "1", "speakers: provisional identity cannot relabel confirmed words");
 
 		var lead = new SonioxTranscript("vi") { Splits = true };
 		var mostly = lead.Take(T(Spoken("Dạ, ", "1", "vi"), Spoken("王总，我们下周一确认订单。", "1"), Spoken("<end>", "")));
@@ -326,6 +372,9 @@ static class ConversationPortChecks
 			Voiced("等一下", "1", "zh", 11.5), Token("Đợi chút", translation: true), Voiced("hello", "3", "en", 12.0)), 0.0);
 		c(inTurn.Select(x => x.Text).SequenceEqual(new[] { "等一下", "Đợi chút" }),
 			"my voice: in a turn the user's words go, a partner's voice stays, an unknown one goes: " + string.Join(",", inTurn.Select(x => x.Text)));
+		voices.Filter(T(Voiced("của tôi", "2", "vi", 12.2)), 0.0);
+		var delayedVoice = voices.Filter(T(new SonioxToken("Đối tác nói", true, true, "vi", "1"), new SonioxToken("Lời của tôi", true, true, "zh", "2")), 0.0);
+		c(delayedVoice.Select(x => x.Text).SequenceEqual(new[] { "Đối tác nói" }), "my voice: delayed partner translation follows its speaker, not the most recent user utterance");
 		voices.Ended(13.0);
 		c(voices.Filter(T(Voiced("好的", "3", "zh", 13.2)), 0.0).Count == 0, "my voice: a moment after the turn, still the user's");
 		c(voices.Filter(T(Voiced("好的", "3", "zh", 14.0)), 0.0).Count == 1, "my voice: after it, everyone passes");
@@ -370,9 +419,10 @@ static class ConversationPortChecks
 		var cutShort = new SonioxTranscript("vi") { Splits = true };
 		cutShort.Take(T(Spoken("我们这个价格", "1")));
 		cutShort.Take(T(Token("Giá này của chúng tôi", translation: true)));
-		c(cutShort.Take(T(Spoken("好的", "2"))).Count == 0, "speakers: two syllables of another speaker: held");
+		var cutOff = cutShort.Take(T(Spoken("好的", "2")));
+		c(cutOff.Count == 1, "speakers: short replies split immediately on confirmed identity");
 		cutShort.Take(T(Token("Được", translation: true)));
-		var cutOff = cutShort.Take(T(Spoken("没问题", "2")));
+		cutShort.Take(T(Spoken("没问题", "2")));
 		cutShort.Take(T(Token(", không vấn đề", translation: true)));
 		c(cutOff.FirstOrDefault()?.Translation == "Giá này của chúng tôi" && cutShort.Current.Translation == "Được, không vấn đề" && cutShort.Previews.Count == 0,
 			"speakers: the next speaker's translation is theirs");

@@ -18,6 +18,7 @@ var tests = new (string Name, Func<Task> Run)[]
 	("The microphone fails: listening stops, the reason is shown", Meetings.MicrophoneFails),
 	("Dịch liền: a quiet room is not sent; a caption becomes a sentence translated again by GPT and read", Meetings.LiveMeeting),
 	("Soniox: the room's sentence with its translation; stopping settles the last words", Meetings.SonioxMeeting),
+	("Soniox alone: four speakers over 24 turns, late translations and a complete stop drain", Meetings.SonioxFourSpeakers),
 	("Tiếng máy tính: a call is heard while the computer reads; the user's turn is the microphone's, and needs one", Meetings.ComputerSound),
 	("Tiếng máy tính, Dịch liền: the live voice plays as it comes; the user's words wait for the end of the turn", Meetings.ComputerSoundLive),
 };
@@ -180,6 +181,44 @@ static class Meetings
 		await meeting.Until(s => !s.Settling, "nothing left settling");
 	}
 
+	public static async Task SonioxFourSpeakers()
+	{
+		using var meeting = new Harness(soniox: true, openAi: false);
+		meeting.Set(o => o with { Engine = ConversationEngine.Soniox, PartnerCode = "zh", ReadAloud = false });
+		Check(await meeting.Start(), "Soniox-only meeting starts without OpenAI");
+		ScriptSocket room = await meeting.Socket(first => first.Contains("\"target_language\":\"vi\""));
+		static string Spoken(int turn, string speaker) => System.Text.Json.JsonSerializer.Serialize(new { tokens = new[] { new { text = "Order " + turn, is_final = true, language = turn % 2 == 0 ? "en" : "zh", speaker, start_ms = turn * 1000, end_ms = turn * 1000 + 500 } } });
+		static string Translated(int turn, string speaker, bool final = true) => System.Text.Json.JsonSerializer.Serialize(new { tokens = new[] { new { text = "Đơn " + turn, is_final = final, language = "vi", source_language = turn % 2 == 0 ? "en" : "zh", speaker, translation_status = "translation" } } });
+		for (int turn = 0; turn < 24; turn++)
+		{
+			string speaker = (turn % 4 + 1).ToString();
+			room.Feed(Spoken(turn, speaker));
+			room.Feed(Translated(turn, speaker));
+			await meeting.Until(s => s.Entries.Any(e => e.Text == "Order " + turn && e.Translation == "Đơn " + turn && e.Speaker == speaker), "speaker's own translated turn " + turn);
+		}
+		Check(meeting.Translated.Count == 0, "Soniox-only flow sends no GPT translation requests");
+		room.Feed(Spoken(24, "1"));
+		room.Feed(Spoken(25, "2"));
+		room.Feed(Translated(24, "1", final: false));
+		await meeting.Until(s => s.Entries.Any(e => e.Text == "Order 24" && e.Translation == "Đơn 24"), "a delayed guess updates the preceding speaker");
+		room.Feed("""{"tokens":[]}""");
+		await meeting.Until(s => s.Entries.Any(e => e.Text == "Order 24" && e.Translation == ""), "withdrawn delayed guess is removed");
+		room.Feed(Translated(24, "1"));
+		await meeting.Until(s => s.Meeting.Lines.Any(e => e.Text == "Order 24" && e.Translation == "Đơn 24"), "late confirmed translation updates the saved original line");
+		Check(meeting.State.Meeting.Lines.Count(e => e.Text == "Order 24") == 1, "late updates never duplicate the saved source turn");
+		meeting.Do(m => m.Stop());
+		await Until(() => room.Sent.Contains(""), "stop sends an empty text frame immediately");
+		Check(!room.Sent.Contains(SonioxEvent.FinalizeMessage), "continuous room is not force-finalized on stop");
+		room.Feed(Translated(25, "2"));
+		room.Feed("""{"tokens":[{"text":"<fin>","is_final":true}]}""");
+		await meeting.Until(s => s.Entries.Any(e => e.Text == "Order 25" && e.Translation == "Đơn 25"), "last translation remains accepted after end audio");
+		Check(meeting.State.Settling, "a fin marker alone does not discard pending service output");
+		room.Feed("""{"finished":true}""");
+		room.FeedClose();
+		var done = await meeting.Until(s => !s.Settling, "finished acknowledgement ends the drain");
+		Check(done.Meeting.Lines.Count == 26 && done.Meeting.Lines.Last().Translation == "Đơn 25", "all 26 turns are saved once with the final translation");
+	}
+
 	public static async Task ComputerSound()
 	{
 		// A microphone hears the computer read: the next sentence said meanwhile is not heard.
@@ -322,10 +361,10 @@ sealed class Harness : IDisposable
 	private readonly List<ScriptSocket> _sockets = new();
 	private readonly List<string> _translated = new();
 
-	public Harness(bool soniox = false)
+	public Harness(bool soniox = false, bool openAi = true)
 	{
 		Folder = Path.Combine(Path.GetTempPath(), "mstrans-meetings-" + Guid.NewGuid().ToString("N"));
-		var keys = new ConversationKeys("sk-test-openai", soniox ? "soniox-test" : "", "");
+		var keys = new ConversationKeys(openAi ? "sk-test-openai" : "", soniox ? "soniox-test" : "", "");
 		var dependencies = new ConversationDependencies
 		{
 			HasAccess = () => true,

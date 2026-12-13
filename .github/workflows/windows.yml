@@ -3,7 +3,8 @@ name: Windows
 # Every push that touches the Windows app, on a Windows machine: the core tests (tests/core), the single-file
 # MSTrans.exe, the EXE's own self-check (test mode: no API request, no settings of anyone), pictures of the screens
 # (tools/preview, fake text only), then a DRAFT release with the zip and its SHA-256: not public, only people with
-# write access to the repository see it. Nothing is published for everyone from here until the owner says so.
+# write access to the repository see it. The owner requested the quality release on 14 December 2026;
+# only the exact release branch below publishes that build after all required checks pass.
 on:
   push:
     paths:
@@ -17,6 +18,9 @@ concurrency:
 
 permissions:
   contents: write
+
+env:
+  QUALITY_RELEASE_BRANCH: release/translation-quality-20261214
 
 jobs:
   build:
@@ -119,6 +123,7 @@ jobs:
           echo "::notice title=Windows zip::$name.zip sha256 $sha ($((Get-Item "$name.zip").Length) bytes)"
 
       - name: Keep the test build private (draft release)
+        if: github.ref_name != env.QUALITY_RELEASE_BRANCH
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -127,3 +132,13 @@ jobs:
           gh release create $tag $env:ZIP "$env:ZIP.sha256" --draft --prerelease --target $env:GITHUB_SHA --title "Thử nghiệm MSTrans Windows $env:VERSION (bản $env:MSTRANS_BUILD)" --notes "Bản thử nghiệm, không công khai, từ $short (nhánh $env:GITHUB_REF_NAME). Giải nén rồi mở MSTrans.exe; xem HUONG-DAN-CAI.txt."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           echo "::notice title=Draft release::$tag"
+
+      - name: Publish the requested Windows release
+        if: github.ref_name == env.QUALITY_RELEASE_BRANCH
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "windows-$env:VERSION-$env:MSTRANS_BUILD"
+          gh release create $tag $env:ZIP "$env:ZIP.sha256" --target $env:GITHUB_SHA --title "MSTrans Windows $env:VERSION (bản $env:MSTRANS_BUILD)" --notes-file ../docs/releases/2026-12-14-windows.md --latest=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          echo "::notice title=Release::$tag"

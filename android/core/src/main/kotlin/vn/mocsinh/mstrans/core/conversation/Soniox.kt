@@ -40,6 +40,8 @@ data class SonioxToken(
     /** Where it begins and ends in the sound sent, in milliseconds (words said, not their translation). */
     val startMs: Int? = null,
     val endMs: Int? = null,
+    /** Original language of a translated token, when supplied; translations have no audio timestamp. */
+    val sourceLanguage: String = "",
 ) {
     /** `<end>`: the speaker finished a sentence. `<fin>`: what was asked to be settled now is. */
     val endsSentence: Boolean get() = text == "<end>" || text == "<fin>"
@@ -81,6 +83,7 @@ sealed class SonioxEvent {
                     token["translation_status"].str() == "translation", token["language"].str() ?: "",
                     speaker = token["speaker"].str() ?: token["speaker"].int()?.toString() ?: "",
                     startMs = token["start_ms"].int(), endMs = token["end_ms"].int(),
+                    sourceLanguage = token["source_language"].str() ?: "",
                 )
             }
             // An empty list too: Soniox's guesses, sent again whole in every message, are gone (taken back).
@@ -93,17 +96,17 @@ sealed class SonioxEvent {
         /**
          * The session's first message: how the sound comes (24 kHz mono PCM16), the languages
          * expected, the words to hear right, and what everything heard is translated into. A sentence
-         * ends half a second after the speaker stops (the shortest Soniox allows). `speakers`: each
-         * word says who said it, so a room of several people is cut sentence by sentence, speaker by
+         * uses semantic endpointing for a single speaker. In a room, endpointing is disabled as
+         * Soniox recommends for accurate diarization; provisional text still appears immediately.
+         * `speakers`: each word says who said it, so the room is cut sentence by sentence, speaker by
          * speaker. `about`: what the talk is (its setting, topic, who the user is), for Soniox's
          * `general` context, which guides both the words it hears and its translation.
          */
         fun configMessage(
-            apiKey: String, model: String, target: String, hints: List<String>,
+            model: String, target: String, hints: List<String>,
             terms: List<String>, pairs: List<Pair<String, String>>, speakers: Boolean = false,
             about: List<Pair<String, String>> = emptyList(),
         ): String = buildJsonObject {
-            put("api_key", apiKey)
             put("audio_format", "pcm_s16le")
             if (about.isNotEmpty() || terms.isNotEmpty() || pairs.isNotEmpty()) {
                 putJsonObject("context") {
@@ -122,11 +125,13 @@ sealed class SonioxEvent {
                     })
                 }
             }
-            put("enable_endpoint_detection", true)
+            put("enable_endpoint_detection", !speakers)
             put("enable_language_identification", true)
             if (speakers) put("enable_speaker_diarization", true)
-            put("language_hints", buildJsonArray { hints.forEach { add(JsonPrimitive(it)) } })
-            put("max_endpoint_delay_ms", 500)
+            put("language_hints", buildJsonArray { hints.distinct().forEach { add(JsonPrimitive(it)) } })
+            if (!speakers) {
+                put("max_endpoint_delay_ms", 500)
+            }
             put("model", model)
             put("num_channels", 1)
             put("sample_rate", PCM.RATE)
@@ -136,7 +141,7 @@ sealed class SonioxEvent {
             }
         }.toString()
 
-        const val KEEPALIVE_MESSAGE = "{\"type\":\"keepalive\"}"
+        fun pingMessage(id: Long): String = "{\"type\":\"ping\",\"id\":$id}"
         /** Settles what is still guessed now, without waiting for more sound. */
         const val FINALIZE_MESSAGE = "{\"type\":\"finalize\"}"
 
@@ -321,6 +326,8 @@ class SonioxTranscript(
     /** `splits`: finished sentences whose translation may still be coming, and those whose last came now. */
     private val awaiting = ArrayList<Sentence>()
     private val released = ArrayList<Sentence>()
+    /** Completed turns retained only for unambiguous late metadata matches, not repeated UI previews. */
+    private val recent = ArrayList<Sentence>()
     /** Soniox's guess at the translation of a finished sentence, and which one. */
     private val awaitingGuess = StringBuilder()
     private var awaitingGuessNumber = 0
@@ -357,11 +364,15 @@ class SonioxTranscript(
     /** One message's tokens; returns the sentences it finished. */
     fun take(tokens: List<SonioxToken>): List<Sentence> {
         val finished = ArrayList<Sentence>()
-        // The guesses come again whole in every message.
+        // The guesses come again whole in every transcription message. A late provisional chunk
+        // on an older turn also needs a clearing preview when that guess is retracted.
+        val retracted = if (awaitingGuess.isNotEmpty()) recent.firstOrNull { it.number == awaitingGuessNumber } else null
         guess.clear()
         awaitingGuess.setLength(0)
+        awaitingGuessNumber = 0
         awaitingGuessCovered = null
         released.clear()
+        if (retracted != null && awaiting.none { it.number == retracted.number }) released.add(retracted)
         // A guessed word came in this message: guessed translation after it is of the words being said.
         var guessing = false
         // Where the last word of this message ends: a piece of translation after it has come for it.
@@ -451,8 +462,12 @@ class SonioxTranscript(
         // The translation of its last words may still come (unless none is needed). Only what Soniox
         // settled is kept: its guess at the rest comes again in its next message, settled or guessed.
         if (splits && owner == trimmed.number && trimmed.text.isNotEmpty() && trimmed.language != target) {
-            awaiting.add(trimmed.copy(translation = settledTranslation.trim(), coveredMs = settledCovered))
+            val pending = trimmed.copy(translation = settledTranslation.trim(), coveredMs = settledCovered)
+            awaiting.add(pending)
+            recent.removeAll { it.number == pending.number }
+            recent.add(pending)
             while (awaiting.size > 2) awaiting.removeAt(0)
+            while (recent.size > 16) recent.removeAt(0)
         }
         return trimmed
     }
@@ -462,7 +477,15 @@ class SonioxTranscript(
      * is gone, and the sound of those words is sent again to the next one.
      */
     fun finishSettled(): Sentence? {
+        if (awaitingGuess.isNotEmpty()) recent.firstOrNull { it.number == awaitingGuessNumber }?.let { previous ->
+            if (awaiting.none { it.number == previous.number }) {
+                released.removeAll { it.number == previous.number }
+                released.add(previous)
+            }
+        }
         guess.clear()
+        awaitingGuess.setLength(0)
+        awaitingGuessCovered = null
         return finish()
     }
 
@@ -548,6 +571,8 @@ class SonioxTranscript(
         add(token, settled)
         // Settled words of this sentence: what came before them, translations too, is settled.
         owner = settled.number
+        // Normal sequential chunks finish the preceding preview. Metadata-only late chunks can
+        // still find their completed turn in the separate bounded recent window.
         released.addAll(awaiting)
         awaiting.clear()
     }
@@ -583,7 +608,10 @@ class SonioxTranscript(
      * where its sentence's settled words do).
      */
     private fun addTranslation(token: SonioxToken, guessing: Boolean, saidEnd: Int?) {
-        if (switching.isNotEmpty()) {
+        fun matches(speaker: String, language: String): Boolean =
+            (token.speaker.isEmpty() || speaker.isEmpty() || token.speaker == speaker) &&
+                (token.sourceLanguage.isEmpty() || language.isEmpty() || token.sourceLanguage == language)
+        if (switching.isNotEmpty() && matches(switching[0].speaker, switching[0].language)) {
             if (token.isFinal) {
                 switchingTranslation.append(token.text)
                 switchingCovered = saidEnd ?: switching.last().endMs
@@ -593,17 +621,34 @@ class SonioxTranscript(
             }
             return
         }
-        val number = if (!splits || guessing || owner == 0) settled.number else owner
+        var number = if (!splits || guessing || owner == 0) settled.number else owner
+        val expected = if (number == settled.number) settled.sentence() else recent.firstOrNull { it.number == number }
+        val activeSpeaker = if (guessing && guess.speaker.isNotEmpty()) guess.speaker else expected?.speaker ?: ""
+        val activeLanguage = if (guessing && guess.language.isNotEmpty()) guess.language else expected?.language ?: ""
+        if (!matches(activeSpeaker, activeLanguage)) {
+            // Never attach another speaker's late translation to the currently visible speaker.
+            // Only an unambiguous metadata match may override the stream-order association.
+            val candidates = recent.filter { matches(it.speaker, it.language) }
+            if (candidates.size != 1) return
+            number = candidates.single().number
+        }
         if (number != settled.number) {
-            // A cut sentence's: the one waiting for it (one let go of is gone, and the piece with it).
             val index = awaiting.indexOfFirst { it.number == number }
-            if (index < 0) return
-            val waiting = awaiting[index]
-            val covered = saidEnd ?: waiting.endMs
+            val recentIndex = recent.indexOfFirst { it.number == number }
+            val waiting = if (index >= 0) awaiting[index] else recent.getOrNull(recentIndex) ?: return
+            val covered = waiting.endMs
             if (token.isFinal) {
                 val reached = covered?.let { maxOf(waiting.coveredMs ?: it, it) } ?: waiting.coveredMs
-                awaiting[index] = waiting.copy(translation = waiting.translation + token.text, coveredMs = reached)
+                val updated = waiting.copy(translation = waiting.translation + token.text, coveredMs = reached)
+                if (index >= 0) awaiting[index] = updated
+                if (recentIndex >= 0) recent[recentIndex] = updated
+                if (index < 0) {
+                    released.removeAll { it.number == number }
+                    released.add(updated)
+                }
             } else {
+                if (index < 0 && released.none { it.number == number }) released.add(waiting)
+                if (awaitingGuessNumber != number) awaitingGuess.setLength(0)
                 awaitingGuess.append(token.text)
                 awaitingGuessNumber = number
                 awaitingGuessCovered = covered
@@ -680,6 +725,8 @@ class MyVoiceFilter {
     private val theirs = HashMap<String, Int>()
     /** The last settled word was taken out: the settled translation after it goes too. */
     private var droppingSettled = false
+    /** Translation chunks have no timestamps; explicit speaker identity outranks stream adjacency. */
+    private val droppingBySpeaker = HashMap<String, Boolean>()
 
     fun began(at: Double) {
         if (turns.lastOrNull()?.to == Double.POSITIVE_INFINITY) return
@@ -696,6 +743,7 @@ class MyVoiceFilter {
         mine.clear()
         theirs.clear()
         droppingSettled = false
+        droppingBySpeaker.clear()
     }
 
     /**
@@ -704,17 +752,28 @@ class MyVoiceFilter {
      */
     fun filter(tokens: List<SonioxToken>, origin: Double): List<SonioxToken> {
         if (turns.isEmpty()) {
-            for (token in tokens) learn(token)
+            for (token in tokens) {
+                learn(token)
+                if (token.isFinal && !token.isTranslation && token.speaker.isNotEmpty()) droppingBySpeaker[token.speaker] = false
+            }
             return tokens
         }
         val kept = ArrayList<SonioxToken>()
+        val currentSpeakers = HashMap(droppingBySpeaker)
         var dropping = droppingSettled
         for (token in tokens) {
             when {
                 token.endsSentence -> kept.add(token)
-                token.isTranslation -> if (!dropping) kept.add(token)
+                token.isTranslation -> {
+                    val own = if (token.speaker.isEmpty()) dropping else currentSpeakers[token.speaker] ?: false
+                    if (!own) kept.add(token)
+                }
                 else -> {
                     dropping = isMine(token, origin)
+                    if (token.speaker.isNotEmpty()) {
+                        currentSpeakers[token.speaker] = dropping
+                        if (token.isFinal) droppingBySpeaker[token.speaker] = dropping
+                    }
                     if (token.isFinal) droppingSettled = dropping
                     if (!dropping) kept.add(token)
                 }
@@ -779,8 +838,8 @@ class SonioxSession(
     companion object {
         const val URL = "wss://stt-rt.soniox.com/transcribe-websocket"
 
-        /** Newest first: the next is tried when Soniox no longer knows the one before. */
-        val models = listOf("stt-rt-v5", "stt-rt-v4")
+        /** Current supported realtime model. Do not retry a retired model on configuration errors. */
+        val models = listOf("stt-rt-v6")
     }
 
     var onEvent: ((SonioxEvent) -> Unit)? = null
@@ -788,34 +847,34 @@ class SonioxSession(
         private set
     private val terms: Pair<List<String>, List<Pair<String, String>>> =
         SonioxEvent.glossary(glossary, intoVietnamese = target == Language.vietnamese.code, extra = extra)
-    private var model = 0
     private var socket: WebSocket? = null
     private var closing = false
-    private var answered = false
     @Volatile private var lastSent = 0L
     private var keepalive: Job? = null
+    private var finishTimeout: Job? = null
+    private var pingId = 0L
 
     fun open() {
         if (socket != null) return
         val request = Request.Builder().url(url).header("Authorization", "Bearer $apiKey").build()
         closing = false
-        answered = false
         isOpen = true
         val ws = Http.sockets.newWebSocket(request, Listener())
         socket = ws
-        sendText(SonioxEvent.configMessage(apiKey, models[model], target, hints, terms.first, terms.second, speakers, about))
+        sendText(SonioxEvent.configMessage(models.first(), target, hints, terms.first, terms.second, speakers, about))
         // Soniox ends a session that hears nothing for a while: a session not spoken to is kept open.
         keepalive?.cancel()
         keepalive = scope.launch {
             while (isActive) {
                 delay(2000)
-                if (System.currentTimeMillis() - lastSent >= 4000) sendText(SonioxEvent.KEEPALIVE_MESSAGE)
+                if (System.currentTimeMillis() - lastSent >= 4000) sendText(SonioxEvent.pingMessage(++pingId))
             }
         }
     }
 
     /** 24 kHz mono PCM16, about 100 ms at a time. */
     fun send(pcm: ByteArray) {
+        if (closing) return
         val ws = socket ?: return
         lastSent = System.currentTimeMillis()
         ws.send(pcm.toByteString())
@@ -824,38 +883,43 @@ class SonioxSession(
     /** The speaker stopped: what is still guessed is settled and translated now. */
     fun finalize() = sendText(SonioxEvent.FINALIZE_MESSAGE)
 
-    /** Asks for what is still on its way (an empty message), then ends the session. */
+    /** End-of-audio is an empty TEXT frame. Keep receiving until finished:true, with a bounded drain. */
+    fun finish() {
+        val ws = socket ?: return
+        if (closing) return
+        closing = true
+        isOpen = false
+        keepalive?.cancel()
+        keepalive = null
+        ws.send("")
+        finishTimeout?.cancel()
+        finishTimeout = scope.launch {
+            delay(10_000)
+            if (socket === ws) {
+                close()
+                onEvent?.invoke(SonioxEvent.Closed)
+            }
+        }
+    }
+
+    /** Abandon this session (switching mode, replacing it, or after its graceful drain). */
     fun close() {
         keepalive?.cancel()
         keepalive = null
-        val ws = socket ?: return
+        finishTimeout?.cancel()
+        finishTimeout = null
+        val ws = socket
+        socket = null
         closing = true
         isOpen = false
-        ws.send("")
-        scope.launch {
-            delay(3000)
-            ws.close(1000, null)
-        }
-        socket = null
+        ws?.close(1000, null)
     }
 
     private fun sendText(message: String) {
+        if (closing) return
         val ws = socket ?: return
         lastSent = System.currentTimeMillis()
         ws.send(message)
-    }
-
-    /** A model Soniox no longer offers: the session starts again with the next one, unseen. */
-    private fun retriesNewerModel(code: Int, message: String): Boolean {
-        val ws = socket
-        if (code != 400 || answered || !message.contains("model", ignoreCase = true) ||
-            model + 1 >= models.size || ws == null
-        ) return false
-        model += 1
-        socket = null
-        ws.cancel()
-        open()
-        return true
     }
 
     private inner class Listener : WebSocketListener() {
@@ -863,11 +927,14 @@ class SonioxSession(
             val events = SonioxEvent.parse(text)
             if (events.isEmpty()) return
             scope.launch {
-                if (webSocket !== socket && !closing) return@launch
+                if (webSocket !== socket) return@launch
                 for (event in events) {
-                    if (event is SonioxEvent.Failed && webSocket === socket && retriesNewerModel(event.code, event.message)) return@launch
-                    if (event is SonioxEvent.Tokens) answered = true
                     onEvent?.invoke(event)
+                    if (event == SonioxEvent.Finished && webSocket === socket) {
+                        close()
+                        onEvent?.invoke(SonioxEvent.Closed)
+                        return@launch
+                    }
                 }
             }
         }
@@ -885,9 +952,11 @@ class SonioxSession(
 
         private fun ended(webSocket: WebSocket, status: Int?, message: String) {
             scope.launch {
-                if (webSocket !== socket && !closing) return@launch
+                if (webSocket !== socket) return@launch
                 val wasClosing = closing
-                if (webSocket === socket) socket = null
+                finishTimeout?.cancel()
+                finishTimeout = null
+                socket = null
                 isOpen = false
                 keepalive?.cancel()
                 keepalive = null

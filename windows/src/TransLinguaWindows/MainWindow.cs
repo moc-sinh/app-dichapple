@@ -216,6 +216,8 @@ public partial class MainWindow : Window
 
 	private bool _inputTruncated;
 
+	private bool _inputComposing;
+
 	private bool _readMode = true;
 
 	private bool _modeInitialized;
@@ -272,7 +274,8 @@ public partial class MainWindow : Window
 						ShowWindowManually();
 						OpenSettings();
 					},
-					UndoAction = UndoQuick
+					UndoAction = UndoQuick,
+					ResetInputAction = () => ResetInput(false)
 				};
 				QuickResultWindow quickResultWindow2 = obj;
 				_quickWindow = obj;
@@ -371,6 +374,20 @@ public partial class MainWindow : Window
 			Tone = _settings.Tone
 		};
 		InitializeComponent();
+		// Let Windows finish Telex/VNI/IME composition before applying our text limit or shortcuts.
+		TextCompositionManager.AddPreviewTextInputStartHandler(InputBox, (_, _) => _inputComposing = true);
+		TextCompositionManager.AddPreviewTextInputUpdateHandler(InputBox, (_, _) => _inputComposing = true);
+		TextCompositionManager.AddPreviewTextInputHandler(InputBox, (_, _) =>
+		{
+			bool wasComposing = _inputComposing;
+			_inputComposing = false;
+			if (wasComposing) Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RefreshInputText));
+		});
+		InputBox.LostKeyboardFocus += (_, _) =>
+		{
+			_inputComposing = false;
+			Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RefreshInputText));
+		};
 		ApplyCompactMode();
 		// Hội thoại hears of the window: access checked when it comes to the front, a held Tôi nói let go when it loses
 		// the keyboard, the microphone stopped when it is hidden (closed to the tray, Escape, Sao chép & thu gọn).
@@ -1162,9 +1179,9 @@ public partial class MainWindow : Window
 				QuickCopyDecision quickCopyDecision = QuickCopyPolicy.Decide(_settings.AutoCopyQuickResult, cancellation.IsCancellationRequested, chat.Handle, _quickDesktop.Foreground, clipboardSequence, _quickDesktop.ClipboardSequence);
 				string text5 = ((quickCopyDecision == QuickCopyDecision.Copy && _quickDesktop.IsCurrent(chat)) ? ((await WriteQuickClipboardAsync(cancellation, clipboardSequence, chat)) ? "Đã sao chép · Ctrl+V để dán" : "Chưa sao chép được. Bấm Sao chép.") : (quickCopyDecision switch
 				{
-					QuickCopyDecision.ClipboardChanged => "Clipboard vừa thay đổi nên MSTrans giữ nguyên nội dung bạn mới sao chép.", 
-					QuickCopyDecision.FocusChanged => "Đã dịch; cửa sổ chat đã đổi nên MSTrans không tự chèn hoặc sửa clipboard.", 
-					_ => flag ? "Đã dịch · có thể thay trực tiếp vào ô chat hoặc sao chép." : "Đã dịch · bấm Sao chép để dán.", 
+					QuickCopyDecision.ClipboardChanged => "Clipboard vừa thay đổi nên MSTrans giữ nguyên nội dung bạn mới sao chép.",
+					QuickCopyDecision.FocusChanged => "Đã dịch; cửa sổ chat đã đổi nên MSTrans không tự chèn hoặc sửa clipboard.",
+					_ => flag ? "Đã dịch · có thể thay trực tiếp vào ô chat hoặc sao chép." : "Đã dịch · bấm Sao chép để dán.",
 				}));
 				status = text5;
 				if (showApply && _quickCapture.Origin == ChatTextOrigin.DraftCopy)
@@ -1224,15 +1241,15 @@ public partial class MainWindow : Window
 	{
 		return result switch
 		{
-			QuickInsertResult.Replaced => automatic ? "Đã thay bản dịch vào ô chat · chưa gửi" : "Đã thay vào ô chat · MSTrans không tự gửi", 
-			QuickInsertResult.TextChanged => "Bạn đã sửa nội dung trong lúc dịch nên MSTrans không thay text cũ.", 
-			QuickInsertResult.FocusChanged => "Ô chat đã đổi focus nên MSTrans không chèn để tránh sửa nhầm.", 
-			QuickInsertResult.Unsupported => "App chat không cho thay trực tiếp an toàn; dùng Sao chép rồi Ctrl+V.", 
-			QuickInsertResult.ClipboardBusy => "Clipboard đang bận; chưa thể thay đoạn đã chọn.", 
-			QuickInsertResult.ClipboardChanged => "Clipboard vừa thay đổi; MSTrans đã dừng để tránh dán nhầm nội dung.", 
-			QuickInsertResult.MentionChanged => "Bản dịch đã đổi phần @tên nên MSTrans không thay, để khỏi mất tag. Bấm phím dịch lại, hoặc dùng Sao chép.", 
-			QuickInsertResult.ReplacedUnverified => "Đã thay, nhưng ô chat chưa khớp hẳn bản dịch; xem lại trước khi gửi.", 
-			_ => "Chưa thay được vào ô chat; dùng Sao chép rồi Ctrl+V.", 
+			QuickInsertResult.Replaced => automatic ? "Đã thay bản dịch vào ô chat · chưa gửi" : "Đã thay vào ô chat · MSTrans không tự gửi",
+			QuickInsertResult.TextChanged => "Bạn đã sửa nội dung trong lúc dịch nên MSTrans không thay text cũ.",
+			QuickInsertResult.FocusChanged => "Ô chat đã đổi focus nên MSTrans không chèn để tránh sửa nhầm.",
+			QuickInsertResult.Unsupported => "App chat không cho thay trực tiếp an toàn; dùng Sao chép rồi Ctrl+V.",
+			QuickInsertResult.ClipboardBusy => "Clipboard đang bận; chưa thể thay đoạn đã chọn.",
+			QuickInsertResult.ClipboardChanged => "Clipboard vừa thay đổi; MSTrans đã dừng để tránh dán nhầm nội dung.",
+			QuickInsertResult.MentionChanged => "Chưa xác định được phần chữ tách khỏi @tag. Hãy chỉ bôi đen phần cần dịch sau @tên rồi dịch lại; tag gốc được giữ nguyên.",
+			QuickInsertResult.ReplacedUnverified => "Đã thay, nhưng ô chat chưa khớp hẳn bản dịch; xem lại trước khi gửi.",
+			_ => "Chưa thay được vào ô chat; dùng Sao chép rồi Ctrl+V.",
 		};
 	}
 
@@ -1240,7 +1257,7 @@ public partial class MainWindow : Window
 	private string ReplaceStatus(QuickInsertResult result, bool automatic)
 	{
 		ChatTextCapture capture = _quickCapture;
-		if ((object)capture == null || capture.Origin != ChatTextOrigin.DraftCopy)
+		if ((object)capture == null || !MentionText.HasMention(capture.SurfaceText) || (capture.Origin != ChatTextOrigin.DraftCopy && capture.Origin != ChatTextOrigin.Draft))
 		{
 			return InsertStatus(result, automatic);
 		}
@@ -1248,9 +1265,9 @@ public partial class MainWindow : Window
 		string kept = (plan == null) ? "" : " · giữ nguyên @tag";
 		return result switch
 		{
-			QuickInsertResult.Replaced => (automatic ? "Đã thay bản dịch vào ô chat" : "Đã thay vào ô chat") + kept + " · chưa gửi", 
-			QuickInsertResult.Unsupported => "Không chọn đúng được phần cần thay (ô chat có ảnh, biểu tượng hoặc tin quá dài) nên MSTrans giữ nguyên ô chat; dùng Sao chép.", 
-			QuickInsertResult.MentionChanged when plan != null => "Các @tag nằm rải rác trong câu nên MSTrans không thay, để khỏi mất tag. Dồn các @tag lên đầu câu rồi dịch lại, hoặc dùng Sao chép.", 
+			QuickInsertResult.Replaced => (automatic ? "Đã thay bản dịch vào ô chat" : "Đã thay vào ô chat") + kept + " · chưa gửi",
+			QuickInsertResult.Unsupported => "Chưa xác định chắc phần chữ để thay. Ô chat được giữ nguyên; hãy chỉ bôi đen phần chữ sau @tag rồi dịch lại.",
+			QuickInsertResult.MentionChanged when plan != null => "Chưa thay vì các @tag nằm rải rác. Hãy chỉ chọn phần chữ sau @tag cần dịch; MSTrans giữ nguyên các tag gốc.",
 			_ => InsertStatus(result, automatic),
 		};
 	}
@@ -1906,13 +1923,15 @@ public partial class MainWindow : Window
 		}
 	}
 
-	private void InputBox_TextChanged(object sender, TextChangedEventArgs e)
+	private void InputBox_TextChanged(object sender, TextChangedEventArgs e) => RefreshInputText();
+
+	private void RefreshInputText()
 	{
 		if (InputCount == null)
 		{
 			return;
 		}
-		if (MessageText.Count(InputBox.Text) > 4000)
+		if (!_inputComposing && MessageText.Count(InputBox.Text) > 4000)
 		{
 			int caretIndex = InputBox.CaretIndex;
 			InputBox.Text = MessageText.Limit(InputBox.Text);
@@ -1986,6 +2005,29 @@ public partial class MainWindow : Window
 		InputBox.Focus();
 	}
 
+	private void ResetInput_Click(object sender, RoutedEventArgs e) => ResetInput(true);
+
+	private void ResetInput(bool focusEditor)
+	{
+		_requestCancellation?.Cancel();
+		DismissQuick();
+		_selectionService?.Hide();
+		DraftKeys.ResetInjectedKeys();
+		_inputComposing = false;
+		InputMethod.SetIsInputMethodEnabled(InputBox, true);
+		UnregisterBindings();
+		_hotkeyError = _safeMode ? "Chế độ an toàn đang bật; phím dịch vẫn tắt." : RegisterAllBindings(_settings);
+		if (focusEditor)
+		{
+			Keyboard.ClearFocus();
+			Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+			{
+				if (InputBox.IsEnabled) InputBox.Focus();
+			}));
+		}
+		Status(_hotkeyError ?? "Đã reset nhập liệu và phím dịch. Nội dung đang gõ và bộ gõ Windows được giữ nguyên.");
+	}
+
 	private void Translate_Click(object sender, RoutedEventArgs e)
 	{
 		RunActionAsync("translate");
@@ -1993,7 +2035,7 @@ public partial class MainWindow : Window
 
 	private async Task RunActionAsync(string action)
 	{
-		if (_busy || _capturing)
+		if (_busy || _capturing || _inputComposing)
 		{
 			return;
 		}
@@ -2246,6 +2288,8 @@ public partial class MainWindow : Window
 
 	private void Window_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
 	{
+		// Escape/Enter belong to the IME candidate/composition while it is active.
+		if (_inputComposing && InputBox.IsKeyboardFocusWithin) return;
 		if (_conversationTab && _conversationView != null)
 		{
 			// Space is Tôi nói on this tab; Ctrl+Enter (Dịch tin) belongs to the message tabs.

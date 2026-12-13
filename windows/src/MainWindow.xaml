@@ -107,8 +107,13 @@
                          FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
               <Button x:Name="PasteButton" Grid.Column="1" Content="Dán clipboard" Click="Paste_Click"
                       Padding="9,4" MinHeight="28" FontSize="11" Margin="0,0,6,0" />
-              <Button x:Name="ClearButton" Grid.Column="2" Content="Xóa" Click="Clear_Click"
-                      Padding="9,4" MinHeight="28" FontSize="11" />
+              <StackPanel Grid.Column="2" Orientation="Horizontal">
+                <Button x:Name="ResetInputButton" Content="Reset gõ" Click="ResetInput_Click"
+                        ToolTip="Khôi phục nhập liệu và phím dịch, giữ nguyên nội dung đang gõ"
+                        Padding="9,4" MinHeight="28" FontSize="11" Margin="0,0,6,0" />
+                <Button x:Name="ClearButton" Content="Xóa" Click="Clear_Click"
+                        Padding="9,4" MinHeight="28" FontSize="11" />
+              </StackPanel>
             </Grid>
             <TextBox x:Name="InputBox" Height="95" TextWrapping="Wrap" AcceptsReturn="True"
                      VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"

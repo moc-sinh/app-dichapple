@@ -21,7 +21,9 @@ public sealed record SonioxToken(
 	string Speaker = "",
 	/// <summary>Where it begins and ends in the sound sent, in milliseconds (words said, not their translation).</summary>
 	int? StartMs = null,
-	int? EndMs = null)
+	int? EndMs = null,
+	/// <summary>Original language carried by a translation token, when supplied.</summary>
+	string SourceLanguage = "")
 {
 	/// <summary>`&lt;end&gt;`: the speaker finished a sentence. `&lt;fin&gt;`: what was asked to be settled now is.</summary>
 	public bool EndsSentence => Text is "<end>" or "<fin>";
@@ -41,7 +43,7 @@ public abstract record SonioxEvent
 	public sealed record Failed(int Code, string Message) : SonioxEvent;
 	public sealed record Closed : SonioxEvent;
 
-	public const string KeepaliveMessage = "{\"type\":\"keepalive\"}";
+	public const string KeepaliveMessage = "{\"type\":\"ping\",\"id\":1}";
 	/// <summary>Settles what is still guessed now, without waiting for more sound.</summary>
 	public const string FinalizeMessage = "{\"type\":\"finalize\"}";
 
@@ -72,7 +74,7 @@ public abstract record SonioxEvent
 			tokens.Add(new SonioxToken(t, Json.Bool(token["is_final"]) ?? false,
 				Json.Str(token["translation_status"]) == "translation", Json.Str(token["language"]) ?? "",
 				Json.Str(token["speaker"]) ?? Integer(token["speaker"])?.ToString(CultureInfo.InvariantCulture) ?? "",
-				Integer(token["start_ms"]), Integer(token["end_ms"])));
+				Integer(token["start_ms"]), Integer(token["end_ms"]), LanguageCode(Json.Str(token["source_language"]) ?? "")));
 		}
 		// An empty list too: Soniox's guesses, sent again whole in every message, are gone (taken back).
 		bool finished = Json.Bool(o["finished"]) == true;
@@ -86,8 +88,8 @@ public abstract record SonioxEvent
 
 	/// <summary>
 	/// The session's first message: how the sound comes (24 kHz mono PCM16), the languages expected, the
-	/// words to hear right, and what everything heard is translated into. A sentence ends half a second
-	/// after the speaker stops. `speakers`: each word says who said it. `about`: what the talk is, for
+	/// words to hear right, and what everything heard is translated into. The key is sent only as a
+	/// WebSocket Authorization header. `speakers` keeps continuous diarization context; `about` is for
 	/// Soniox's `general` context, which guides both the words it hears and its translation.
 	/// </summary>
 	public static string ConfigMessage(string apiKey, string model, string target, IReadOnlyList<string> hints,
@@ -96,7 +98,6 @@ public abstract record SonioxEvent
 	{
 		var o = new JsonObject
 		{
-			["api_key"] = apiKey,
 			["audio_format"] = "pcm_s16le",
 		};
 		about ??= Array.Empty<(string, string)>();
@@ -110,15 +111,20 @@ public abstract record SonioxEvent
 				context["translation_terms"] = new JsonArray(pairs.Select(pair => (JsonNode)new JsonObject { ["source"] = pair.Source, ["target"] = pair.Target }).ToArray());
 			o["context"] = context;
 		}
-		o["enable_endpoint_detection"] = true;
+		// Continuous meeting audio gives v6 enough context to separate short speaker turns.
+		// Forced endpoints reduce diarization accuracy; push-to-talk keeps its own endpoint.
+		o["enable_endpoint_detection"] = !speakers;
 		o["enable_language_identification"] = true;
 		if (speakers) o["enable_speaker_diarization"] = true;
-		o["language_hints"] = new JsonArray(hints.Select(hint => (JsonNode)JsonValue.Create(hint)!).ToArray());
-		o["max_endpoint_delay_ms"] = 500;
+		var expected = (speakers ? hints.Concat(new[] { "vi", "en", "zh" }) : hints)
+			.Select(LanguageCode).Where(code => !string.IsNullOrWhiteSpace(code)).Distinct(StringComparer.Ordinal);
+		o["language_hints"] = new JsonArray(expected.Select(hint => (JsonNode)JsonValue.Create(hint)!).ToArray());
+		o["language_hints_strict"] = false;
+		if (!speakers) o["max_endpoint_delay_ms"] = 500;
 		o["model"] = model;
 		o["num_channels"] = 1;
 		o["sample_rate"] = Pcm.Rate;
-		o["translation"] = new JsonObject { ["target_language"] = target, ["type"] = "one_way" };
+		o["translation"] = new JsonObject { ["target_language"] = LanguageCode(target), ["type"] = "one_way" };
 		// Words as they are, as the phones send them: escaped, a glossary of Vietnamese and Chinese grows
 		// several times over, past what Soniox takes.
 		return o.ToJsonString(AsWritten);
@@ -181,16 +187,10 @@ public abstract record SonioxEvent
 /// What one Soniox session has heard, cut into sentences: the one being said (its settled words, then
 /// Soniox's guess at the rest, shown as they come) and those finished (as on the phones).
 ///
-/// With `Splits` (the app makes each sentence's translation itself, with GPT), a sentence also ends where
-/// another person starts speaking, where the language changes, and after a long speech's full stop,
-/// without waiting for Soniox's end of sentence. Soniox's end of sentence ends one only after a full stop
-/// (or a question mark…): one in the middle of a thought is a pause. A word or two of another speaker in
-/// the middle of a sentence cuts it only once that speaker has said three syllables.
-///
-/// Soniox sends what was said and its translation as one stream, each piece of translation right after the
-/// words it translates, and settles the stream from its start. So a piece of translation belongs to the
-/// sentence of the words just before it: a sentence cut at its full stop still gets the translation of its
-/// last words (`awaiting`, shown as a preview), and the next sentence's words settling mean it is all in.
+/// With `Splits`, confirmed speaker changes end a turn immediately, including short replies.
+/// Provisional tails are replaced on every transcription event; uncertain speaker guesses never
+/// relabel already confirmed words. Translation tokens can arrive later and have no timestamps:
+/// explicit speaker IDs are used only when they identify a unique retained turn.
 ///
 /// A sentence's language is the one most of its syllables were said in, not its first word's.
 /// </summary>
@@ -288,22 +288,19 @@ public sealed class SonioxTranscript
 	}
 
 	private const string ClauseEnds = ".?!。？！…,，、;；:：";
-	/// <summary>Syllables another speaker says in the middle of a sentence before it is theirs.</summary>
-	private const int SwitchSyllables = 3;
 
 	private readonly Builder _settled = new();
 	private readonly Builder _guess = new();
-	/// <summary>`Splits`: settled words of another speaker in the middle of a sentence, not yet three syllables, and the settled translation after them.</summary>
-	private readonly List<SonioxToken> _switching = new();
-	private readonly StringBuilder _switchingTranslation = new();
-	private int? _switchingCovered;
 	/// <summary>`Splits`: finished sentences whose translation may still be coming, and those whose last came now.</summary>
 	private readonly List<Sentence> _awaiting = new();
 	private readonly List<Sentence> _released = new();
-	/// <summary>Soniox's guess at the translation of a finished sentence, and which one.</summary>
-	private readonly StringBuilder _awaitingGuess = new();
-	private int _awaitingGuessNumber;
-	private int? _awaitingGuessCovered;
+	// Keep a small history for translations delayed behind several speakers. Retention does not
+	// display duplicates; only a changed retained sentence is emitted again as a preview update.
+	private readonly List<Sentence> _recent = new();
+	private const int RetainedTurns = 16;
+	private readonly Dictionary<int, Builder> _awaitingGuesses = new();
+	private readonly Dictionary<int, (string Speaker, string Language)> _eventSources = new();
+	private readonly Dictionary<(string Speaker, string Language), int> _translationOwners = new();
 	/// <summary>The sentence of the words settled last (0: none yet): the next settled piece of translation is its.</summary>
 	private int _owner;
 	private int _nextNumber = 1;
@@ -332,9 +329,6 @@ public sealed class SonioxTranscript
 		get
 		{
 			Builder sentence = _settled.Copy();
-			foreach (SonioxToken word in _switching) Add(word, sentence);
-			sentence.Translation.Append(_switchingTranslation);
-			sentence.Cover(_switchingCovered);
 			sentence.Text.Append(_guess.Text);
 			sentence.Translation.Append(_guess.Translation);
 			sentence.Cover(_guess.CoveredMs);
@@ -352,13 +346,20 @@ public sealed class SonioxTranscript
 	public List<Sentence> Take(IReadOnlyList<SonioxToken> tokens)
 	{
 		var finished = new List<Sentence>();
+		_eventSources.Clear();
 		// The guesses come again whole in every message.
 		_guess.Clear();
-		_awaitingGuess.Clear();
-		_awaitingGuessCovered = null;
 		_released.Clear();
+		// Revert a provisional translation of an older turn when the next tail withdraws it.
+		foreach (int number in _awaitingGuesses.Keys)
+		{
+			Sentence? prior = _recent.FirstOrDefault(sentence => sentence.Number == number);
+			if (prior != null) _released.Add(prior);
+		}
+		_awaitingGuesses.Clear();
 		// A guessed word came in this message: guessed translation after it is of the words being said.
 		bool guessing = false;
+		bool uncertainGuess = false;
 		// Where the last word of this message ends: a piece of translation after it has come for it.
 		int? saidEnd = null;
 		foreach (SonioxToken token in tokens)
@@ -370,6 +371,7 @@ public sealed class SonioxTranscript
 			}
 			if (token.IsTranslation)
 			{
+				if (!token.IsFinal && uncertainGuess) continue;
 				AddTranslation(token, guessing, saidEnd);
 				continue;
 			}
@@ -380,11 +382,19 @@ public sealed class SonioxTranscript
 				if (token.IsFinal)
 				{
 					SettleSplit(token, finished);
+					if (token.Text.Any(char.IsLetterOrDigit)) _eventSources[_owner] = (token.Speaker, token.Language);
 				}
 				else
 				{
-					Add(token, _guess);
 					guessing = true;
+					string speaker = _settled.Text.Length > 0 ? _settled.Speaker : _guess.Speaker;
+					if ((_settled.Text.Length > 0 || _guess.Text.Length > 0) && token.Speaker != speaker)
+					{
+						uncertainGuess = true;
+						continue;
+					}
+					Add(token, _guess);
+					if (token.Text.Any(char.IsLetterOrDigit)) _eventSources[_settled.Number] = (token.Speaker, token.Language);
 				}
 				continue;
 			}
@@ -411,15 +421,16 @@ public sealed class SonioxTranscript
 	}
 
 	/// <summary>The finished sentences still getting Soniox's translation, and those whose last piece just came.</summary>
-	public List<Sentence> Previews => _released.Concat(_awaiting).Select(sentence =>
+	public List<Sentence> Previews => _released.Concat(_awaiting).GroupBy(sentence => sentence.Number).Select(group =>
 	{
-		if (sentence.Number != _awaitingGuessNumber) return sentence.Copy(translation: sentence.Translation.Trim());
-		int? covered = _awaitingGuessCovered is int guessCovered ? Math.Max(sentence.CoveredMs ?? guessCovered, guessCovered) : sentence.CoveredMs;
-		return sentence.Copy(translation: (sentence.Translation + _awaitingGuess).Trim(), coveredMs: covered, keepCovered: false);
+		Sentence sentence = group.Last();
+		if (!_awaitingGuesses.TryGetValue(sentence.Number, out Builder? guess)) return sentence.Copy(translation: sentence.Translation.Trim());
+		int? covered = guess.CoveredMs is int guessed ? Math.Max(sentence.CoveredMs ?? guessed, guessed) : sentence.CoveredMs;
+		return sentence.Copy(translation: (sentence.Translation + guess.Translation).Trim(), coveredMs: covered, keepCovered: false);
 	}).ToList();
 
-	/// <summary>Something shown is Soniox's guess (words or translation): a message without it takes it back.</summary>
-	public bool ShowsGuess => !_guess.IsEmpty || _awaitingGuess.Length > 0;
+	/// <summary>Only transcription events clear these guesses; keepalive and processed-only frames do not.</summary>
+	public bool ShowsGuess => !_guess.IsEmpty || _awaitingGuesses.Count > 0;
 
 	/// <summary>Words of the sentence being said are still Soniox's guess: its speaker goes on (or someone else begins).</summary>
 	public bool HasGuess => !string.IsNullOrWhiteSpace(_guess.Text.ToString());
@@ -439,8 +450,6 @@ public sealed class SonioxTranscript
 	/// <summary>Ends the sentence being said, with what is known of it (null when nothing is).</summary>
 	public Sentence? Finish()
 	{
-		// A word or two of another speaker at its very end stay in it.
-		KeepSwitching();
 		Sentence sentence = Current;
 		string settledTranslation = _settled.Translation.ToString();
 		int? settledCovered = _settled.CoveredMs;
@@ -456,7 +465,7 @@ public sealed class SonioxTranscript
 		if (Splits && _owner == trimmed.Number && trimmed.Text.Length > 0 && trimmed.Language != Target)
 		{
 			_awaiting.Add(trimmed.Copy(translation: settledTranslation.Trim(), coveredMs: settledCovered, keepCovered: false));
-			while (_awaiting.Count > 2) _awaiting.RemoveAt(0);
+			while (_awaiting.Count > RetainedTurns) _awaiting.RemoveAt(0);
 		}
 		return trimmed;
 	}
@@ -468,91 +477,22 @@ public sealed class SonioxTranscript
 		return Finish();
 	}
 
-	/// <summary>A settled word, with `Splits`: it may end the sentence before it, or wait to tell a word or two of another speaker.</summary>
+	/// <summary>Final speaker IDs are immutable. Even a one-word reply belongs to its own speaker.</summary>
 	private void SettleSplit(SonioxToken token, List<Sentence> finished)
 	{
 		bool wordless = !token.Text.Any(char.IsLetterOrDigit);
-		if (_switching.Count > 0)
+		if (_settled.Text.Length > 0 && !wordless && (token.Speaker != _settled.Speaker || StartsAnotherLanguage(token)))
 		{
-			if (token.Speaker == _switching[0].Speaker || wordless)
-			{
-				Hold(token, finished);
-				return;
-			}
-			if (token.Speaker.Length == 0 || token.Speaker == _settled.Speaker)
-			{
-				// The speaker goes on: the few words were theirs, or said over them; they stay in it.
-				KeepSwitching();
-			}
-			else
-			{
-				ConfirmSwitch(finished);
-			}
-		}
-		string said = _settled.Text.ToString().Trim();
-		if (said.Length > 0 && !wordless)
-		{
-			if (token.Speaker.Length > 0 && _settled.Speaker.Length > 0 && token.Speaker != _settled.Speaker)
-			{
-				// Someone else, after a sentence or a clause (or after Soniox's end of one): now. In the
-				// middle of one: once they have said a few syllables.
-				if (!Ended && !ClauseEnds.Contains(said[^1]))
-				{
-					Hold(token, finished);
-					return;
-				}
-				if (Finish() is { } done) finished.Add(done);
-			}
-			else if (StartsAnotherLanguage(token))
-			{
-				if (Finish() is { } done) finished.Add(done);
-			}
+			if (Finish() is { } done) finished.Add(done);
 		}
 		Ended = false;
 		Settle(token);
 		if (EndsLongSpeech(token) && Finish() is { } longSpeech) finished.Add(longSpeech);
 	}
 
-	/// <summary>A settled word of another speaker in the middle of a sentence: held until they have said a few syllables, then theirs.</summary>
-	private void Hold(SonioxToken token, List<Sentence> finished)
-	{
-		_switching.Add(token);
-		if (_switching.Sum(word => TranscriptFilter.SyllableCount(word.Text)) < SwitchSyllables) return;
-		ConfirmSwitch(finished);
-		if (EndsLongSpeech(token) && Finish() is { } done) finished.Add(done);
-	}
-
-	/// <summary>The words held were the speaker's own, or said over them: they stay in the sentence.</summary>
-	private void KeepSwitching()
-	{
-		foreach (SonioxToken word in _switching) Settle(word);
-		_settled.Translation.Append(_switchingTranslation);
-		_settled.Cover(_switchingCovered);
-		_switching.Clear();
-		_switchingTranslation.Clear();
-		_switchingCovered = null;
-	}
-
-	/// <summary>The few words of another speaker were theirs: the sentence before ends without them, and they begin the next.</summary>
-	private void ConfirmSwitch(List<Sentence> finished)
-	{
-		var words = _switching.ToList();
-		string translation = _switchingTranslation.ToString();
-		int? covered = _switchingCovered;
-		_switching.Clear();
-		_switchingTranslation.Clear();
-		_switchingCovered = null;
-		if (words.Count == 0) return;
-		if (Finish() is { } done) finished.Add(done);
-		foreach (SonioxToken word in words) Settle(word);
-		_settled.Translation.Append(translation);
-		_settled.Cover(covered);
-	}
-
 	/// <summary>Soniox's end of sentence, with `Splits`: after a full stop, or a turn ended on purpose, the sentence is done; else a pause.</summary>
 	private void EndSpoken(bool fin, List<Sentence> finished)
 	{
-		if (_switching.Count > 0) ConfirmSwitch(finished);
 		string said = _settled.Text.ToString().Trim();
 		if (said.Length == 0) return;
 		if (fin || EndsSentence(said))
@@ -568,9 +508,9 @@ public sealed class SonioxTranscript
 	private void Settle(SonioxToken token)
 	{
 		Add(token, _settled);
-		// Settled words of this sentence: what came before them, translations too, is settled.
 		_owner = _settled.Number;
 		_released.AddRange(_awaiting);
+		foreach (Sentence sentence in _awaiting) Remember(sentence);
 		_awaiting.Clear();
 	}
 
@@ -593,45 +533,63 @@ public sealed class SonioxTranscript
 		return ",，、;；".Contains(text[^1]) && syllables >= 40;
 	}
 
-	/// <summary>
-	/// A piece of translation: of the words just before it. After words held: theirs. A settled piece follows
-	/// the words settled last (`_owner`), which may be a sentence already cut; a guessed one, the words guessed
-	/// before it in this message, or else the settled ones. Without `Splits`, the sentence being said.
-	/// </summary>
+	private void Remember(Sentence sentence)
+	{
+		_recent.RemoveAll(previous => previous.Number == sentence.Number);
+		_recent.Add(sentence);
+		while (_recent.Count > RetainedTurns) _recent.RemoveAt(0);
+	}
+
+	/// <summary>Late translations with speaker metadata must never be attached to the latest unrelated turn.</summary>
 	private void AddTranslation(SonioxToken token, bool guessing, int? saidEnd)
 	{
-		if (_switching.Count > 0)
-		{
-			if (token.IsFinal)
-			{
-				_switchingTranslation.Append(token.Text);
-				_switchingCovered = saidEnd ?? _switching[^1].EndMs;
-			}
-			else
-			{
-				Add(token, _guess);
-				_guess.Cover(saidEnd ?? _switching[^1].EndMs);
-			}
-			return;
-		}
 		int number = !Splits || guessing || _owner == 0 ? _settled.Number : _owner;
+		bool explicitSpeaker = Splits && token.Speaker.Length > 0;
+		if (explicitSpeaker)
+		{
+			bool LanguageMatches(string language) => token.SourceLanguage.Length == 0 || language == token.SourceLanguage;
+			var inEvent = _eventSources.Where(pair => pair.Value.Speaker == token.Speaker && LanguageMatches(pair.Value.Language))
+				.Select(pair => pair.Key).ToList();
+			var candidates = _awaiting.Concat(_recent).Where(sentence => sentence.Speaker == token.Speaker && LanguageMatches(sentence.Language))
+				.GroupBy(sentence => sentence.Number).Select(group => group.Last()).ToList();
+			Sentence current = Current;
+			if (current.Speaker == token.Speaker && current.Text.Length > 0 && LanguageMatches(current.Language)) candidates.Add(current);
+			var untranslated = candidates.Where(sentence => sentence.Translation.Length == 0).ToList();
+			var key = (token.Speaker, token.SourceLanguage);
+			if (inEvent.Count == 1) number = inEvent[0];
+			else if (inEvent.Count > 1) return; // Two same-speaker turns in this event are genuinely ambiguous.
+			else if (candidates.Count == 1) number = candidates[0].Number;
+			else if (untranslated.Count == 1) number = untranslated[0].Number;
+			else if (untranslated.Count == 0 && _translationOwners.TryGetValue(key, out int established) && candidates.Any(sentence => sentence.Number == established)) number = established;
+			else return;
+			if (token.IsFinal) _translationOwners[key] = number;
+		}
+
 		if (number != _settled.Number)
 		{
-			// A cut sentence's: the one waiting for it (one let go of is gone, and the piece with it).
 			int index = _awaiting.FindIndex(sentence => sentence.Number == number);
-			if (index < 0) return;
-			Sentence waiting = _awaiting[index];
-			int? covered = saidEnd ?? waiting.EndMs;
+			Sentence? waiting = index >= 0 ? _awaiting[index] : _recent.FirstOrDefault(sentence => sentence.Number == number);
+			if (waiting == null) return;
+			int? covered = explicitSpeaker ? waiting.EndMs : saidEnd ?? waiting.EndMs;
 			if (token.IsFinal)
 			{
 				int? reached = covered is int c ? Math.Max(waiting.CoveredMs ?? c, c) : waiting.CoveredMs;
-				_awaiting[index] = waiting.Copy(translation: waiting.Translation + token.Text, coveredMs: reached, keepCovered: false);
+				Sentence updated = waiting.Copy(translation: waiting.Translation + token.Text, coveredMs: reached, keepCovered: false);
+				if (index >= 0) _awaiting[index] = updated;
+				else
+				{
+					Remember(updated);
+					_released.RemoveAll(sentence => sentence.Number == number);
+					_released.Add(updated);
+				}
 			}
 			else
 			{
-				_awaitingGuess.Append(token.Text);
-				_awaitingGuessNumber = number;
-				_awaitingGuessCovered = covered;
+				if (!_awaitingGuesses.TryGetValue(number, out Builder? guess))
+					_awaitingGuesses[number] = guess = new Builder();
+				guess.Translation.Append(token.Text);
+				guess.Cover(covered);
+				if (index < 0 && !_released.Any(sentence => sentence.Number == number)) _released.Add(waiting);
 			}
 			return;
 		}
@@ -714,6 +672,7 @@ public sealed class MyVoiceFilter
 	private readonly Dictionary<string, int> _theirs = new(StringComparer.Ordinal);
 	/// <summary>The last settled word was taken out: the settled translation after it goes too.</summary>
 	private bool _droppingSettled;
+	private readonly Dictionary<string, bool> _dropBySpeaker = new(StringComparer.Ordinal);
 
 	public void Began(double at)
 	{
@@ -734,6 +693,7 @@ public sealed class MyVoiceFilter
 		_mine.Clear();
 		_theirs.Clear();
 		_droppingSettled = false;
+		_dropBySpeaker.Clear();
 	}
 
 	/// <summary>The room's tokens without the user's words said in their turns, and the translation of those words (`origin`: where this session's sound begins).</summary>
@@ -741,7 +701,11 @@ public sealed class MyVoiceFilter
 	{
 		if (_turns.Count == 0)
 		{
-			foreach (SonioxToken token in tokens) Learn(token);
+			foreach (SonioxToken token in tokens)
+			{
+				Learn(token);
+				if (token.IsFinal && !token.IsTranslation && token.Speaker.Length > 0) _dropBySpeaker[token.Speaker] = false;
+			}
 			return tokens.ToList();
 		}
 		var kept = new List<SonioxToken>();
@@ -754,12 +718,17 @@ public sealed class MyVoiceFilter
 			}
 			else if (token.IsTranslation)
 			{
-				if (!dropping) kept.Add(token);
+				bool exclude = token.Speaker.Length > 0 && _dropBySpeaker.TryGetValue(token.Speaker, out bool known) ? known : dropping;
+				if (!exclude) kept.Add(token);
 			}
 			else
 			{
 				dropping = IsMine(token, origin);
-				if (token.IsFinal) _droppingSettled = dropping;
+				if (token.IsFinal)
+				{
+					_droppingSettled = dropping;
+					if (token.Speaker.Length > 0) _dropBySpeaker[token.Speaker] = dropping;
+				}
 				if (!dropping) kept.Add(token);
 			}
 		}
@@ -807,10 +776,9 @@ public sealed class SonioxSession
 	public const string Url = "wss://stt-rt.soniox.com/transcribe-websocket";
 
 	/// <summary>
-	/// Newest first: the next is tried when Soniox no longer knows the one before. stt-rt-v6 has been
-	/// Soniox's current model since 3 November 2026; stt-rt-v5 is retired on 15 December 2026.
+	/// Current real-time model. Do not silently fall back to v5, retired on 15 December 2026.
 	/// </summary>
-	public static readonly IReadOnlyList<string> Models = new[] { "stt-rt-v6", "stt-rt-v5" };
+	public static readonly IReadOnlyList<string> Models = new[] { "stt-rt-v6" };
 
 	/// <summary>Lao and Khmer are not among the languages Soniox hears and translates.</summary>
 	public static bool Hears(string code) => SonioxEvent.Hears(code);
@@ -879,7 +847,7 @@ public sealed class SonioxSession
 	public void Send(byte[] pcm)
 	{
 		SocketLink? socket = _socket;
-		if (socket == null) return;
+		if (socket == null || _closing) return;
 		Interlocked.Exchange(ref _lastSent, Environment.TickCount64);
 		socket.SendBinary(pcm);
 	}
@@ -893,18 +861,18 @@ public sealed class SonioxSession
 		_keepalive?.Dispose();
 		_keepalive = null;
 		SocketLink? socket = _socket;
-		if (socket == null) return;
+		if (socket == null || _closing) return;
 		_closing = true;
 		IsOpen = false;
 		socket.SendText("");
-		socket.Close(TimeSpan.FromSeconds(3));
-		_socket = null;
+		// Keep this socket as the owner until finished/closed, so delayed final words survive.
+		socket.Close(TimeSpan.FromSeconds(12));
 	}
 
 	private void SendText(string message)
 	{
 		SocketLink? socket = _socket;
-		if (socket == null) return;
+		if (socket == null || _closing) return;
 		Interlocked.Exchange(ref _lastSent, Environment.TickCount64);
 		socket.SendText(message);
 	}
@@ -926,18 +894,24 @@ public sealed class SonioxSession
 	{
 		List<SonioxEvent> events = SonioxEvent.Parse(text);
 		if (events.Count == 0) return;
-		if (socket != _socket && !_closing) return;
+		if (socket != _socket) return;
 		foreach (SonioxEvent e in events)
 		{
 			if (e is SonioxEvent.Failed failed && socket == _socket && RetriesNewerModel(failed.Code, failed.Message)) return;
 			if (e is SonioxEvent.Tokens) _answered = true;
 			OnEvent?.Invoke(e);
+			if (e is SonioxEvent.Finished)
+			{
+				_closing = true;
+				IsOpen = false;
+				socket.Finish();
+			}
 		}
 	}
 
 	private void Ended(SocketLink socket, int? status, string message)
 	{
-		if (socket != _socket && !_closing) return;
+		if (socket != _socket) return;
 		bool wasClosing = _closing;
 		if (socket == _socket) _socket = null;
 		IsOpen = false;

@@ -15,7 +15,7 @@ android {
         targetSdk = 34
         // CI numbers each build (the run number), so a new APK installs over the one before.
         versionCode = (System.getenv("MSTRANS_BUILD") ?: "1").toInt()
-        versionName = "1.8.0"
+        versionName = "1.9.0"
         // ML Kit ships native code (about 45 MB) for every CPU. Phones are ARM; a build for the x86_64
         // emulator sets MSTRANS_ABIS=arm64-v8a,armeabi-v7a,x86_64.
         ndk { abiFilters += (System.getenv("MSTRANS_ABIS") ?: "arm64-v8a,armeabi-v7a").split(",").map { it.trim() } }

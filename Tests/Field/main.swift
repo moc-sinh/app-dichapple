@@ -11,6 +11,8 @@ final class Field {
     let blankWhileBusy: Bool
     /// Most characters shown on each side of the cursor (apps cut long paragraphs).
     let limit: Int
+    var protectedPrefix = 0
+    var touchedProtected = false
     private var pending = 0
     private var shown: (String, String, Bool) = ("", "", false)
 
@@ -41,7 +43,13 @@ final class Field {
     }
 
     private func changed() { pending = lag }
-    func deleteBackward() { if cursor > 0 { text.remove(at: cursor - 1); cursor -= 1 }; changed() }
+    func deleteBackward() {
+        if cursor > 0 {
+            if cursor <= protectedPrefix { touchedProtected = true }
+            text.remove(at: cursor - 1); cursor -= 1
+        }
+        changed()
+    }
     func insert(_ s: String) { text.insert(contentsOf: Array(s), at: cursor); cursor += s.count; changed() }
     func moveToEnd() { cursor = text.count; changed() }
     var whole: String { String(text) }
@@ -162,6 +170,74 @@ for lag in [0, 3] {
 expect(FieldEraser.leftover(found: "abc\nxyz", inserted: "xyz") == "abc\nxyz", "leftover found")
 expect(FieldEraser.leftover(found: "xyz\n", inserted: "xyz") == nil, "same text with a line break")
 expect(FieldEraser.leftover(found: "Xyz", inserted: "xyz") == nil, "changed by the app")
+
+// Native mentions must stay attached to the host field: only the suffix is deleted, including on
+// undo. The fake field flags any deletion that reaches its protected rich-text prefix.
+for prefix in ["@Nguyễn Văn An\u{2005}", "@王总\u{2005} ", "@Alice 👩🏽‍💻\u{2005}@Bình\u{2005} ",
+               "\u{fffc}\u{00a0}", "<@123456789> "] {
+    let source = prefix + "Giá này bên em chưa chốt. 👨‍👩‍👧‍👦\nGửi lại thứ Sáu nhé."
+    let draft = MentionDraft(source)
+    expect(draft.prefix == prefix && !draft.requiresManualInsertion, "explicit mention boundary: \(prefix.debugDescription)")
+    let field = Field(source, lag: 8, blankWhileBusy: true)
+    field.protectedPrefix = prefix.count
+    if let count = draft.deletionCount(current: source) {
+        for _ in 0..<count { field.deleteBackward() }
+        field.insert("We have not finalized this price yet. Please send it again on Friday.")
+    }
+    expect(!field.touchedProtected && field.whole.hasPrefix(prefix), "native prefix is never deleted")
+    let undo = MentionDraft(field.whole, observedPrefix: prefix)
+    if let count = undo.deletionCount(current: field.whole) {
+        for _ in 0..<count { field.deleteBackward() }
+        field.insert(draft.body)
+    }
+    expect(field.whole == source && !field.touchedProtected, "undo preserves the same native tag")
+    expect(draft.deletionCount(current: source + " mới") == nil, "a changed draft is not replaced")
+}
+for text in ["@Nguyễn Văn An gửi lại nhé", "Nhờ @Bình xem giúp", "你好@王总 请确认", "Hi @john.smith, please confirm",
+             "send to @minh.nguyen", "@Alice\u{2005} hỏi @Bob giúp", "Nội dung \u{fffc} còn lại"] {
+    expect(MentionDraft(text).requiresManualInsertion, "ambiguous/inline mention uses manual insertion: \(text)")
+}
+expect(!MentionDraft("Gửi đến sales@example.com nhé").requiresManualInsertion, "email is not a chat tag")
+expect(MentionDraft.completedPrefix(previous: "@Ngu", before: "@Nguyễn Văn An ", after: "") == "@Nguyễn Văn An ",
+       "the host's completed display name is kept whole")
+expect(MentionDraft.completedPrefix(previous: "xin chào", before: "@Nguyễn Văn An ", after: "") == nil,
+       "a pasted draft is not guessed to be a completed name")
+let observed = MentionDraft("@Nguyễn Văn An gửi hàng nhé", observedPrefix: "@Nguyễn Văn An ")
+expect(observed.body == "gửi hàng nhé" && observed.prefix == "@Nguyễn Văn An " && !observed.requiresManualInsertion,
+       "ordinary spaces work after an observed host completion")
+expect(MentionDraft("@Nguyễn Văn An\u{2005}").body.isEmpty, "a mention alone has no text to translate")
+
+// A bounded read never promotes a trailing portion of a long field to a complete document. In
+// particular, a hidden leading native tag cannot be erased by translating the visible suffix.
+func readWindows(_ windows: [String], stallsAt: Int? = nil, returnsToEnd: Bool = true) -> String? {
+    var read = FieldRead()
+    for (index, window) in windows.reversed().enumerated() {
+        guard read.nextWindow() else { return read.result(returnedToEnd: returnsToEnd) }
+        read.prepend(window)
+        guard read.moved(index != stallsAt) else { return read.result(returnedToEnd: returnsToEnd) }
+    }
+    guard read.nextWindow() else { return read.result(returnedToEnd: returnsToEnd) }
+    read.foundStart(before: "", after: windows.first ?? "", hasText: !windows.isEmpty)
+    return read.result(returnedToEnd: returnsToEnd)
+}
+let longWindows = ["@Nguyễn Văn An\u{2005}"] + (1...100).map { "đoạn \($0)\n" }
+let protected = Field(longWindows.joined())
+protected.protectedPrefix = longWindows[0].count
+let capped = readWindows(longWindows)
+if let text = capped, let count = MentionDraft(text).deletionCount(current: text) {
+    for _ in 0..<count { protected.deleteBackward() }
+    protected.insert("Translated")
+}
+expect(capped == nil && protected.whole == longWindows.joined() && !protected.touchedProtected,
+       "more than 79 context windows leaves the hidden leading native mention and draft untouched")
+expect(readWindows(Array(repeating: "x", count: 79)) == String(repeating: "x", count: 79), "79 windows plus proven start completes")
+expect(readWindows(Array(repeating: "x", count: 80)) == nil, "a cap without a proven start is incomplete")
+expect(readWindows(["@Name\u{2005}", "hello"], stallsAt: 0) == nil, "a refused cursor move is an incomplete read")
+expect(readWindows(["hello"], returnsToEnd: false) == nil, "a failed return to the end prevents mutation")
+var opaque = FieldRead()
+_ = opaque.nextWindow()
+opaque.foundStart(before: "", after: "", hasText: true)
+expect(opaque.result(returnedToEnd: true) == nil, "missing proxy context is not a proven empty field")
 
 print("\(checks - failures)/\(checks) checks passed")
 exit(failures == 0 ? 0 : 1)

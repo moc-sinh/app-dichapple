@@ -10,12 +10,14 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.Annotation
 import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.AbsoluteSizeSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
+import android.text.style.ReplacementSpan
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -45,6 +47,7 @@ import vn.mocsinh.mstrans.core.ChatLine
 import vn.mocsinh.mstrans.core.HistoryItem
 import vn.mocsinh.mstrans.core.Language
 import vn.mocsinh.mstrans.core.LanguageDetector
+import vn.mocsinh.mstrans.core.MentionDraft
 import vn.mocsinh.mstrans.core.Settings
 import vn.mocsinh.mstrans.core.TranslateError
 import vn.mocsinh.mstrans.core.Translation
@@ -111,7 +114,8 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
      * The user's message being translated. The translation goes into the field as soon as it is whole,
      * before the meaning check written after it; the meaning comes up on the info line a moment later.
      */
-    private class Outgoing(val text: String, val target: Language, val field: String?) {
+    private class Outgoing(val draft: MentionDraft, val target: Language, val field: String?, val epoch: Long) {
+        val text: String get() = draft.source
         /** In the field; only its meaning check may still be coming. */
         var inserted: Translation? = null
         var history: HistoryItem? = null
@@ -154,7 +158,11 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
 
     private var targetCode = Language.AUTO
     private var activeTarget: Language? = null
-    private var original = ""
+    private var translatedDraft: MentionDraft? = null
+    private var translatedEpoch = -1L
+    private var editorEpoch = 0L
+    private var editorConnection: InputConnection? = null
+    private var editorContinues = false
     /** The latest translations both ways, for the check of what was sent and the overview. */
     private var lastOutgoing: Pair<Translation, String>? = null
     private var lastIncoming: Pair<String, String>? = null
@@ -237,12 +245,34 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         return root
     }
 
+    override fun onStartInput(editorInfo: EditorInfo, restarting: Boolean) {
+        super.onStartInput(editorInfo, restarting)
+        val key = "${editorInfo.packageName}#${editorInfo.fieldId}"
+        val connection = currentInputConnection
+        editorContinues = restarting && shown && key == fieldKey && connection === editorConnection
+        if (!editorContinues) {
+            editorEpoch++
+            translatedDraft = null
+            task?.cancel()
+            outgoing = null
+        }
+        editorConnection = connection
+    }
+
     override fun onStartInputView(editorInfo: EditorInfo, restarting: Boolean) {
         super.onStartInputView(editorInfo, restarting)
         if (!built) build()
         shown = true
         val key = "${editorInfo.packageName}#${editorInfo.fieldId}"
         val sameField = key == fieldKey
+        val continuing = restarting && sameField && editorContinues && currentInputConnection === editorConnection
+        if (!continuing) {
+            editorEpoch++
+            translatedDraft = null
+            task?.cancel()
+            outgoing = null
+        }
+        editorConnection = currentInputConnection
         fieldKey = key
         targetCode = settings.targetCode
         checkAccess()
@@ -267,11 +297,12 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         refreshPillTarget()
         // The same field started again (the app sent the message and reset it): what was just
         // translated stays on show.
-        if (!(restarting && sameField)) {
+        if (!continuing) {
             mode = if (switchedWhileBusy && !sameField) Mode.Failed(FIELD_SWITCHED) else Mode.Normal
             info = Info.Idle
         }
         switchedWhileBusy = false
+        editorContinues = true
         matchNavigationBar()
         clipboard?.removePrimaryClipChangedListener(clipListener)
         clipboard?.addPrimaryClipChangedListener(clipListener)
@@ -281,6 +312,10 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         shown = false
+        editorEpoch++
+        editorConnection = null
+        editorContinues = false
+        translatedDraft = null
         // The text being translated was read from this field: it must not replace another one. A
         // translation already in it waits only for its meaning check, which still goes in the history.
         if (mode == Mode.Busy) switchedWhileBusy = true
@@ -630,6 +665,19 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
      * the field is for, the text and the cursor, the word Telex was building, edits still awaited.
      */
     private fun resetTyping() {
+        // A queued stream callback must not overwrite the draft after the reset.
+        task?.cancel()
+        task = null
+        outgoing = null
+        incomingTask?.cancel()
+        incomingTask = null
+        incomingStream?.second?.stopped = true
+        incomingStream = null
+        main.removeCallbacks(clipRetry)
+        lastKeyAt = -10.0
+        composer.forget()
+        mode = Mode.Normal
+        info = Info.Idle
         val ic = currentInputConnection
         ic?.finishComposingText()
         currentInputEditorInfo?.let { readFieldTraits(it) }
@@ -1127,19 +1175,19 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         // The language the pill shows ("Tự động" is worked out off the main thread); only before that is done, here.
         val target = if (targetCode == Language.AUTO && pillTarget == null) settings.target(targetCode, context) else shownTarget
         activeTarget = target
-        val text = readWholeField()
-        if (text.isBlank()) {
-            mode = Mode.Failed(TranslateError.empty().message ?: "")
+        val draft = readDraft()
+        if (draft.suffix.isBlank()) {
+            mode = Mode.Failed(if (draft.hasMention) "Gõ nội dung sau @người rồi bấm Dịch." else TranslateError.empty().message ?: "")
             return
         }
         mode = Mode.Busy
         task?.cancel()
-        val job = Outgoing(text, target, fieldKey)
+        val job = Outgoing(draft, target, fieldKey, editorEpoch)
         outgoing = job
         val checkMeaning = settings.checkMeaning
         task = scope.launch {
             try {
-                val result = Translator(apiKey, settings.model, settings).translate(text, target, context, checkMeaning) { translation, whole ->
+                val result = Translator(apiKey, settings.model, settings).translate(draft.suffix, target, context, checkMeaning) { translation, whole ->
                     // On OkHttp's thread: into the field at once, while the meaning check is still being written.
                     if (whole) main.post { if (outgoing === job) insert(job, Translation(translation, null, target)) }
                 }
@@ -1155,24 +1203,49 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
     }
 
     /** The translation is whole: into the field (its meaning check may still be coming). */
-    private fun insert(job: Outgoing, translation: Translation) {
+    private fun insert(job: Outgoing, result: Translation) {
         if (job.inserted != null || mode != Mode.Busy) return
         // Another text field has the keyboard now: its text is not the one translated.
-        if (fieldKey != job.field || !shown) {
+        if (fieldKey != job.field || editorEpoch != job.epoch || !shown) {
             task?.cancel()
             outgoing = null
             mode = Mode.Failed(FIELD_SWITCHED)
             return
         }
+        if (!job.draft.canReplace) {
+            // The host did not expose where a multiword @name ends. Show the existing copy panel
+            // instead of guessing a surname or replacing a native tag with plain text.
+            job.inserted = result
+            val item = HistoryItem(side = ChatLine.Side.ME, source = job.text, translation = result.text,
+                languageCode = job.target.code, meaning = result.meaning)
+            job.history = item
+            scope.launch(store) { settings.addHistory(item) }
+            showPanel("Bản dịch", listOf(
+                "App chat chưa cung cấp ranh giới @người. Bản nháp được giữ nguyên. Có thể chọn riêng nội dung sau tên rồi bấm Dịch." to true,
+                result.text to false,
+            ), "Sao chép") {
+                copyText(result.text)
+                panelButton.text = "Đã sao chép"
+            }
+            return
+        }
+        if (!replaceDraftSuffix(job.text, job.draft.start, result.text)) {
+            task?.cancel()
+            outgoing = null
+            mode = Mode.Failed("Nội dung đã đổi hoặc app chat chưa cho sửa phần sau @. Bản nháp được giữ nguyên; thử dịch lại.")
+            return
+        }
+        val translation = result.copy(text = job.draft.translated(result.text),
+            meaning = result.meaning?.let { job.draft.translated(it) })
         job.inserted = translation
-        original = job.text
+        translatedDraft = job.draft
+        translatedEpoch = job.epoch
         // In the history first: the translation is still there to copy from the app if replacing the
         // field goes wrong. Its meaning check follows when it comes.
         val item = HistoryItem(side = ChatLine.Side.ME, source = job.text, translation = translation.text,
             languageCode = job.target.code, meaning = translation.meaning)
         job.history = item
         scope.launch(store) { settings.addHistory(item) }
-        replaceWholeField(translation.text)
         scope.launch(store) { settings.remember(ChatLine(ChatLine.Side.ME, translation.text, System.currentTimeMillis())) }
         clipAtOutgoing = seenClip
         refreshPillTarget()
@@ -1190,10 +1263,10 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
             return
         }
         outgoing = null
-        if (result.meaning == null) return
-        val checked = inserted.copy(meaning = result.meaning, usage = result.usage)
+        val meaning = result.meaning ?: return
+        val checked = inserted.copy(meaning = job.draft.translated(meaning), usage = result.usage)
         job.history?.let { item ->
-            val updated = item.copy(meaning = result.meaning)
+            val updated = item.copy(meaning = checked.meaning)
             job.history = updated
             scope.launch(store) { settings.updateHistory(updated) }
         }
@@ -1209,11 +1282,16 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
             task?.cancel()
             outgoing = null
         }
-        lastOutgoing?.first?.text?.let { sent ->
-            scope.launch(store) { settings.forgetLast(sent) }
-            refreshPillTarget()
+        val sent = lastOutgoing?.first?.text
+        val draft = translatedDraft
+        if (!shown || translatedEpoch != editorEpoch || sent == null || draft == null ||
+            !replaceDraftSuffix(sent, draft.start, draft.suffix)) {
+            mode = Mode.Failed("Nội dung đã đổi. Không ghi đè bản nháp; bản gốc vẫn có trong lịch sử.")
+            return
         }
-        replaceWholeField(original)
+        scope.launch(store) { settings.forgetLast(sent) }
+        refreshPillTarget()
+        translatedDraft = null
         lastOutgoing = null
         mode = Mode.Normal
         info = Info.Idle
@@ -1236,32 +1314,70 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         return if (whole != null && whole.length >= around.length) whole else around
     }
 
-    /**
-     * Replaces the field's whole text; the keyboard reads the field again before the next key.
-     * Up to 1.5.2 the field was taken to be as long as the app said in one piece, and an app that
-     * said less of a long text kept the rest in front of the translation. Now whatever is left
-     * around the cursor is deleted too, until the field says it is empty.
-     */
-    private fun replaceWholeField(text: String) {
-        val ic = currentInputConnection ?: return
-        ic.beginBatchEdit()
-        ic.finishComposingText()
-        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
-        val whole = extracted?.text
-        if (whole != null && extracted.startOffset == 0) ic.setSelection(0, whole.length)
-        ic.commitText("", 1)
-        var rounds = 0
-        while (rounds++ < CLEAR_ROUNDS) {
-            val before = ic.getTextBeforeCursor(FIELD_LIMIT, 0)?.length ?: 0
-            val after = ic.getTextAfterCursor(FIELD_LIMIT, 0)?.length ?: 0
-            if (before == 0 && after == 0) break
-            ic.deleteSurroundingText(before, after)
+    /** Reads native mention ranges when the editor exposes them; a tag's ID never leaves the editor. */
+    private fun readDraft(): MentionDraft {
+        val text = readWholeField()
+        val request = ExtractedTextRequest().apply { flags = InputConnection.GET_TEXT_WITH_STYLES }
+        val extracted = currentInputConnection?.getExtractedText(request, 0)
+        val styled = extracted?.takeIf { it.startOffset == 0 && it.text?.toString() == text }?.text as? Spanned
+        val ranges = if (styled == null) emptyList() else styled.getSpans(0, styled.length, Any::class.java).mapNotNull { span ->
+            val from = styled.getSpanStart(span)
+            val to = styled.getSpanEnd(span)
+            if (from < 0 || to <= from || to > text.length) return@mapNotNull null
+            val display = text.substring(from, to)
+            val kind = span.javaClass.simpleName.lowercase()
+            val mention = span is ReplacementSpan || kind.contains("mention") || kind == "atspan" ||
+                kind == "userspan" || kind == "tagspan" ||
+                (span is Annotation && (span.key.contains("mention", true) || span.key.contains("user", true)))
+            if (!mention) return@mapNotNull null
+            if (display.startsWith("@") || display.contains('\uFFFC') || (from > 0 && text[from - 1] == '@'))
+                from until to else null
         }
-        ic.commitText(text, 1)
-        ic.endBatchEdit()
+        val plan = MentionDraft.read(text, ranges)
+        if (!plan.canReplace && extracted != null && extracted.startOffset == 0 &&
+            extracted.text?.toString() == text && extracted.selectionStart in 1 until text.length &&
+            extracted.selectionEnd == text.length) {
+            // An explicit selection is the user's exact instruction for where the suffix starts.
+            val start = extracted.selectionStart
+            val suffix = text.substring(start)
+            if (ranges.none { it.last >= start } && !MentionDraft.read(suffix).hasMention &&
+                !text[start].isLowSurrogate()) {
+                return MentionDraft(text, text.substring(0, start), suffix)
+            }
+        }
+        return plan
+    }
+
+    /** Replace just the requested suffix. Never delete and retype a mention's visible name. */
+    private fun replaceDraftSuffix(snapshot: String, start: Int, replacement: String): Boolean {
+        val ic = currentInputConnection ?: return false
+        if (readWholeField() != snapshot || start !in 0..snapshot.length) return false
+        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
+        val whole = extracted?.startOffset == 0 && extracted.text?.toString() == snapshot
+        if (!whole) {
+            val before = ic.getTextBeforeCursor(FIELD_LIMIT, 0) ?: return false
+            val after = ic.getTextAfterCursor(FIELD_LIMIT, 0) ?: return false
+            // If an editor only exposes a window, local offsets must not be used as whole-field offsets.
+            val position = extracted?.let { it.startOffset + it.selectionStart } ?: selStart
+            if (position != before.length || before.length >= FIELD_LIMIT || after.length >= FIELD_LIMIT) return false
+        }
+        ic.beginBatchEdit()
+        val accepted = try {
+            ic.finishComposingText()
+            if (!ic.setSelection(start, snapshot.length)) false else ic.commitText(replacement, 1)
+        } finally {
+            ic.endBatchEdit()
+        }
         composer.forget()
         expected.clear()
         lastTyped = null
+        lastKeyAt = -10.0
+        if (accepted) {
+            selStart = start + replacement.length
+            selEnd = selStart
+            expect(selStart)
+        }
+        return accepted
     }
 
     // Translating the partner's messages
@@ -1368,6 +1484,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
                     settings.addHistory(HistoryItem(side = ChatLine.Side.PARTNER, source = text, translation = result.text,
                         languageCode = LanguageDetector.language(text)?.code ?: ""))
                 }
+                if (incomingStream?.second !== stream) return@launch
                 settings.handledClipboard = hash
                 show(text, result.text)
             } catch (e: CancellationException) {
@@ -1414,8 +1531,6 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         private const val KEEP = 300
         private const val AFTER = 64
         private const val FIELD_LIMIT = 20_000
-        /** Pieces of a field deleted at most: 50 × 20,000 characters on each side of the cursor. */
-        private const val CLEAR_ROUNDS = 50
         private const val FIELD_SWITCHED = "Đã sang ô nhập khác. Bấm Dịch lại."
         private const val INCOMING_TITLE = "Tin đối tác → Tiếng Việt"
         /** What the one-line info line shows of a long translation at most. */

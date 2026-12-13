@@ -61,12 +61,7 @@ struct Composer {
 
     mutating func start(before: String, after: String, now: Double) {
         text.reset(before: before, after: after, now: now)
-        engine.reset()
-        engine.resetContext()
-        shown = ""
-        literal = false
-        stray = 0
-        lastSpaceAt = -10
+        resetComposition()
     }
 
     /// The field reported its text. True when it was changed elsewhere, not just catching up.
@@ -76,11 +71,7 @@ struct Composer {
             return false
         case .sent:
             // The word before the newline went with the message: ⌫ has nothing to re-open.
-            engine.reset()
-            shown = ""
-            literal = false
-            stray = 0
-            lastSpaceAt = -10
+            resetComposition()
             return true
         case .changed:
             start(before: before, after: after, now: now)
@@ -103,20 +94,27 @@ struct Composer {
     /// known, the field is read again.
     mutating func moveCursor(by offset: Int, now: Double) {
         text.move(by: offset, now: now)
-        engine.reset()
-        shown = ""
-        literal = false
-        stray = 0
-        lastSpaceAt = -10
+        resetComposition()
     }
 
     /// The cursor moved or the whole field was replaced: read the field again before the next key.
     mutating func forget() {
         text.forget()
+        resetComposition()
+    }
+
+    /// A different cursor/field must not inherit undo-word context, a seeded word, or the double
+    /// space timer from the one just left. This changes only composition, never the field's text.
+    private mutating func resetComposition() {
         engine.reset()
+        engine.resetContext()
         shown = ""
         literal = false
         stray = 0
+        seeded = nil
+        turnedAsTyped = false
+        lastSpaceAt = -10
+        spaceAfterWord = false
     }
 
     mutating func letter(_ c: Character, now: Double) -> [Edit] {

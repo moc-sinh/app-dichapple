@@ -208,3 +208,33 @@ jobs:
           xcodebuild -exportArchive -archivePath build/MSTrans.xcarchive \
             -exportOptionsPlist build/ExportOptions.plist -exportPath build/export \
             "${AUTH[@]}" | tail -40
+
+  # The owner requested downloadable installers and a release on 14 December 2026.
+  # The IPA is published only after both the device build and keyboard simulator checks pass.
+  release:
+    if: github.ref_name == 'release/translation-quality-20261214'
+    needs: [build, keyboard-smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: MSTrans-ipa
+          path: release-files
+      - name: Publish the requested iPhone release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/.*MARKETING_VERSION: "\(.*\)"/\1/p' project.yml)
+          test -n "$VERSION"
+          (cd release-files && sha256sum MSTrans.ipa > MSTrans.ipa.sha256)
+          TAG="ios-$VERSION-${{ github.run_number }}"
+          gh release create "$TAG" release-files/MSTrans.ipa release-files/MSTrans.ipa.sha256 \
+            --target "$GITHUB_SHA" --title "MSTrans iPhone $VERSION (bản ${{ github.run_number }})" \
+            --notes-file docs/releases/2026-12-14-ios.md --latest=false
+          echo "::notice title=Release::$TAG"

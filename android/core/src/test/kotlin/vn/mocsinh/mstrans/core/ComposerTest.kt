@@ -28,6 +28,25 @@ class ComposerTest {
     }
 
     @Test
+    fun resetDropsEnglishContextDoubleSpaceAndStaleCompositionWithoutChangingDraft() {
+        val composer = Composer()
+        val draft = StringBuilder()
+        composer.start("", "", 0.0)
+        for (key in "this is a test ") draft.apply(if (key == ' ') composer.space(0.1) else composer.letter(key, 0.1))
+        val preserved = draft.toString()
+        composer.forget()
+        composer.start(preserved, "", 0.2)
+        // Reset does not turn the first new space into punctuation from an earlier field/session.
+        draft.apply(composer.space(0.3))
+        kotlin.test.assertEquals(preserved + " ", draft.toString())
+        for (key in "tieesng vieejt") draft.apply(if (key == ' ') composer.space(0.4) else composer.letter(key, 0.4))
+        kotlin.test.assertTrue(draft.toString().endsWith("tiếng việt"), draft.toString())
+        // A paste/cursor change after reset is authoritative; old composing keys cannot erase it.
+        composer.fieldChanged("@Minh: chao", " nhé", 2.0)
+        kotlin.test.assertEquals("@Minh: chào", "@Minh: chao".applying(composer.letter('f', 2.1)))
+    }
+
+    @Test
     fun words() {
         val c = Checks()
         val cases = listOf(

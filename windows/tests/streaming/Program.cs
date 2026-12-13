@@ -16,7 +16,7 @@ var tests = new (string Name, Func<Task> Run)[]
 	("Dịch liền: a refused key is told once, then closed", LiveRefused),
 	("Dịch liền: a dropped network is told as such", LiveDropped),
 	("Soniox: the greeting first (stt-rt-v6, one way, key), sound as binary copies, finalize, an empty text to end", SonioxFlow),
-	("Soniox: a model Soniox no longer knows: the next one, unseen", SonioxOlderModel),
+	("Soniox: a refused current model is reported without using retired v5", SonioxOlderModel),
 	("Soniox: refusals (no credit, wrong key) are told by their code", SonioxRefused),
 	("A connection that cannot keep up is dropped at 16 MB queued", QueueLimit),
 	("Cancelled: nothing more is told", Cancelled),
@@ -24,7 +24,7 @@ var tests = new (string Name, Func<Task> Run)[]
 	("Real socket: a 401 on upgrade is a wrong key", LoopbackRefused),
 	("Key check, Soniox: half a second of silence, settled; any answer means the key works; then the session ends", KeyCheckSonioxWorks),
 	("Key check, Soniox: a wrong key, no credit, a refused upgrade, no network, each told apart, the key never shown", KeyCheckSonioxRefused),
-	("Key check, Soniox: the newest model refused, the one before taken: the key works", KeyCheckSonioxOlderModel),
+	("Key check, Soniox: a refused current model does not retry retired v5", KeyCheckSonioxOlderModel),
 	("Key check, Soniox: no answer is told in time; cancelled is cancelled", KeyCheckSonioxSilent),
 	("Key check, Google: taken, a wrong key, the API not switched on, no network", KeyCheckGoogle),
 	("OpenAI's voice: one that stops sending is given up as a network fault; what came is still heard; a stop is a stop", VoiceStalls),
@@ -147,7 +147,7 @@ static async Task SonioxFlow()
 	});
 	var greeting = await socket.Take();
 	var config = JsonNode.Parse(Encoding.UTF8.GetString(greeting.Data))!;
-	Check(greeting.Type == WebSocketMessageType.Text && (string)config["model"]! == "stt-rt-v6" && (string)config["api_key"]! == "soniox-test" &&
+	Check(greeting.Type == WebSocketMessageType.Text && (string)config["model"]! == "stt-rt-v6" && config["api_key"] == null &&
 		(string)config["translation"]!["type"]! == "one_way" && (bool)config["enable_speaker_diarization"]!, "the greeting");
 	Check(Encoding.UTF8.GetString(greeting.Data).Contains("báo giá"), "the glossary as written, not escaped");
 	var pcm = await socket.Take();
@@ -170,25 +170,19 @@ static async Task SonioxFlow()
 static async Task SonioxOlderModel()
 {
 	using var model = new ModelContext("kiểm thử");
-	var sockets = new Queue<ScriptSocket>(new[] { new ScriptSocket(), new ScriptSocket() });
-	var opened = new List<ScriptSocket>();
+	var socket = new ScriptSocket();
+	int connections = 0;
 	var events = new EventLog<SonioxEvent>();
 	var session = new SonioxSession("k", "vi", new[] { "zh" }, "", On(model),
-		connect: (_, _, _) => { var s = sockets.Dequeue(); lock (opened) opened.Add(s); return Task.FromResult<WebSocket>(s); });
+		connect: (_, _, _) => { Interlocked.Increment(ref connections); return Task.FromResult<WebSocket>(socket); });
 	model.Run(() => { session.OnEvent = events.Add; session.Open(); });
-	// The socket is opened on another thread: it is there a moment after Open returns.
-	await Until(() => { lock (opened) return opened.Count == 1; });
-	var firstGreeting = JsonNode.Parse(Encoding.UTF8.GetString((await Opened(opened, 0).Take()).Data))!;
-	Check((string)firstGreeting["model"]! == "stt-rt-v6", "the newest first");
-	Opened(opened, 0).Feed("""{"error_code":400,"error_message":"Invalid model: stt-rt-v6"}""");
-	await Until(() => { lock (opened) return opened.Count == 2; });
-	var second = JsonNode.Parse(Encoding.UTF8.GetString((await Opened(opened, 1).Take()).Data))!;
-	Check((string)second["model"]! == "stt-rt-v5" && model.Run(() => session.Model) == "stt-rt-v5", "then the one before");
-	await Task.Delay(200);
-	Check(events.All.Count == 0, "the user is not told: " + string.Join(",", events.All));
+	var greeting = JsonNode.Parse(Encoding.UTF8.GetString((await socket.Take()).Data))!;
+	Check((string)greeting["model"]! == "stt-rt-v6", "current model");
+	socket.Feed("""{"error_code":400,"error_message":"Invalid model: stt-rt-v6"}""");
+	await events.Wait(1);
+	Check(events.All[0] is SonioxEvent.Failed { Code: 400 } && connections == 1, "model refusal is explicit; no retired fallback");
 	model.Run(session.Close);
-
-	static ScriptSocket Opened(List<ScriptSocket> list, int i) { lock (list) return list[i]; }
+	socket.FeedClose();
 }
 
 static async Task SonioxRefused()
@@ -311,7 +305,7 @@ static async Task KeyCheckSonioxWorks()
 	Task<KeyCheck.Result> check = KeyCheck.SonioxAsync("  soniox-test \n", connect: (_, key, _) => { bearer = key; return Task.FromResult<WebSocket>(socket); });
 	var greeting = await socket.Take();
 	var config = JsonNode.Parse(Encoding.UTF8.GetString(greeting.Data))!;
-	Check(greeting.Type == WebSocketMessageType.Text && (string)config["model"]! == "stt-rt-v6" && (string)config["api_key"]! == "soniox-test" &&
+	Check(greeting.Type == WebSocketMessageType.Text && (string)config["model"]! == "stt-rt-v6" && config["api_key"] == null &&
 		bearer == "soniox-test" && config["context"] == null, "the greeting a meeting sends, the key trimmed, no glossary");
 	int bytes = 0;
 	for (int i = 0; i < 5; i++)
@@ -368,23 +362,14 @@ static async Task KeyCheckSonioxRefused()
 
 static async Task KeyCheckSonioxOlderModel()
 {
-	var sockets = new Queue<ScriptSocket>(new[] { new ScriptSocket(), new ScriptSocket() });
-	var opened = new List<ScriptSocket>();
-	Task<KeyCheck.Result> check = KeyCheck.SonioxAsync("k", connect: (_, _, _) => { var s = sockets.Dequeue(); lock (opened) opened.Add(s); return Task.FromResult<WebSocket>(s); });
-	await Until(() => { lock (opened) return opened.Count == 1; });
-	ScriptSocket first;
-	lock (opened) first = opened[0];
-	await first.Take();
-	first.Feed("""{"error_code":400,"error_message":"Invalid model: stt-rt-v6"}""");
-	await Until(() => { lock (opened) return opened.Count == 2; });
-	ScriptSocket second;
-	lock (opened) second = opened[1];
-	var greeting = JsonNode.Parse(Encoding.UTF8.GetString((await second.Take()).Data))!;
-	Check((string)greeting["model"]! == "stt-rt-v5" && !check.IsCompleted, "asked again with the model before");
-	second.Feed("""{"tokens":[{"text":"<fin>","is_final":true}],"final_audio_proc_ms":500,"total_audio_proc_ms":500}""");
+	var socket = new ScriptSocket();
+	int connections = 0;
+	Task<KeyCheck.Result> check = KeyCheck.SonioxAsync("k", connect: (_, _, _) => { Interlocked.Increment(ref connections); return Task.FromResult<WebSocket>(socket); });
+	await socket.Take();
+	socket.Feed("""{"error_code":400,"error_message":"Invalid model: stt-rt-v6"}""");
 	KeyCheck.Result result = await check;
-	Check(result.Works && result.Detail == "stt-rt-v5", "works on the older model: " + result);
-	second.FeedClose();
+	Check(!result.Works && result.Outcome == KeyCheck.Outcomes.Refused && connections == 1, "refusal is shown without retrying retired v5: " + result);
+	socket.FeedClose();
 }
 
 static async Task KeyCheckSonioxSilent()

@@ -19,7 +19,7 @@ public static class RuntimeSelfCheck
 		string errorType = null;
 		try
 		{
-			checks["version"] = AppIdentity.DisplayVersion == "1.15.0";
+			checks["version"] = AppIdentity.DisplayVersion == "1.16.0";
 			// @mentions: the block kept in the chat box, the pieces replaced around it, caret stops per piece.
 			checks["mentions"] = MentionText.SelfTest();
 			// Number warning: Chinese 万/亿 and Vietnamese triệu are the same amount; numbers against Chinese characters
@@ -35,10 +35,10 @@ public static class RuntimeSelfCheck
 				shared++;
 			}
 			checks["prompt_rules"] = incoming.Contains("5万 = 50 nghìn") && incoming.Contains("Hán Việt") && incoming.Contains("chân gà | 鸡爪") && incoming.Contains("Viêng Chăn") && !incoming.Contains("How Vietnamese chat says things") && outgoing.Contains("1 triệu = 100万") && outgoing.Contains("How Vietnamese chat says things") && outgoing.Contains("polite and warm") && shared >= 4000 && !Instructions(new AppSettings { TradeTermsEnabled = false }, new AssistantRequest("translate", "x", "auto", "vi", "auto", "polite", ChatContextSnapshot.Empty, "incoming")).Contains("鸡爪");
-			// Answer shape: the meaning check after the translation, Luna's notes first, nothing extra into Vietnamese.
+			// Answer shape: native Luna high reasoning, no artificial notes, optional meaning after the translation.
 			AssistantRequest send = new AssistantRequest("translate", "giá 5 triệu", "auto", "zh-Hans", "auto", "polite", ChatContextSnapshot.Empty, "outgoing");
 			AssistantRequest read = new AssistantRequest("translate", "价格5万", "auto", "vi", "auto", "polite", ChatContextSnapshot.Empty, "incoming");
-			checks["answer_shape"] = SchemaKeys(new AppSettings(), send).SequenceEqual(new string[3] { "detected_language", "result", "translation_back_vi" }) && SchemaKeys(new AppSettings { Model = AppSettings.LunaModel }, send).SequenceEqual(new string[4] { "notes", "detected_language", "result", "translation_back_vi" }) && SchemaKeys(new AppSettings { Model = AppSettings.LunaModel }, read).SequenceEqual(new string[2] { "detected_language", "result" }) && SchemaKeys(new AppSettings { MeaningCheckEnabled = false }, send).SequenceEqual(new string[2] { "detected_language", "result" });
+			checks["answer_shape"] = SchemaKeys(new AppSettings(), send).SequenceEqual(new string[3] { "detected_language", "result", "translation_back_vi" }) && SchemaKeys(new AppSettings { Model = AppSettings.LunaModel }, send).SequenceEqual(new string[3] { "detected_language", "result", "translation_back_vi" }) && AssistantClient.DirectBody(new AppSettings { Model = AppSettings.LunaModel }, send, stream: false)["reasoning"]?["effort"]?.GetValue<string>() == "high" && SchemaKeys(new AppSettings { Model = AppSettings.LunaModel }, read).SequenceEqual(new string[2] { "detected_language", "result" }) && SchemaKeys(new AppSettings { MeaningCheckEnabled = false }, send).SequenceEqual(new string[2] { "detected_language", "result" });
 			// "Về bạn" reaches the AI both ways.
 			AppSettings about = new AppSettings { Gender = 2, Addressing = "tôi xưng em", Profile = "phụ trách mua hàng" };
 			checks["about_user"] = Instructions(about, send).Contains("The user is female.") && Instructions(about, send).Contains("tôi xưng em") && Instructions(about, read).Contains("About the user: phụ trách mua hàng") && !incoming.Contains("About the user");
