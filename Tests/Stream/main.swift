@@ -79,7 +79,7 @@ expect(Prompt.partialTranslation("Xin chào") == nil, "not JSON (a model without
 expect(Prompt.partialTranslation("{\"translation_back_vi\":\"Chào\"") == nil, "meaning first is not the translation")
 expect(Prompt.partialTranslation("{\"translation\":\"Hi\",\"translation_back_vi\":\"Chào\"}") ?? ("x", false) == ("Hi", true), "both")
 
-// MARK: Luna's working notes, written before the translation
+// MARK: Legacy notes remain readable; new Luna text requests use native reasoning instead
 
 // Sorted keys put the notes first: while they are written nothing is shown, then the translation as before.
 let notes = "User = em (I), partner = anh (you). \"2tr5\" = 2,500,000 VND; thứ 6 = Friday; chưa = not yet \\ {braces}"
@@ -110,9 +110,13 @@ expect(Prompt.schema(meaning: false, notes: true)["required"] as? [String] == [P
 
 let english = Prompt.outgoing(target: Language.named("en")!)
 for rule in ["thứ Sáu (thứ 6, T6) = Friday", "\"2tr5\" = 2,500,000", "chưa is \"not yet\"", "Anh gửi em báo giá nhé",
-             "15/12 = 15 December", "lít or xị = 100,000", "fill it first"] {
+             "15/12 = 15 December", "lít or xị = 100,000", "\"chưa chốt\" is not a refusal"] {
     expect(english.contains(rule), "outgoing prompt has: \(rule)")
 }
+expect(!english.contains("fill it first") && english.contains("no analysis or explanation"),
+       "written translation relies on native reasoning without synthetic working notes")
+expect(TranslationModel.luna.textReasoningEffort == "high" && TranslationModel.luna.reasoningEffort == "none",
+       "high effort for text leaves realtime speech effort unchanged")
 let lao = Prompt.outgoing(target: Language.named("lo")!)
 expect(lao.contains("into Lao.") && lao.contains("ອ້າຍ/ເອື້ອຍ/ນ້ອງ") && lao.contains("ordinary digits"), "Lao guidance")
 let khmer = Prompt.outgoing(target: Language.named("km")!)

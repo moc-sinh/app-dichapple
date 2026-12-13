@@ -114,6 +114,12 @@ internal static class WindowChecks
             "The Hội thoại tab takes the place of the message boxes and is shown as chosen.");
         Button listen = Children(view).OfType<Button>().Single(button => Equals(button.Content, "Nghe"));
         var editor = Named<TextBox>("InputBox");
+        // Reset gõ focused InputBox. A synthetic Click raises only the routed event; unlike a
+        // physical tab click, it does not transfer focus. Let ShowConversationTab's queued
+        // Input-priority focus change run before synthesizing the next keyboard event.
+        window.Dispatcher.Invoke(new Action(() => { }), DispatcherPriority.ContextIdle);
+        Require(!editor.IsKeyboardFocusWithin,
+            "The Hội thoại tab should leave the hidden editor before Space; focused: " + Keyboard.FocusedElement?.GetType().Name);
 
         KeyEventArgs Press(Key key, bool down = true)
         {
