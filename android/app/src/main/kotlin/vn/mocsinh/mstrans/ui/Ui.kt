@@ -395,7 +395,10 @@ fun Context.field(hint: String, text: String = "", lines: Int = 1, secret: Boole
     background = null
     setPadding(dp(16), dp(12), dp(16), dp(12))
     if (secret) {
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        isSaveEnabled = false
+        imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         typeface = Typeface.MONOSPACE
         maxLines = 1
     } else if (lines > 1) {

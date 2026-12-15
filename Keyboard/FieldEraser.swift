@@ -59,17 +59,29 @@ struct MentionDraft: Equatable {
         let source = body.replacingOccurrences(of: "\u{00a0}", with: " ")
         let output = translation.replacingOccurrences(of: "\u{00a0}", with: " ")
         let common = source.commonPrefix(with: output)
-        guard let space = common.lastIndex(of: " "), !common.contains(where: \.isNewline) else { return self }
-        let count = common[...space].count
+        guard !common.contains(where: \.isNewline) else { return self }
+        let count: Int
+        if source.dropFirst(common.count).first == " ", let next = output.dropFirst(common.count).first,
+           ",，:：".contains(next) {
+            // A translator may add a vocative comma. Leave the host's own space intact.
+            count = common.count + 1
+        } else if let space = common.lastIndex(of: " ") {
+            count = common[...space].count
+        } else { return self }
         guard (3...130).contains(count) else { return self }
         let rest = body.dropFirst(count)
-        let translated = translation.dropFirst(count)
+        let translated = translation.dropFirst(count).drop(while: { $0.isWhitespace })
         // A changed surname is not a safe boundary. Allow ordinary prose or a capitalized pronoun.
         guard rest.first?.isLowercase == true || rest.hasPrefix("Tôi ") ||
               rest.hasPrefix("Chúng tôi ") || rest.hasPrefix("Mình "),
               translated.contains(where: { !$0.isWhitespace }),
               !rest.contains("@"), !translated.contains("@") else { return self }
         return MentionDraft(body, observedPrefix: String(body.prefix(count)))
+    }
+
+    func translatedBody(_ translation: String) -> String {
+        let suffix = translation.dropFirst(prefix.count)
+        return prefix.last?.isWhitespace == true ? String(suffix.drop(while: { $0.isWhitespace })) : String(suffix)
     }
 
     /// An @ inside an email is not a chat mention. A native attachment anywhere in an otherwise

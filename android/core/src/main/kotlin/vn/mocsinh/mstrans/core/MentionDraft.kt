@@ -9,6 +9,7 @@ data class MentionDraft(val source: String, val prefix: String, val suffix: Stri
     val start: Int get() = prefix.length
     val hasMention: Boolean get() = prefix.isNotEmpty() || !canReplace
     fun translated(text: String): String = prefix + text
+    fun translatedBody(text: String): String = text.drop(start).trimStart()
     fun stillMatches(current: String): Boolean = current == source
 
     /** If the host gave no range, compare whole words with the returned translation.
@@ -17,7 +18,9 @@ data class MentionDraft(val source: String, val prefix: String, val suffix: Stri
         if (canReplace || !source.startsWith('@') || source.contains('\uFFFC') ||
             translation.contains('\uFFFC')) return this
         val common = source.replace('\u00A0', ' ').commonPrefixWith(translation.replace('\u00A0', ' '))
-        val end = common.lastIndexOf(' ') + 1
+        val comma = source.getOrNull(common.length)?.isWhitespace() == true &&
+            translation.getOrNull(common.length)?.let { it in ",，:：" } == true
+        val end = if (comma) common.length + 1 else common.lastIndexOf(' ') + 1
         if (end !in 3..130 || source[1].isWhitespace() || common.contains('\n')) return this
         val rest = source.drop(end)
         val translated = translation.drop(end)

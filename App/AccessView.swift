@@ -16,6 +16,8 @@ struct AccessView: View {
     /// The state drawn: the server's last answer.
     @State private var state = Access.shared.state
     /// Asking again with another email (the code went to a wrong one).
+    @State private var admin = false
+    @State private var pin = ""
     @State private var changing = false
     @State private var name = Access.shared.name
     @State private var email = Access.shared.email
@@ -27,7 +29,7 @@ struct AccessView: View {
     @FocusState private var focused: Field?
     @Environment(\.scenePhase) private var scenePhase
 
-    private enum Field { case name, email, code }
+    private enum Field { case name, email, code, pin }
 
     var body: some View {
         ScrollView {
@@ -37,11 +39,38 @@ struct AccessView: View {
                     .scaledToFit()
                     .frame(width: 64, height: 64)
                     .accessibilityHidden(true)
-                switch changing ? Access.State.none : state {
-                case .verify: codeForm
-                case .pending: waiting
-                case .approved: recheck
-                default: askForm
+                if admin {
+                    title("Mở bằng mã quản trị")
+                    boxed(SecureField("Mã bảo mật 7 số", text: $pin)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.center)
+                        .font(.title3.monospacedDigit())
+                        .focused($focused, equals: .pin)
+                        .onChange(of: pin) { _, text in
+                            pin = String(text.filter { $0.isASCII && $0.isNumber }.prefix(7))
+                        })
+                    primary("Mở MSTrans") {
+                        let entered = pin
+                        pin = ""
+                        let platform = Self.platform
+                        run("Đang mở…") {
+                            await access.admin(code: entered, platform: platform, app: Access.appVersion)
+                        }
+                    }.disabled(pin.count != 7)
+                    secondary("Quay lại") { admin = false; problem = nil; pin = "" }
+                } else {
+                    switch changing ? Access.State.none : state {
+                    case .verify: codeForm
+                    case .pending: waiting
+                    case .approved: recheck
+                    default: askForm
+                    }
+                    secondary("Nhập mã quản trị") {
+                        admin = true
+                        problem = nil
+                        note = nil
+                        focused = .pin
+                    }
                 }
                 if let working {
                     HStack(spacing: 8) {
@@ -67,7 +96,7 @@ struct AccessView: View {
         .task(id: state) { await poll() }
         .onChange(of: scenePhase) { _, phase in
             // The owner may have decided meanwhile.
-            if phase == .active { refresh(quietly: true) }
+            if phase == .active { refresh(quietly: true) } else { pin = "" }
         }
     }
 
@@ -218,7 +247,7 @@ struct AccessView: View {
 
     /// Asks the server what became of the request, without a word unless something changed.
     private func refresh(quietly: Bool) {
-        guard working == nil, !changing, access.asked else { return }
+        guard working == nil, !admin, !changing, access.asked else { return }
         let before = access.state
         Task {
             let answer = await access.refresh()

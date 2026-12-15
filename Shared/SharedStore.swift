@@ -1,4 +1,15 @@
 import Foundation
+#if os(iOS)
+import Security
+#endif
+
+enum LocalEmail {
+    static func suffix(_ email: String, before: String?, after: String?, selected: Bool) -> String? {
+        guard !selected, let before, after == "", email.lowercased().hasPrefix(before.lowercased()),
+              email.count > before.count else { return nil }
+        return String(email.dropFirst(before.count))
+    }
+}
 
 /// One chat message used as translation context.
 struct ChatLine: Codable, Equatable {
@@ -52,32 +63,94 @@ enum SharedStore {
         static let keyboardSize = "keyboardSize"
     }
 
+    // MARK: Credentials
+
+    #if os(iOS)
+    private static func query(_ name: String) -> [String: Any] {
+        var q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "vn.mocsinh.mstrans.local.v1",
+            kSecAttrAccount as String: name,
+            kSecAttrSynchronizable as String: false
+        ]
+        // A re-signer may omit App Groups. In that case use this target's private Keychain.
+        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Config.appGroup) != nil {
+            q[kSecAttrAccessGroup as String] = Config.appGroup
+        }
+        return q
+    }
+    #endif
+
+    static func readSecret(_ name: String, from store: UserDefaults = defaults) -> String? {
+        #if os(iOS)
+        var q = query(name)
+        q[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        if status == errSecSuccess, let data = result as? Data { return String(data: data, encoding: .utf8) }
+        guard status == errSecItemNotFound, let legacy = store.string(forKey: name) else { return nil }
+        writeSecret(legacy, for: name, in: store)
+        return legacy
+        #else
+        return store.string(forKey: name)
+        #endif
+    }
+
+    @discardableResult
+    static func writeSecret(_ value: String?, for name: String, in store: UserDefaults = defaults) -> Bool {
+        #if os(iOS)
+        let q = query(name)
+        if let value, !value.isEmpty {
+            let attrs: [String: Any] = [kSecValueData as String: Data(value.utf8),
+                                        kSecAttrAccessible as String: name == "emailSuggestions"
+                                            ? kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+                                            : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+            var status = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
+            if status == errSecItemNotFound {
+                status = SecItemAdd(q.merging(attrs) { _, new in new } as CFDictionary, nil)
+            }
+            guard status == errSecSuccess else { return false }
+        } else {
+            let status = SecItemDelete(q as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { return false }
+        }
+        store.removeObject(forKey: name)
+        #else
+        store.set(value, forKey: name)
+        #endif
+        return true
+    }
+
+    static var savedEmails: [String] {
+        readSecret("emailSuggestions")?.split(separator: "\n").map(String.init) ?? []
+    }
+
     // MARK: Settings
 
     /// The OpenAI key, kept in the App Group container on this iPhone only: the user's own, or else
     /// the one the owner handed out with his approval (`Access`). Setting it sets the user's own.
     static var apiKey: String? {
         get { key(Key.apiKey) ?? key(Key.ownerApiKey) }
-        set { defaults.set(newValue, forKey: Key.apiKey) }
+        set { writeSecret(newValue, for: Key.apiKey) }
     }
 
     /// The Soniox key (the Hội thoại tab's cheapest live translation), on this iPhone only.
     static var sonioxKey: String? {
         get { key(Key.sonioxKey) ?? key(Key.ownerSonioxKey) }
-        set { defaults.set(newValue, forKey: Key.sonioxKey) }
+        set { writeSecret(newValue, for: Key.sonioxKey) }
     }
 
     /// The Google Cloud key (Google's voices in the Hội thoại tab), on this iPhone only.
     static var googleKey: String? {
         get { key(Key.googleKey) ?? key(Key.ownerGoogleKey) }
-        set { defaults.set(newValue, forKey: Key.googleKey) }
+        set { writeSecret(newValue, for: Key.googleKey) }
     }
 
     /// The owner handed out this key (Cài đặt says so: the user need not paste one).
     static func ownerGave(_ name: String) -> Bool { key(name) != nil }
 
     private static func key(_ name: String) -> String? {
-        let key = defaults.string(forKey: name)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let key = readSecret(name)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return key.isEmpty ? nil : key
     }
 

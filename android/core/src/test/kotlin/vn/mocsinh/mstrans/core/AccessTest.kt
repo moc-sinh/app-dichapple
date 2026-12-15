@@ -36,6 +36,41 @@ class AccessTest {
     }
 
     @Test
+    fun directApprovalIsServerVerifiedAndRevocable() = runBlocking {
+        server.start()
+        val access = access()
+        assertTrue(access.admin("123456", "Android", "1") is Access.Answer.Failed)
+        assertEquals(0, server.requestCount)
+        answer("""{"ok":false,"error":"admin_wrong"}""")
+        assertTrue(access.admin("0123456", "Android", "1") is Access.Answer.Failed)
+        val body = sent()
+        assertEquals("admin", body["action"]!!.jsonPrimitive.content)
+        assertEquals("225a635120a4770a718c40d429e437f37e9c0366f37a73048f6d6c1567724a6a", body["proof"]!!.jsonPrimitive.content)
+        assertFalse(body.toString().contains("0123456"))
+        assertFalse(access.active)
+        answer("""{"ok":true,"status":"approved","keys":{"soniox":"local-test"}}""")
+        assertEquals(Access.Answer.Ok(Access.State.APPROVED), access.admin("0123456", "Android", "1"))
+        assertTrue(access.active)
+        assertEquals("local-test", settings.sonioxKey)
+        answer("""{"ok":true,"status":"revoked"}""")
+        access.refresh("1")
+        assertFalse(access.active)
+        assertNull(settings.sonioxKey)
+        server.shutdown()
+    }
+
+    @Test
+    fun emailCompletionOnlyExtendsTheCurrentPrefix() {
+        assertEquals("ter@gmail.com", LocalEmail.suffix("Peter@gmail.com", "pe", "", false))
+        assertEquals("Peter@gmail.com", LocalEmail.suffix("Peter@gmail.com", "", "", false))
+        assertNull(LocalEmail.suffix("Peter@gmail.com", "other", "", false))
+        assertNull(LocalEmail.suffix("Peter@gmail.com", "P", "r", false))
+        assertNull(LocalEmail.suffix("Peter@gmail.com", "P", "", true))
+        assertNull(LocalEmail.suffix("Peter@gmail.com", null, "", false))
+        assertNull(LocalEmail.suffix("Peter@gmail.com", "P", null, false))
+    }
+
+    @Test
     fun withoutAnAddressNothingIsAsked() = runBlocking {
         val access = Access(store, "", { now })
         assertFalse(access.configured)

@@ -105,7 +105,12 @@ function world() {
     static now() { return w.now; }
   }
 
+  w.props = new Map();
   const context = {
+    PropertiesService: {getScriptProperties: () => ({
+      getProperty: k => w.props.get(k) || null,
+      setProperty: (k, v) => w.props.set(k, v),
+    })},
     console,
     Date: FakeDate,
     SpreadsheetApp: {
@@ -532,6 +537,32 @@ const CODE = /^MS-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/;
   const c2 = w2.gs.createInvite('D', 1);
   w2.quota = 0;
   expect(w2.post({action: 'redeem', ...phone(), code: c2.code}).status === 'approved', 'unlocked without the owner email');
+}
+
+{
+  const w = world(), p = phone(), proof = '225a635120a4770a718c40d429e437f37e9c0366f37a73048f6d6c1567724a6a';
+  w.gs.setup();
+  const admin = (id = p, value = proof) => w.post({action:'admin', ...id, proof:value, app:'Test', platform:'Test'});
+  expect(admin().error === 'admin_disabled', 'no verifier = no admin access');
+  const salt = 'ab'.repeat(16);
+  w.props.set('ADMIN_V1', salt + ':' + w.gs.sha256_(salt + ':' + proof));
+  expect(admin(p, '1234567').error === 'bad_request', 'no raw code');
+  expect(admin(p, '0'.repeat(64)).error === 'admin_wrong' && !w.row(p.device), 'wrong code has no device');
+  const opened = admin();
+  expect(opened.status === 'approved' && opened.leaseDays > 0 && !w.sent.length, 'immediate access without email');
+  expect(admin().status === 'approved' && w.devices().getLastRow() === 2, 'retry is idempotent');
+  expect(admin({...p,secret:phone().secret}).error === 'not_yours', 'device secret bound');
+  expect(!JSON.stringify([...w.devices().cells.values()]).includes(proof), 'no proof in sheet');
+  w.devices().getRange(w.row(p.device), w.gs.COL.status).setValue(w.gs.STATUS.revoked);
+  expect(w.post({action:'status', ...p}).status === 'revoked' && admin().error === 'admin_revoked', 'revocation wins');
+  const q = phone();
+  for(let i=0;i<5;i++) admin(q, 'e'.repeat(64));
+  expect(admin(q).error === 'admin_wait', 'device retry limit');
+  for(let i=0;i<20;i++) admin(phone(), 'd'.repeat(64));
+  w.cache.clear();
+  expect(admin(phone()).error === 'admin_wait', 'persistent limit across new device IDs and cache loss');
+  w.now += 3600001;
+  expect(admin(phone()).status === 'approved', 'retry after cooldown');
 }
 
 console.log(failures === 0 ? `Access server: ${checks} checks passed` : `Access server: ${failures} of ${checks} failed`);

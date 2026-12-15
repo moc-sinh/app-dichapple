@@ -48,6 +48,7 @@ import vn.mocsinh.mstrans.core.HistoryItem
 import vn.mocsinh.mstrans.core.Language
 import vn.mocsinh.mstrans.core.LanguageDetector
 import vn.mocsinh.mstrans.core.MentionDraft
+import vn.mocsinh.mstrans.core.LocalEmail
 import vn.mocsinh.mstrans.core.Settings
 import vn.mocsinh.mstrans.core.TranslateError
 import vn.mocsinh.mstrans.core.Translation
@@ -186,6 +187,10 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
     private var fieldKey: String? = null
     private var switchedWhileBusy = false
     /** The field takes text as typed: an e-mail address, a link, a password, a number. */
+    private var emailField = false
+    private var passwordField = false
+    private val privateField get() = emailField || passwordField
+    private var addresses = emptyList<String>()
     private var plainTyping = false
     /** The editor takes key events only. */
     private var rawKeys = false
@@ -275,17 +280,17 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         editorConnection = currentInputConnection
         fieldKey = key
         targetCode = settings.targetCode
-        checkAccess()
+        keys.showsGlobe = offersGlobe()
+        readFieldTraits(editorInfo)
+        if (!privateField) checkAccess()
         // The connection to OpenAI opened now (DNS, TLS), not when Dịch is tapped.
-        canTranslate = settings.apiKey != null
+        canTranslate = !privateField && settings.apiKey != null
         if (canTranslate) Translator.warmUp()
         keys.hapticsEnabled = settings.haptics
         keys.clicksEnabled = settings.keySounds
         keys.typesOnTouchDown = settings.typesOnTouchDown
-        keys.showsPopups = settings.keyPopups
+        keys.showsPopups = !passwordField && settings.keyPopups
         keys.extraKeyHeight = floatArrayOf(0f, 3f, 6f)[settings.keyboardSize]
-        keys.showsGlobe = offersGlobe()
-        readFieldTraits(editorInfo)
         selStart = editorInfo.initialSelStart
         selEnd = editorInfo.initialSelEnd
         expected.clear()
@@ -297,10 +302,16 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         refreshPillTarget()
         // The same field started again (the app sent the message and reset it): what was just
         // translated stays on show.
-        if (!continuing) {
+        if (privateField) {
+            task?.cancel()
+            incomingTask?.cancel()
+            outgoing = null
+            info = Info.Idle
+            mode = Mode.Normal
+        } else if (!continuing) {
             mode = if (switchedWhileBusy && !sameField) Mode.Failed(FIELD_SWITCHED) else Mode.Normal
             info = Info.Idle
-        }
+        } else renderBar()
         switchedWhileBusy = false
         editorContinues = true
         matchNavigationBar()
@@ -373,6 +384,12 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         val type = editorInfo.inputType
         val kind = type and InputType.TYPE_MASK_CLASS
         val variation = type and InputType.TYPE_MASK_VARIATION
+        passwordField = (kind == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD) ||
+            (kind == InputType.TYPE_CLASS_TEXT && variation in listOf(InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD))
+        emailField = kind == InputType.TYPE_CLASS_TEXT && variation in listOf(
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)
+        addresses = if (emailField && AppLock.active(this)) MSTransApp.of(this).store.secrets.emails() else emptyList()
         val plainVariations = listOf(
             InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
             InputType.TYPE_TEXT_VARIATION_URI, InputType.TYPE_TEXT_VARIATION_PASSWORD,
@@ -454,6 +471,17 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
 
     override fun perform(action: KeyAction) {
         val ic = currentInputConnection ?: return
+        if (passwordField) {
+            when (action) {
+                is KeyAction.Letter -> ic.commitText(action.c.toString(), 1)
+                is KeyAction.Text -> ic.commitText(action.s, 1)
+                is KeyAction.Delete, KeyAction.UndoLast -> ic.deleteSurroundingText(1, 0)
+                KeyAction.Space -> ic.commitText(" ", 1)
+                KeyAction.Newline -> pressReturn(ic, now(), null)
+                is KeyAction.MoveCursor -> Unit
+            }
+            return
+        }
         val now = now()
         if (composer.before == null) {
             readField()
@@ -698,6 +726,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
     }
 
     private fun fieldText(): Pair<String, String> {
+        if (passwordField) return "" to ""
         val ic = currentInputConnection ?: return "" to ""
         val before = ic.getTextBeforeCursor(KEEP, 0)?.toString() ?: ""
         val after = ic.getTextAfterCursor(AFTER, 0)?.toString() ?: ""
@@ -788,6 +817,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
     }
 
     private fun edited() {
+        if (emailField) renderBar()
         when (mode) {
             Mode.Busy -> {
                 // The translation would replace the field, these keys with it.
@@ -822,10 +852,37 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
 
     // Translate bar
 
+    private fun emailChips(): View {
+        val row = horizontal(6)
+        val epoch = editorEpoch
+        for (email in addresses) {
+            if (LocalEmail.suffix(email, composer.before, "", false) == null) continue
+            row.addView(pill(email, style = PillStyle.PLAIN) {
+                if (!shown || epoch != editorEpoch || !emailField || !AppLock.active(this)) return@pill
+                val ic = currentInputConnection ?: return@pill
+                val suffix = LocalEmail.suffix(email, ic.getTextBeforeCursor(255, 0)?.toString(),
+                    ic.getTextAfterCursor(1, 0)?.toString(), selStart != selEnd || !ic.getSelectedText(0).isNullOrEmpty())
+                    ?: return@pill
+                ic.commitText(suffix, 1)
+                composer.forget()
+                readField()
+                renderBar()
+            })
+        }
+        if (row.childCount == 0) return status("Địa chỉ email", color = c.secondary)
+        return HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }
+    }
+
     private fun renderBar() {
         if (!built) return
         bar.removeAllViews()
         languagePill = null
+        if (privateField) {
+            bar.addView(if (emailField) emailChips() else status("Nhập bảo mật", color = c.secondary), weighted())
+            panel.visibility = View.GONE
+            keys.visibility = View.VISIBLE
+            return
+        }
         when (val m = mode) {
             Mode.Normal -> {
                 bar.addView(logoButton())
@@ -973,6 +1030,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
     /** The icon carries the colour (orange: partner, green: you, red: problem); the text stays plain. */
     private fun renderInfo() {
         if (!built) return
+        if (privateField) { infoLine.visibility = View.GONE; return }
         val (text, iconId, tint) = when (val i = info) {
             Info.Idle -> {
                 infoLine.visibility = View.GONE
@@ -1136,6 +1194,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
     // Translating the user's message
 
     private fun readyKey(): String? {
+        if (privateField) return null
         if (!AppLock.active(this)) {
             showPanel(
                 if (AppLock.access(this).configured) "Chưa có quyền dùng" else "Chưa kích hoạt",
@@ -1231,7 +1290,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
             return
         }
         // An unresolved draft was sent as a whole, including its tag. Insert only the new suffix.
-        val replacement = if (job.draft.canReplace) result.text else result.text.drop(plan.start)
+        val replacement = if (job.draft.canReplace) result.text else plan.translatedBody(result.text)
         if (!replaceDraftSuffix(job.text, plan.start, replacement)) {
             task?.cancel()
             outgoing = null
@@ -1403,7 +1462,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
      * typing: the info line would appear and change the keyboard's height under their thumbs.
      */
     private fun checkClipboard(waitForTyping: Boolean) {
-        if (!shown || settings.apiKey == null) return
+        if (!shown || privateField || settings.apiKey == null) return
         if (waitForTyping && now() - lastKeyAt < 1.5) {
             main.removeCallbacks(clipRetry)
             main.postDelayed(clipRetry, 1_600)
@@ -1431,6 +1490,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
     }
 
     private fun translateCopied(automatically: Boolean = false) {
+        if (privateField) return
         if (readyKey() == null) return
         if (mode is Mode.Panel) mode = Mode.Normal
         val copied = clipText()?.trim().orEmpty()

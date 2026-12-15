@@ -1,9 +1,9 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @AppStorage(SharedStore.Key.apiKey, store: SharedStore.defaults) private var apiKey = ""
-    @AppStorage(SharedStore.Key.sonioxKey, store: SharedStore.defaults) private var sonioxKey = ""
-    @AppStorage(SharedStore.Key.googleKey, store: SharedStore.defaults) private var googleKey = ""
+    @State private var apiKey = SharedStore.readSecret(SharedStore.Key.apiKey) ?? ""
+    @State private var sonioxKey = SharedStore.readSecret(SharedStore.Key.sonioxKey) ?? ""
+    @State private var googleKey = SharedStore.readSecret(SharedStore.Key.googleKey) ?? ""
     @AppStorage(SharedStore.Key.model, store: SharedStore.defaults) private var model = TranslationModel.sol.rawValue
     @AppStorage(SharedStore.Key.targetCode, store: SharedStore.defaults) private var targetCode = Language.autoCode
     @AppStorage(SharedStore.Key.tone, store: SharedStore.defaults) private var tone = Tone.polite.rawValue
@@ -23,6 +23,7 @@ struct SettingsView: View {
     @State private var testResult: (ok: Bool, text: String)?
     @State private var testing = false
     @State private var contextCleared = false
+    @State private var saveFailed = false
     @State private var handedOver = false
 
     var body: some View {
@@ -30,6 +31,16 @@ struct SettingsView: View {
             Form {
                 setupSection
                 accessSection
+                Section {
+                    NavigationLink {
+                        AccountsView()
+                    } label: {
+                        Label("Gmail và mật khẩu", systemImage: "person.badge.key.fill")
+                    }
+                } footer: {
+                    Text("Gợi ý địa chỉ email trên bàn phím. Mật khẩu chỉ mở trên iPhone này sau khi xác thực.")
+                }
+                if saveFailed { Text("Chưa lưu được khóa an toàn. Mở khóa iPhone rồi thử lại.").foregroundStyle(.red) }
                 openAISection
                 sonioxSection
                 googleSection
@@ -47,7 +58,10 @@ struct SettingsView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { refresh() }
         }
-        .onChange(of: apiKey) { _, _ in
+        .onChange(of: googleKey) { _, value in saveFailed = !SharedStore.writeSecret(value, for: SharedStore.Key.googleKey) }
+        .onChange(of: sonioxKey) { _, value in saveFailed = !SharedStore.writeSecret(value, for: SharedStore.Key.sonioxKey) }
+        .onChange(of: apiKey) { _, value in
+            saveFailed = !SharedStore.writeSecret(value, for: SharedStore.Key.apiKey)
             setup = .current
             testResult = nil
         }

@@ -76,7 +76,7 @@ class KeyView(
     }
 
     enum class Shift { OFF, ONCE, LOCKED }
-    private enum class Page { LETTERS, NUMBERS, SYMBOLS }
+    private enum class Page { LETTERS, NUMBERS, SYMBOLS, PAD }
 
     private sealed class Kind {
         data class Character(val s: String) : Kind()
@@ -222,9 +222,9 @@ class KeyView(
 
     /** The number page, as the keyboard opens on a field for digits. */
     fun showNumbers() {
-        if (page == Page.NUMBERS) return
+        if (page == Page.PAD) return
         if (page == Page.LETTERS) capsLock = shift == Shift.LOCKED
-        page = Page.NUMBERS
+        page = Page.PAD
         shift = Shift.OFF
         showPage()
     }
@@ -254,11 +254,21 @@ class KeyView(
     private fun rowKinds(page: Page): List<List<Kind>> {
         fun chars(s: String) = s.map { Kind.Character(it.toString()) }
         val other = if (page == Page.LETTERS) Page.NUMBERS else Page.LETTERS
-        val bottom = if (showsGlobe) listOf(Kind.PageKey(other), Kind.Globe, Kind.Space, Kind.Return)
-        else listOf(Kind.PageKey(other), Kind.Space, Kind.Return)
+        val bottom = buildList {
+            add(Kind.PageKey(other))
+            if (showsGlobe) add(Kind.Globe)
+            if (page != Page.LETTERS) add(Kind.PageKey(Page.PAD))
+            add(Kind.Space)
+            add(Kind.Return)
+        }
         return when (page) {
             Page.LETTERS -> listOf(chars("qwertyuiop"), chars("asdfghjkl"), listOf(Kind.ShiftKey) + chars("zxcvbnm") + Kind.Delete, bottom)
             Page.NUMBERS -> listOf(chars("1234567890"), chars("-/:;()₫&@\""), listOf(Kind.PageKey(Page.SYMBOLS)) + chars(".,?!'") + Kind.Delete, bottom)
+            Page.PAD -> listOf(
+                chars("+123%"), chars("-456/"), chars("*789") + Kind.Delete,
+                listOfNotNull(Kind.PageKey(Page.LETTERS), Kind.Globe.takeIf { showsGlobe }, Kind.PageKey(Page.NUMBERS)) +
+                    chars(",0.=") + Kind.Return,
+            )
             Page.SYMBOLS -> listOf(chars("[]{}#%^*+="), chars("_\\|~<>€£¥•"), listOf(Kind.PageKey(Page.NUMBERS)) + chars(".,?!'") + Kind.Delete, bottom)
         }
     }
@@ -324,6 +334,20 @@ class KeyView(
         for ((r, row) in rows.withIndex()) {
             val (y, h) = spans[r]
             fun place(key: Key, x: Float, w: Float) = key.frame.set(x, y, x + w, y + h)
+            if (page == Page.PAD) {
+                val available = width - 2 * side - (row.size - 1) * g
+                var x = side
+                row.forEachIndexed { i, key ->
+                    val fraction = if (r == 3 && showsGlobe) {
+                        floatArrayOf(.11f, .10f, .10f, .08f, .22f, .10f, .12f, .17f)[i]
+                    } else if (r == 3) {
+                        if (i == 3) 0.22f else 0.13f
+                    } else if (i == 0 || i == 4) 0.155f else 0.23f
+                    place(key, x, available * fraction)
+                    x += available * fraction + g
+                }
+                continue
+            }
             when (r) {
                 0, 1 -> {
                     val n = row.size
@@ -347,10 +371,10 @@ class KeyView(
                     place(row.last(), width - side - edge, edge)
                 }
                 else -> {
-                    val pageWidth = (u * 2.35f + g).roundToInt().toFloat()
+                    val pageWidth = (u * (if (page == Page.LETTERS) 2.35f else 1.6f) + g).roundToInt().toFloat()
                     val returnWidth = (u * 2.6f + g).roundToInt().toFloat()
                     val globeWidth = (u * 1.25f).roundToInt().toFloat()
-                    val fixed = pageWidth + returnWidth + (if (showsGlobe) globeWidth + g else 0f) + 2 * g
+                    val fixed = pageWidth + (if (page == Page.LETTERS) 0f else pageWidth + g) + returnWidth + (if (showsGlobe) globeWidth + g else 0f) + 2 * g
                     var x = side
                     for (key in row) {
                         val w = when (key.kind) {
@@ -421,11 +445,12 @@ class KeyView(
             Kind.Globe -> drawIcon(canvas, f, globe)
             is Kind.PageKey -> drawLabel(canvas, f, when (kind.page) {
                 Page.LETTERS -> "ABC"
-                Page.NUMBERS -> "123"
+                Page.NUMBERS -> if (page == Page.PAD) "!?#" else "123"
                 Page.SYMBOLS -> "#+="
-            }, 16f, colors.text)
+                Page.PAD -> "Số"
+            }, if (page == Page.PAD) 14f else 16f, colors.text)
             Kind.Space -> drawLabel(canvas, f, "dấu cách", 16f, colors.text)
-            Kind.Return -> drawLabel(canvas, f, returnTitle, 16f, when {
+            Kind.Return -> drawLabel(canvas, f, if (page == Page.PAD) "↵" else returnTitle, if (page == Page.PAD) 23f else 16f, when {
                 returnProminent && returnEnabled -> 0xFFFFFFFF.toInt()
                 returnEnabled -> colors.text
                 else -> colors.disabledText

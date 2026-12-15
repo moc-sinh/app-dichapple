@@ -55,6 +55,7 @@ targets:
         UIRequiresFullScreen: true
         ITSAppUsesNonExemptEncryption: false
         # Hội thoại: the microphone hears the meeting, and keeps listening with the screen locked.
+        NSFaceIDUsageDescription: "Xác thực để mở mật khẩu bạn đã lưu trên iPhone này."
         NSMicrophoneUsageDescription: "MSTrans nghe cuộc họp, cuộc nói chuyện để dịch lời mọi người sang tiếng Việt, và nghe câu bạn nói khi bạn bấm Tôi nói để dịch sang tiếng đối tác."
         UIBackgroundModes: [audio]
     entitlements:

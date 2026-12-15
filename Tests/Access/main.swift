@@ -74,6 +74,28 @@ func make(_ defaults: UserDefaults, _ server: Server, _ clock: Clock, url: Strin
     Access(defaults: defaults, url: url, clock: { clock.now }, transport: { try await server.send($0) })
 }
 
+#if canImport(CommonCrypto)
+do {
+    let server = Server(), access = make(store(), server, Clock())
+    _ = await access.admin(code: "123456", platform: "iOS", app: "1")
+    expect(server.bodies.isEmpty, "short admin code stays local")
+    server.answer(#"{"ok":false,"error":"admin_wrong"}"#)
+    _ = await access.admin(code: "0123456", platform: "iOS", app: "1")
+    expect(!access.active && server.bodies.last?["proof"] == "225a635120a4770a718c40d429e437f37e9c0366f37a73048f6d6c1567724a6a", "admin proof matches Android")
+    server.answer(#"{"ok":true,"status":"approved"}"#)
+    _ = await access.admin(code: "0123456", platform: "iOS", app: "1")
+    expect(access.active && server.bodies.last?["action"] == "admin", "direct approval")
+    server.answer(#"{"ok":true,"status":"revoked"}"#)
+    _ = await access.refresh()
+    expect(!access.active, "admin device still revocable")
+}
+#endif
+
+expect(LocalEmail.suffix("Peter@gmail.com", before: "pe", after: "", selected: false) == "ter@gmail.com", "complete email prefix")
+expect(LocalEmail.suffix("Peter@gmail.com", before: "x", after: "", selected: false) == nil, "no overwrite")
+expect(LocalEmail.suffix("Peter@gmail.com", before: "", after: "text", selected: false) == nil, "no insertion mid-email")
+expect(LocalEmail.suffix("Peter@gmail.com", before: "", after: "", selected: true) == nil, "no selection replacement")
+
 // MARK: Without an address, nothing is asked
 
 do {

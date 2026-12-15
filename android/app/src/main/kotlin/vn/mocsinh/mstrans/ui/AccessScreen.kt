@@ -37,6 +37,8 @@ class AccessScreen(private val activity: MainActivity, private val done: () -> U
     private var busy = false
     private var polling: Job? = null
     /** Asking again with another email (the code went to a wrong one). */
+    private var admin = false
+    private var pin: android.widget.EditText? = null
     private var changing = false
 
     val view: View = ScrollView(activity).apply {
@@ -52,11 +54,13 @@ class AccessScreen(private val activity: MainActivity, private val done: () -> U
 
     /** The app came to the front: the owner may have decided meanwhile. */
     fun shown() {
+        if (admin) return
         if (access.state != State.NONE && !changing) refresh(quiet = true)
         if (access.state == State.PENDING) poll()
     }
 
     fun hidden() {
+        pin?.text?.clear()
         polling?.cancel()
         polling = null
     }
@@ -68,11 +72,18 @@ class AccessScreen(private val activity: MainActivity, private val done: () -> U
             layoutParams = LinearLayout.LayoutParams(activity.dp(64), activity.dp(64))
         })
         val state = if (changing) State.NONE else access.state
-        when (state) {
-            State.VERIFY -> codeForm()
-            State.PENDING -> waiting()
-            State.APPROVED -> recheck()
-            else -> askForm(state)
+        if (admin) adminForm() else {
+            when (state) {
+                State.VERIFY -> codeForm()
+                State.PENDING -> waiting()
+                State.APPROVED -> recheck()
+                else -> askForm(state)
+            }
+            button("Nhập mã quản trị", PillStyle.PLAIN) {
+                hidden()
+                admin = true
+                draw()
+            }
         }
         message.text = note.orEmpty()
         message.visibility = if (note.isNullOrEmpty()) View.GONE else View.VISIBLE
@@ -129,6 +140,37 @@ class AccessScreen(private val activity: MainActivity, private val done: () -> U
             changing = false
             draw()
         }
+    }
+
+    private fun adminForm() {
+        title("Mở bằng mã quản trị")
+        val field = boxed(activity.field("Mã bảo mật 7 số", secret = true).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            filters = arrayOf(InputFilter.LengthFilter(7))
+            gravity = Gravity.CENTER
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            isSaveEnabled = false
+        })
+        pin = field
+        lateinit var unlock: android.widget.TextView
+        unlock = button("Mở MSTrans") {
+            val entered = field.text.toString()
+            if (entered.length != 7) say("Nhập đủ 7 số.") else {
+                field.text.clear()
+                run(unlock, "Đang mở…") { access.admin(entered, AppLock.platform, AppLock.appVersion(activity)) }
+            }
+        }
+        field.setOnEditorActionListener { _, _, _ -> unlock.performClick(); true }
+        button("Quay lại", PillStyle.PLAIN) {
+            field.text.clear()
+            pin = null
+            admin = false
+            draw()
+        }
+        field.requestFocus()
+        field.post { activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            ?.showSoftInput(field, 0) }
     }
 
     private fun codeForm() {

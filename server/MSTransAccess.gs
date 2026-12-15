@@ -77,6 +77,7 @@ function doPost(e) {
   try {
     if (body.action === 'request') return json_(request_(body));
     if (body.action === 'verify') return json_(verify_(body));
+    if (body.action === 'admin') return json_(admin_(body));
     if (body.action === 'status') return json_(status_(body));
     if (body.action === 'redeem') return json_(redeem_(body));
     return json_({ok: false, error: 'bad_request'});
@@ -684,4 +685,54 @@ function cell_(text) {
 function esc_(value) {
   return String(value == null ? '' : value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/** Direct approval for the owner's phone. No administrative operations are exposed to the app.
+ * ADMIN_V1 is a private Script Property: random hex salt + ':' + SHA256(salt + ':' + proof).
+ * The PIN and verifier are never part of this project, its Sheet, response or logs.
+ */
+function admin_(b) {
+  var device = deviceId_(b.device), secret = secret_(b.secret);
+  if (!device || !secret || typeof b.proof !== 'string' || !/^[a-f0-9]{64}$/.test(b.proof)) {
+    return {ok: false, error: 'bad_request'};
+  }
+  return withLock_(function () {
+    var props = PropertiesService.getScriptProperties();
+    var config = props.getProperty('ADMIN_V1') || '';
+    if (!/^[a-f0-9]{32}:[a-f0-9]{64}$/.test(config)) return {ok: false, error: 'admin_disabled'};
+    var now = Date.now();
+    var attempts = JSON.parse(props.getProperty('ADMIN_FAILURES') || '[]').filter(function (a) {
+      return a.time > now - 3600000;
+    });
+    var id = sha256_(device);
+    if (attempts.length >= 20 || attempts.filter(function (a) {
+      return a.id === id && a.time > now - 900000;
+    }).length >= 5) return {ok: false, error: 'admin_wait'};
+    if (!same_(config.slice(33), sha256_(config.slice(0, 33) + b.proof))) {
+      attempts.push({id: id, time: now});
+      props.setProperty('ADMIN_FAILURES', JSON.stringify(attempts));
+      return {ok: false, error: 'admin_wrong'};
+    }
+    var sheet = devicesSheet_(), row = findRow_(sheet, device), hash = sha256_(secret);
+    if (row) {
+      var old = read_(sheet, row);
+      if (!same_(old.secretHash, hash)) return {ok: false, error: 'not_yours'};
+      var state = stateOf_(old.status);
+      if (state === 'revoked' || state === 'rejected') return {ok: false, error: 'admin_revoked'};
+      if (state === 'approved') return reply_(old);
+    }
+    var values = new Array(COLUMNS).fill('');
+    values[COL.device - 1] = device;
+    values[COL.secretHash - 1] = hash;
+    values[COL.name - 1] = 'Quản trị';
+    values[COL.phone - 1] = cell_(text_(b.platform, 80));
+    values[COL.app - 1] = cell_(text_(b.app, 20));
+    values[COL.note - 1] = 'Mở bằng mã quản trị';
+    values[COL.status - 1] = STATUS.approved;
+    values[COL.asked - 1] = values[COL.decided - 1] = new Date();
+    values[COL.token - 1] = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+    if (row) sheet.getRange(row, 1, 1, COLUMNS).setValues([values]);
+    else sheet.appendRow(values);
+    return reply_(read_(sheet, row || findRow_(sheet, device)));
+  });
 }

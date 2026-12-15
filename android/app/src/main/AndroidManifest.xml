@@ -38,6 +38,9 @@
         android:supportsRtl="false"
         android:theme="@style/Theme.MSTrans">
 
+        <activity android:name=".ui.AccountsActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|density"

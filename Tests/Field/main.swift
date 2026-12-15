@@ -176,6 +176,14 @@ let tagged = MentionDraft(taggedSource).resolved(with: "@Elena Smith I'd like to
 expect(tagged.prefix == "@Elena Smith " && tagged.body == "tôi muốn hỏi cái này", "only edit after the copied name")
 expect(tagged.deletionCount(current: taggedSource) == tagged.body.count &&
        tagged.deletionCount(current: taggedSource + "!") == nil, "recheck draft before deleting suffix")
+for out in ["@Elena Smith, I’d like to ask you something.", "@Elena Smith，想问你一件事。", "@Elena Smith: Hello"] {
+    let resolved = MentionDraft(taggedSource).resolved(with: out)
+    expect(resolved.prefix == "@Elena Smith " && !resolved.requiresManualInsertion, "allow punctuation after intact name")
+    let inserted = resolved.prefix + resolved.translatedBody(out)
+    expect(["@Elena Smith I’d like to ask you something.", "@Elena Smith 想问你一件事。", "@Elena Smith Hello"].contains(inserted), "no duplicated space, no lost initial")
+}
+expect(MentionDraft(taggedSource).resolved(with: "@Elena Smith, ").requiresManualInsertion, "no empty replacement")
+expect(MentionDraft(taggedSource).resolved(with: "@Elena, hi").requiresManualInsertion, "do not remove surname")
 let spacedTag = MentionDraft("@Elena Smith\u{00a0}Tôi muốn hỏi").resolved(with: "@Elena Smith I want to ask")
 expect(spacedTag.prefix == "@Elena Smith\u{00a0}" && spacedTag.body == "Tôi muốn hỏi", "keep the host separator")
 for bad in ["@Elena I would like to ask", "@Another Smith hello", "@Elena Smith @Sam hi", "@Elena Smith "] {

@@ -81,6 +81,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     }
     /// The field takes text as typed: an e-mail address, a link, a user name, a code or a number
     /// (`readFieldTraits`). Letters go in without Telex ("dd" in an address stayed "dd", not "đ").
+    private enum LoginField { case email, secret, other }
+    private var loginField: LoginField = .other
+    private var addresses: [String] = []
     private var plainTyping = false
     /// The field is for digits, and the keyboard opened on the number page for it.
     private var digitField = false
@@ -264,7 +267,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         refreshAccess()
         checkPasteboard(waitForTyping: false)
         // Setting up the network session takes a moment: not on the main thread as the keys appear.
-        if fullAccess, SharedStore.apiKey != nil {
+        if loginField == .other, fullAccess, SharedStore.apiKey != nil {
             warmedAt = CACurrentMediaTime()
             Self.store.async { Translator.warmUp() }
         }
@@ -358,8 +361,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         if let field = currentField {
             if field != fieldID { readFieldTraits(appearing: false) } else { readFieldKind() }
         }
+        updateLoginField()
         matchAppearance()
         fieldReported()
+        if loginField == .email { renderBar() }
         configureReturn()
     }
 
@@ -375,6 +380,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         let content: UITextContentType? = proxy.textContentType ?? nil
         let digitTypes: [UIKeyboardType] = [.numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad, .numbersAndPunctuation]
         let digitContent: [UITextContentType] = [.oneTimeCode, .creditCardNumber, .telephoneNumber]
+        updateLoginField(reload: appearing)
         plainTyping = fieldTakesTextAsTyped()
         TypingLog.hidesText = plainTyping
         let digits = digitTypes.contains(type) || content.map { digitContent.contains($0) } == true
@@ -403,6 +409,29 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         }
     }
 
+    private func loginKind() -> LoginField {
+        let proxy = textDocumentProxy
+        let content: UITextContentType? = proxy.textContentType ?? nil
+        if proxy.isSecureTextEntry == true || content == .password || content == .newPassword ||
+            content == .oneTimeCode || content == .creditCardNumber { return .secret }
+        if proxy.keyboardType == .emailAddress || content == .emailAddress || content == .username { return .email }
+        return .other
+    }
+
+    private func updateLoginField(reload: Bool = false) {
+        let kind = loginKind()
+        guard reload || kind != loginField else { return }
+        loginField = kind
+        addresses = kind == .email && fullAccess && Access.shared.active ? SharedStore.savedEmails : []
+        if kind != .other {
+            task?.cancel()
+            incomingTask?.cancel()
+            outgoing = nil
+            info = .idle
+        }
+        if !reload { mode = .normal }
+    }
+
     /// An e-mail address, a link, a user name, a code or a number: letters go in without Telex.
     private func fieldTakesTextAsTyped() -> Bool {
         let proxy = textDocumentProxy
@@ -412,7 +441,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         let plainTypes: [UIKeyboardType] = [.emailAddress, .URL, .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad]
         let plainContent: [UITextContentType] = [.emailAddress, .URL, .username, .password, .newPassword, .oneTimeCode,
                                                  .creditCardNumber, .telephoneNumber]
-        return plainTypes.contains(type) || content.map { plainContent.contains($0) } == true
+        return loginKind() != .other || plainTypes.contains(type) || content.map { plainContent.contains($0) } == true
     }
 
     /// Whether letters go in as typed, read again each time the field reports. A web page's fields
@@ -500,7 +529,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     /// wait for DNS and TLS again: an idle connection is closed after a while.
     private func keepWarm() {
         let now = CACurrentMediaTime()
-        guard fullAccess, now - lastKeyAt < 5, now - warmedAt > 40, SharedStore.apiKey != nil else { return }
+        guard loginField == .other, fullAccess, now - lastKeyAt < 5, now - warmedAt > 40, SharedStore.apiKey != nil else { return }
         warmedAt = now
         Self.store.async { Translator.warmUp() }
     }
@@ -557,6 +586,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         if !edits.isEmpty { editSentAt = now }
         scheduleCheck()
         edited()
+        if loginField == .email { renderBar() }
         // The whole key, the bar and Shift it updated included.
         let took = CACurrentMediaTime() - now
         TypingLog.add("\(Self.describe(action)) → \(edits.map(Self.describeEdit).joined()) | \(TypingLog.tail(composer.before ?? "?"))"
@@ -795,6 +825,22 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     private func renderBar() {
         TypingLog.mark("thanh dịch")
         bar.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if loginField != .other {
+            panel.isHidden = true
+            keyboard.isHidden = false
+            let matches = addresses.filter { LocalEmail.suffix($0, before: composer.before ?? "", after: "", selected: false) != nil }
+            if matches.isEmpty {
+                bar.addArrangedSubview(status(loginField == .email ? "Địa chỉ email" : "Nhập bảo mật", color: .secondaryLabel))
+            } else {
+                let (scroll, stack) = chipRow()
+                let field = currentField
+                for address in matches {
+                    stack.addArrangedSubview(pill(address) { [weak self] in self?.complete(address, field: field) })
+                }
+                bar.addArrangedSubview(scroll)
+            }
+            return
+        }
         switch mode {
         case .normal:
             bar.addArrangedSubview(logoButton())
@@ -881,6 +927,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
 
     /// Nothing to read, no line: the keyboard is just the bar and the keys.
     private var infoLineHeight: CGFloat {
+        if loginField != .other { return 0 }
         if case .idle = info { return 0 }
         return traitCollection.verticalSizeClass == .compact ? 26 : 30
     }
@@ -968,7 +1015,19 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         }
     }
 
-    private func languageChips() -> UIView {
+    private func complete(_ email: String, field: UUID?) {
+        guard field == currentField, loginKind() == .email, hasFullAccess, Access.shared.active,
+              SharedStore.savedEmails.contains(email) else { return }
+        let proxy = textDocumentProxy
+        let before = proxy.documentContextBeforeInput ?? (proxy.hasText ? nil : "")
+        guard let suffix = LocalEmail.suffix(email, before: before, after: proxy.documentContextAfterInput ?? "",
+                                             selected: proxy.selectedText?.isEmpty == false) else { return }
+        proxy.insertText(suffix)
+        composer.start(before: email, after: "", now: CACurrentMediaTime())
+        renderBar()
+    }
+
+    private func chipRow() -> (UIScrollView, UIStackView) {
         let scroll = UIScrollView()
         scroll.showsHorizontalScrollIndicator = false
         let stack = UIStackView()
@@ -984,6 +1043,13 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
             scroll.heightAnchor.constraint(equalToConstant: 36),
         ])
+        scroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        scroll.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return (scroll, stack)
+    }
+
+    private func languageChips() -> UIView {
+        let (scroll, stack) = chipRow()
         let options = [(Language.autoCode, "Tự động")] + Language.all.map { ($0.code, $0.label) }
         for (code, label) in options {
             let chip = pill(label, style: code == targetCode ? .primary : .plain) { [weak self] in
@@ -995,8 +1061,6 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             if code == targetCode { chip.accessibilityTraits.insert(.selected) }
             stack.addArrangedSubview(chip)
         }
-        scroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        scroll.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return scroll
     }
 
@@ -1257,6 +1321,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     // MARK: Translating the user's message
 
     private func readyKey() -> String? {
+        guard loginKind() == .other else { return nil }
         guard fullAccess else {
             mode = .failed(TranslateError.noFullAccess.errorDescription ?? "")
             return nil
@@ -1540,7 +1605,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
                 return
             }
             let prefix = job.draft.prefix
-            let inserted = prefix + String(translation.dropFirst(prefix.count))
+            let inserted = prefix + job.draft.translatedBody(translation)
             job.translation = inserted
             self.insertOutgoing(job, inserted, current: found)
         }
@@ -1772,6 +1837,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     /// done off the main thread, and not while the user is typing: the keys always come first.
     /// The change count and `hasStrings` never ask for paste permission; only reading the text does.
     private func checkPasteboard(waitForTyping: Bool) {
+        guard loginField == .other else { return }
         // Typing comes first: nothing is asked while keys are being pressed.
         if waitForTyping && CACurrentMediaTime() - lastKeyAt < 1.5 { return }
         guard fullAccess, !checkingPasteboard, SharedStore.apiKey != nil, Access.shared.active else { return }
@@ -1820,6 +1886,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     /// Translates the copied message, off the main thread so the keys stay responsive while iOS
     /// asks for paste permission.
     private func translateCopied(automatically: Bool = false) {
+        guard loginKind() == .other else { return }
         guard readyKey() != nil else { return }
         if case .panel = mode { mode = .normal }
         info = .incomingBusy

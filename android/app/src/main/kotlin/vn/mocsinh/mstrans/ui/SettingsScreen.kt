@@ -54,6 +54,11 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
         val y = scroll.scrollY
         body.removeAllViews()
         if (!Setup.status(activity).done) body.addView(setupSection())
+        body.addView(activity.section("Bàn phím", "Địa chỉ đã lưu sẽ hiện khi điền email. Mật khẩu chỉ mở sau khi xác thực trên máy.", listOf(
+            activity.row("Gmail và mật khẩu", null) {
+                activity.startActivity(android.content.Intent(activity, AccountsActivity::class.java))
+            },
+        )))
         body.addView(connectionsSection())
         body.addView(messagesSection())
         body.addView(screenSection())
@@ -221,6 +226,11 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
                         return@pill
                     }
                     setKey(service, typed)
+                    if (keyOf(service) != typed) {
+                        answer = false to "Không thể lưu key an toàn trên máy này."
+                        again()
+                        return@pill
+                    }
                     KeyCheck.forget(store, service)
                     checking = true
                     answer = null

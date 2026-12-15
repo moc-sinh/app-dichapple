@@ -13,6 +13,13 @@ class MentionDraftTest {
         assertEquals("@Elena Smith ", plan.prefix)
         assertEquals("tôi muốn hỏi cái này", plan.suffix)
         assertFalse(plan.stillMatches(original + "!"))
+        for ((out, expected) in listOf("@Elena Smith, Hello" to "Hello", "@Elena Smith，你好" to "你好")) {
+            val parsed = MentionDraft.read(original).resolved(out)
+            assertEquals("@Elena Smith ", parsed.prefix)
+            assertEquals(expected, parsed.translatedBody(out))
+        }
+        assertFalse(MentionDraft.read(original).resolved("@Elena Smith, ").canReplace)
+        assertFalse(MentionDraft.read(original).resolved("@Elena, hi").canReplace)
         val spaced = MentionDraft.read("@Elena Smith\u00a0Tôi muốn hỏi").resolved("@Elena Smith I want to ask")
         assertEquals("@Elena Smith\u00a0", spaced.prefix)
         assertEquals("Tôi muốn hỏi", spaced.suffix)

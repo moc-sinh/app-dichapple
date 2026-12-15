@@ -19,9 +19,14 @@ import java.io.File
 
 /** Settings on the phone: one SharedPreferences file, read by the app and the keyboard (same process). */
 class PreferenceStore(private val prefs: SharedPreferences) : KeyValueStore {
-    override fun get(key: String): String? = prefs.getString(key, null)
+    val secrets = DeviceSecrets(prefs)
+    override fun get(key: String): String? = if (secrets.protects(key)) secrets.read(key) else prefs.getString(key, null)
 
     override fun set(key: String, value: String?) {
+        if (secrets.protects(key)) {
+            secrets.write(key, value)
+            return
+        }
         prefs.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
     }
 }
@@ -45,6 +50,7 @@ class MSTransApp : Application() {
     override fun onCreate() {
         super.onCreate()
         store = PreferenceStore(getSharedPreferences("mstrans", Context.MODE_PRIVATE))
+        store.secrets.migrate()
         settings = Settings(store)
         useSystemLanguageDetection()
     }

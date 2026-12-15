@@ -29,7 +29,7 @@ protocol KeyboardLayoutViewDelegate: AnyObject {
 final class KeyboardLayoutView: UIView {
     enum Shift { case off, once, locked }
 
-    private enum Page { case letters, numbers, symbols }
+    private enum Page { case letters, numbers, symbols, pad }
     private enum Kind: Equatable { case char(String), shift, delete, page(Page), space, ret, globe }
 
     private final class Key {
@@ -264,9 +264,9 @@ final class KeyboardLayoutView: UIView {
 
     /// The number page, as the keyboard opens on a field for digits (a code, a phone number).
     func showNumbers() {
-        guard page != .numbers else { return }
+        guard page != .pad else { return }
         if page == .letters { capsLock = shift == .locked }
-        page = .numbers
+        page = .pad
         shift = .off
         showPage()
     }
@@ -279,12 +279,20 @@ final class KeyboardLayoutView: UIView {
     private func rowKinds(_ page: Page) -> [[Kind]] {
         func chars(_ s: String) -> [Kind] { s.map { .char(String($0)) } }
         let other: Page = page == .letters ? .numbers : .letters
-        let bottom: [Kind] = showsGlobe ? [.page(other), .globe, .space, .ret] : [.page(other), .space, .ret]
+        var bottom: [Kind] = [.page(other)]
+        if showsGlobe { bottom.append(.globe) }
+        if page != .letters { bottom.append(.page(.pad)) }
+        bottom += [.space, .ret]
         switch page {
         case .letters:
             return [chars("qwertyuiop"), chars("asdfghjkl"), [.shift] + chars("zxcvbnm") + [.delete], bottom]
         case .numbers:
             return [chars("1234567890"), chars("-/:;()₫&@\""), [.page(.symbols)] + chars(".,?!'") + [.delete], bottom]
+        case .pad:
+            var last: [Kind] = [.page(.letters)]
+            if showsGlobe { last.append(.globe) }
+            last += [.page(.numbers), .char(","), .char("0"), .char("."), .char("="), .ret]
+            return [chars("+123%"), chars("-456/"), chars("*789") + [.delete], last]
         case .symbols:
             return [chars("[]{}#%^*+="), chars("_\\|~<>€£¥•"), [.page(.numbers)] + chars(".,?!'") + [.delete], bottom]
         }
@@ -422,9 +430,14 @@ final class KeyboardLayoutView: UIView {
             key.icon.image = UIImage(systemName: "delete.left", withConfiguration: Self.iconConfig)
             cap.accessibilityLabel = "Xóa"
         case .page(let p):
-            key.label.text = p == .letters ? "ABC" : (p == .numbers ? "123" : "#+=")
+            switch p {
+            case .letters: key.label.text = "ABC"
+            case .numbers: key.label.text = page == .pad ? "!?#" : "123"
+            case .symbols: key.label.text = "#+="
+            case .pad: key.label.text = "Số"
+            }
             key.label.font = .systemFont(ofSize: 16)
-            cap.accessibilityLabel = p == .letters ? "Chữ cái" : (p == .numbers ? "Số" : "Ký hiệu")
+            cap.accessibilityLabel = p == .letters ? "Chữ cái" : (p == .pad ? "Bàn phím số" : "Số và ký hiệu")
         case .space:
             key.label.text = "dấu cách"
             key.label.font = .systemFont(ofSize: 16)
@@ -504,6 +517,22 @@ final class KeyboardLayoutView: UIView {
                            gap g: CGFloat, side: CGFloat, width w: CGFloat) -> [CGRect] {
         func rect(_ x: CGFloat, _ width: CGFloat) -> CGRect { CGRect(x: x, y: y, width: width, height: height) }
 
+        if page == .pad {
+            let available = w - 2 * side - CGFloat(row.count - 1) * g
+            var x = side
+            return row.indices.map { i in
+                let fraction: CGFloat
+                if r == 3 && showsGlobe {
+                    fraction = [0.11, 0.10, 0.10, 0.08, 0.22, 0.10, 0.12, 0.17][i]
+                } else if r == 3 {
+                    fraction = i == 3 ? 0.22 : 0.13
+                } else {
+                    fraction = i == 0 || i == 4 ? 0.155 : 0.23
+                }
+                defer { x += available * fraction + g }
+                return rect(x, available * fraction)
+            }
+        }
         switch r {
         case 0, 1:
             let n = CGFloat(row.count)
@@ -531,10 +560,10 @@ final class KeyboardLayoutView: UIView {
             frames.append(rect(w - side - edge, edge))
             return frames
         default:
-            let pageWidth = (u * 2.35 + g).rounded()
+            let pageWidth = (u * (page == .letters ? 2.35 : 1.6) + g).rounded()
             let returnWidth = (u * 2.6 + g).rounded()
             let globeWidth = (u * 1.25).rounded()
-            let fixed = pageWidth + returnWidth + (showsGlobe ? globeWidth + g : 0) + 2 * g
+            let fixed = pageWidth + (page == .letters ? 0 : pageWidth + g) + returnWidth + (showsGlobe ? globeWidth + g : 0) + 2 * g
             var x = side
             return row.map { key in
                 let keyWidth: CGFloat
@@ -596,7 +625,8 @@ final class KeyboardLayoutView: UIView {
 
     private func applyReturn() {
         for key in keys where key.kind == .ret {
-            if key.label.text != returnTitle { key.label.text = returnTitle }
+            let title = page == .pad ? "↵" : returnTitle
+            if key.label.text != title { key.label.text = title }
             key.label.textColor = returnProminent && returnEnabled ? .white : (returnEnabled ? .label : .tertiaryLabel)
             key.cap.backgroundColor = color(for: key, pressed: false)
             key.cap.accessibilityLabel = returnTitle

@@ -9,6 +9,10 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 import java.io.IOException
 import java.security.SecureRandom
 import java.util.Base64
@@ -85,6 +89,26 @@ class Access(
     /** The last answer is older than `maxAgeMs` (or there is none): time to ask again. */
     fun due(maxAgeMs: Long): Boolean = configured && clock() - checked !in 0..<maxAgeMs
 
+    suspend fun admin(code: String, platform: String, app: String): Answer {
+        if (!Regex("[0-9]{7}").matches(code)) return Answer.Failed("Nhập đủ 7 số.")
+        val proof = withContext(Dispatchers.Default) {
+            val spec = PBEKeySpec(code.toCharArray(), "MSTrans.admin.v1".toByteArray(), 210_000, 256)
+            try {
+                SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+                    .joinToString("") { "%02x".format(it) }
+            } finally { spec.clearPassword() }
+        }
+        val (device, secret) = identity()
+        return call(buildJsonObject {
+            put("action", "admin")
+            put("device", device)
+            put("secret", secret)
+            put("proof", proof)
+            put("platform", platform)
+            put("app", app)
+        })
+    }
+
     /** Asks for access: a code goes to `email`. Asked again, a new code goes. */
     suspend fun request(name: String, email: String, platform: String, app: String): Answer {
         val (device, secret) = identity()
@@ -148,6 +172,7 @@ class Access(
             .url(url)
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
+        val generation = synchronized(store) { approvalGeneration }
         // Apps Script answers a POST by sending the app to the answer's address (a redirect, followed).
         val (status, text) = try {
             client.newCall(request).text()
@@ -162,6 +187,16 @@ class Access(
                 else "Máy chủ cấp quyền đang lỗi ($status). Thử lại sau.",
             )
         }
+        synchronized(store) {
+            if (body["action"].str() == "status" && generation != approvalGeneration) return Answer.Ok(state)
+            if (body["action"].str() == "admin" && json["ok"].bool() == true && json["status"].str() == "approved") {
+                approvalGeneration++
+            }
+            return applyReply(json)
+        }
+    }
+
+    private fun applyReply(json: JsonObject): Answer {
         if (json["ok"].bool() != true) {
             val error = json["error"].str().orEmpty()
             if (error == "not_yours") {
@@ -200,10 +235,16 @@ class Access(
     }
 
     companion object {
+        // Every access check in the app and keyboard shares the same store.
+        private var approvalGeneration = 0L
         const val DAY_MS = 24L * 60 * 60 * 1000
         private const val CLOCK_SLACK_MS = 10L * 60 * 1000
 
         fun message(error: String, left: Int? = null): String = when (error) {
+            "admin_wrong" -> "Mã quản trị chưa đúng."
+            "admin_wait" -> "Đã thử quá nhiều lần. Thử lại sau 15 phút đến một giờ."
+            "admin_disabled" -> "Chưa bật mã quản trị."
+            "admin_revoked" -> "Máy này đã bị từ chối hoặc thu hồi quyền."
             "bad_email" -> "Email chưa đúng. Kiểm tra lại."
             "bad_name" -> "Nhập tên của bạn."
             "too_many" -> "Đã xin quá nhiều lần. Thử lại sau một giờ."

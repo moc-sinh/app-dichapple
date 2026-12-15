@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CommonCrypto)
+import CommonCrypto
+#endif
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -58,7 +61,7 @@ final class Access: @unchecked Sendable {
     private let clock: () -> Date
     private let transport: Transport
     private let answerLock = NSLock()
-    private var lastInviteApproval = UUID()
+    private var lastDirectApproval = UUID()
 
     init(defaults: UserDefaults = SharedStore.defaults, url: String = Access.builtInURL,
          clock: @escaping () -> Date = { Date() }, transport: @escaping Transport = Access.send) {
@@ -108,6 +111,21 @@ final class Access: @unchecked Sendable {
         let age = clock().timeIntervalSince(checked)
         return !(age >= 0 && age < maxAge)
     }
+
+    #if canImport(CommonCrypto)
+    func admin(code: String, platform: String, app: String) async -> Answer {
+        guard code.count == 7, code.allSatisfy({ $0.isASCII && $0.isNumber }) else { return .failed("Nhập đủ 7 số.") }
+        let salt = Array("MSTrans.admin.v1".utf8)
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let result = CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), code, 7, salt, salt.count,
+                                         CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), 210_000, &bytes, 32)
+        guard result == kCCSuccess else { return .failed("Không kiểm tra được mã.") }
+        let (device, secret) = identity()
+        return await call(["action": "admin", "device": device, "secret": secret,
+                           "proof": bytes.map { String(format: "%02x", $0) }.joined(),
+                           "platform": platform, "app": app])
+    }
+    #endif
 
     /// Asks for access: a code goes to `email`. Asked again, a new code goes.
     func request(name: String, email: String, platform: String, app: String) async -> Answer {
@@ -179,7 +197,7 @@ final class Access: @unchecked Sendable {
     /// data (some installers leave the App Group out): copied in the app, pasted in the keyboard,
     /// which then asks the server itself.
     var handover: String? {
-        guard let device = defaults.string(forKey: Key.device), let secret = defaults.string(forKey: Key.secret) else { return nil }
+        guard let device = defaults.string(forKey: Key.device), let secret = SharedStore.readSecret(Key.secret, from: defaults) else { return nil }
         return Self.handoverPrefix + device + ":" + secret
     }
 
@@ -197,7 +215,7 @@ final class Access: @unchecked Sendable {
               parts.allSatisfy({ $0.allSatisfy { allowed.contains($0) } }) else { return false }
         if defaults.string(forKey: Key.device) != String(parts[0]) { reset() }
         defaults.set(String(parts[0]), forKey: Key.device)
-        defaults.set(String(parts[1]), forKey: Key.secret)
+        guard SharedStore.writeSecret(String(parts[1]), for: Key.secret, in: defaults) else { return false }
         return true
     }
 
@@ -216,6 +234,10 @@ final class Access: @unchecked Sendable {
 
     static func message(_ error: String, left: Int? = nil, devices: Int? = nil) -> String {
         switch error {
+        case "admin_wrong": return "Mã quản trị chưa đúng."
+        case "admin_wait": return "Đã thử quá nhiều lần. Thử lại sau 15 phút đến một giờ."
+        case "admin_disabled": return "Chưa bật mã quản trị."
+        case "admin_revoked": return "Máy này đã bị từ chối hoặc thu hồi quyền."
         case "bad_email": return "Email chưa đúng. Kiểm tra lại."
         case "bad_name": return "Nhập tên của bạn."
         case "too_many": return "Đã xin quá nhiều lần. Thử lại sau một giờ."
@@ -253,12 +275,12 @@ final class Access: @unchecked Sendable {
             defaults.set(made, forKey: Key.device)
             return made
         }()
-        let secret = defaults.string(forKey: Key.secret) ?? {
+        let secret = SharedStore.readSecret(Key.secret, from: defaults) ?? {
             var random = SystemRandomNumberGenerator()
             let bytes = (0..<32).map { _ in UInt8.random(in: .min ... .max, using: &random) }
             let made = Data(bytes).base64EncodedString()
                 .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-            defaults.set(made, forKey: Key.secret)
+            SharedStore.writeSecret(made, for: Key.secret, in: defaults)
             return made
         }()
         return (device, secret)
@@ -273,7 +295,7 @@ final class Access: @unchecked Sendable {
         // Apps Script answers a POST by sending the app to the answer's address (a redirect, followed).
         let data: Data, status: Int
         let isInvite = body["action"] == "redeem"
-        let approvalAtSend = answerLock.withLock { lastInviteApproval }
+        let approvalAtSend = answerLock.withLock { lastDirectApproval }
         do {
             (data, status) = try await transport(request)
         } catch {
@@ -287,13 +309,13 @@ final class Access: @unchecked Sendable {
         }
         return answerLock.withLock {
             // A status check that overlapped an invitation must not overwrite the new approval.
-            if body["action"] == "status" && approvalAtSend != lastInviteApproval { return .ok(state) }
+            if body["action"] == "status" && approvalAtSend != lastDirectApproval { return .ok(state) }
             guard Self.bool(json["ok"]) == true else {
                 let error = json["error"] as? String ?? ""
                 if error == "not_yours" {
                     // Another phone's id (a copy of this one's data): this one asks anew under its own.
                     defaults.removeObject(forKey: Key.device)
-                    defaults.removeObject(forKey: Key.secret)
+                    SharedStore.writeSecret(nil, for: Key.secret, in: defaults)
                     reset()
                 }
                 if isInvite && error == "bad_request" {
@@ -302,7 +324,7 @@ final class Access: @unchecked Sendable {
                 return .failed(Self.message(error, left: Self.int(json["left"]), devices: Self.int(json["devices"])))
             }
             let state = State(rawValue: json["status"] as? String ?? "") ?? .none
-            if isInvite && state == .approved { lastInviteApproval = UUID() }
+            if (isInvite || body["action"] == "admin") && state == .approved { lastDirectApproval = UUID() }
             set(state, json)
             return .ok(state)
         }
@@ -321,12 +343,12 @@ final class Access: @unchecked Sendable {
             for (name, key) in [("openai", SharedStore.Key.ownerApiKey), ("soniox", SharedStore.Key.ownerSonioxKey),
                                 ("google", SharedStore.Key.ownerGoogleKey)] {
                 let value = (keys?[name] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if value.isEmpty { defaults.removeObject(forKey: key) } else { defaults.set(value, forKey: key) }
+                SharedStore.writeSecret(value.isEmpty ? nil : value, for: key, in: defaults)
             }
         } else if state != .approved {
             defaults.removeObject(forKey: Key.until)
             for key in [SharedStore.Key.ownerApiKey, SharedStore.Key.ownerSonioxKey, SharedStore.Key.ownerGoogleKey] {
-                defaults.removeObject(forKey: key)
+                SharedStore.writeSecret(nil, for: key, in: defaults)
             }
         }
     }
