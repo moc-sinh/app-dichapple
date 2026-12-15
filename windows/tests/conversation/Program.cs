@@ -17,6 +17,7 @@ var tests = new (string Name, Func<Task> Run)[]
 	("Cancelled: what was still being recognised is let go of, nothing late is shown or read", Meetings.CancelLetsGo),
 	("The microphone fails: listening stops, the reason is shown", Meetings.MicrophoneFails),
 	("Dịch liền: a quiet room is not sent; a caption becomes a sentence translated again by GPT and read", Meetings.LiveMeeting),
+	("Soniox: stop before first PCM does not submit an empty recording", Meetings.SonioxEmpty),
 	("Soniox: the room's sentence with its translation; stopping settles the last words", Meetings.SonioxMeeting),
 	("Soniox alone: four speakers over 24 turns, late translations and a complete stop drain", Meetings.SonioxFourSpeakers),
 	("Tiếng máy tính: a call is heard while the computer reads; the user's turn is the microphone's, and needs one", Meetings.ComputerSound),
@@ -157,6 +158,17 @@ static class Meetings
 		await Until(() => room.Sent.Contains(LiveEvent.CloseMessage), "the session closed on stop");
 	}
 
+	public static async Task SonioxEmpty()
+	{
+		using var meeting = new Harness(soniox: true);
+		meeting.Set(o => o with { Engine = ConversationEngine.Soniox, PartnerCode = "zh" });
+		Check(await meeting.Start(), "started");
+		var room = await meeting.Socket(text => text.Contains("enable_speaker_diarization"));
+		meeting.Do(m => m.Stop());
+		await Until(() => !meeting.State.Settling || room.Sent.Contains(""), "stop completes");
+		Check(!room.Sent.Contains(""), "no recording to drain");
+	}
+
 	public static async Task SonioxMeeting()
 	{
 		using var meeting = new Harness(soniox: true);
@@ -168,6 +180,7 @@ static class Meetings
 		var sound = new Sound();
 		meeting.Audio.Feed(sound.Speech(1.0));
 		await Until(() => room.BinaryCount > 0, "the room's sound sent");
+		Check(meeting.Sockets.Count == 1, "listen only: no empty Tôi nói stream");
 		room.Feed("{\"tokens\":[{\"text\":\"" + Question + "\",\"is_final\":true,\"language\":\"zh\",\"speaker\":\"1\",\"start_ms\":0,\"end_ms\":900}," +
 			"{\"text\":\"Giá này là bao nhiêu?\",\"is_final\":true,\"language\":\"vi\",\"translation_status\":\"translation\"}," +
 			"{\"text\":\"<end>\",\"is_final\":true}],\"final_audio_proc_ms\":1000,\"total_audio_proc_ms\":1000}");
@@ -187,6 +200,8 @@ static class Meetings
 		meeting.Set(o => o with { Engine = ConversationEngine.Soniox, PartnerCode = "zh", ReadAloud = false });
 		Check(await meeting.Start(), "Soniox-only meeting starts without OpenAI");
 		ScriptSocket room = await meeting.Socket(first => first.Contains("\"target_language\":\"vi\""));
+		meeting.Audio.Feed(new Sound().Speech(1.0));
+		await Until(() => room.BinaryCount > 0, "room receives real PCM before stop");
 		static string Spoken(int turn, string speaker) => System.Text.Json.JsonSerializer.Serialize(new { tokens = new[] { new { text = "Order " + turn, is_final = true, language = turn % 2 == 0 ? "en" : "zh", speaker, start_ms = turn * 1000, end_ms = turn * 1000 + 500 } } });
 		static string Translated(int turn, string speaker, bool final = true) => System.Text.Json.JsonSerializer.Serialize(new { tokens = new[] { new { text = "Đơn " + turn, is_final = final, language = "vi", source_language = turn % 2 == 0 ? "en" : "zh", speaker, translation_status = "translation" } } });
 		for (int turn = 0; turn < 24; turn++)

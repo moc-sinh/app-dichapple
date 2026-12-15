@@ -930,7 +930,7 @@ final class ConversationModel {
                 try? await Task.sleep(nanoseconds: UInt64((Self.mineTail + 0.05) * 1_000_000_000))
                 guard self.running, !self.talking else { return }
                 self.myVoice.ended(at: self.trails[true]?.end ?? 0)
-                if self.sonioxToPartner === session { session?.finalize() }
+                if self.sonioxToPartner === session, (self.sonioxSent[false] ?? 0) > 0 { session?.finalize() }
             }
         }
         talking = down
@@ -1552,7 +1552,13 @@ final class ConversationModel {
         guard draining else { return }
         drained = []
         for (fromOthers, session) in [(true, sonioxToVietnamese), (false, sonioxToPartner)] {
-            if let session, session.isOpen { session.close() } else { drained.insert(fromOthers) }
+            // End-of-audio on a stream with no PCM is rejected by Soniox.
+            if let session, session.isOpen, (sonioxSent[fromOthers] ?? 0) > 0 {
+                session.close()
+            } else {
+                session?.cancel()
+                drained.insert(fromOthers)
+            }
         }
         drainTask?.cancel()
         drainTask = Task { [weak self] in
@@ -1882,7 +1888,7 @@ final class ConversationModel {
         sonioxLags = SonioxLags(since: Self.now)
         roomSpeechAt = .distantPast
         sonioxToVietnamese = makeSoniox(target: Language.vietnamese.code)
-        openSonioxPartner()
+        // Start the other stream only on the first push-to-talk turn.
     }
 
     /// Everything the others say is translated into Vietnamese; the user's words into the partners'

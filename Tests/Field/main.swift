@@ -171,6 +171,19 @@ expect(FieldEraser.leftover(found: "abc\nxyz", inserted: "xyz") == "abc\nxyz", "
 expect(FieldEraser.leftover(found: "xyz\n", inserted: "xyz") == nil, "same text with a line break")
 expect(FieldEraser.leftover(found: "Xyz", inserted: "xyz") == nil, "changed by the app")
 
+let taggedSource = "@Elena Smith tôi muốn hỏi cái này"
+let tagged = MentionDraft(taggedSource).resolved(with: "@Elena Smith I'd like to ask about this.")
+expect(tagged.prefix == "@Elena Smith " && tagged.body == "tôi muốn hỏi cái này", "only edit after the copied name")
+expect(tagged.deletionCount(current: taggedSource) == tagged.body.count &&
+       tagged.deletionCount(current: taggedSource + "!") == nil, "recheck draft before deleting suffix")
+let spacedTag = MentionDraft("@Elena Smith\u{00a0}Tôi muốn hỏi").resolved(with: "@Elena Smith I want to ask")
+expect(spacedTag.prefix == "@Elena Smith\u{00a0}" && spacedTag.body == "Tôi muốn hỏi", "keep the host separator")
+for bad in ["@Elena I would like to ask", "@Another Smith hello", "@Elena Smith @Sam hi", "@Elena Smith "] {
+    expect(MentionDraft(taggedSource).resolved(with: bad).requiresManualInsertion, "keep ambiguous names")
+}
+expect(MentionDraft("@Elena Smith tôi hỏi @Thu").resolved(with: "@Elena Smith ask @Thu").requiresManualInsertion,
+       "do not delete another tag")
+
 // Native mentions must stay attached to the host field: only the suffix is deleted, including on
 // undo. The fake field flags any deletion that reaches its protected rich-text prefix.
 for prefix in ["@Nguyễn Văn An\u{2005}", "@王总\u{2005} ", "@Alice 👩🏽‍💻\u{2005}@Bình\u{2005} ",

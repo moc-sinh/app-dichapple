@@ -59,7 +59,11 @@ public static class MentionText
 		foreach (Match match in translatedAnchors)
 		{
 			int run = 0;
-			while (start + run < draft.Length && match.Index + run < translation.Length && draft[start + run] == translation[match.Index + run])
+			while (start + run < draft.Length && match.Index + run < translation.Length && draft[start + run] switch
+				{
+					' ' or '\u00A0' => translation[match.Index + run] is ' ' or '\u00A0',
+					var c => c == translation[match.Index + run]
+				})
 			{
 				run++;
 			}
@@ -88,7 +92,12 @@ public static class MentionText
 		string afterSpace = tail.TrimStart(' ', '\t', ' ');
 		string kept = draft.Substring(start, length);
 		string keptWithoutSpace = kept.TrimEnd(' ', '\t', ' ');
-		if (afterSpace.Length > 0 && (char.IsUpper(afterSpace[0]) || CharUnicodeInfo.GetUnicodeCategory(afterSpace[0]) == UnicodeCategory.OtherLetter) && keptWithoutSpace.Length > 0 &&
+		// A capitalized first-person sentence is common after a copied tag.
+		bool sentence = kept.Length > keptWithoutSpace.Length &&
+			(afterSpace.StartsWith("Tôi ", System.StringComparison.Ordinal) ||
+			 afterSpace.StartsWith("Chúng tôi ", System.StringComparison.Ordinal) ||
+			 afterSpace.StartsWith("Mình ", System.StringComparison.Ordinal));
+		if (!sentence && afterSpace.Length > 0 && (char.IsUpper(afterSpace[0]) || CharUnicodeInfo.GetUnicodeCategory(afterSpace[0]) == UnicodeCategory.OtherLetter) && keptWithoutSpace.Length > 0 &&
 			IsWord(keptWithoutSpace[^1]) && (char.IsWhiteSpace(tail.Length > 0 ? tail[0] : '\0') || kept.Length != keptWithoutSpace.Length))
 		{
 			return null;

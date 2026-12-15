@@ -730,7 +730,7 @@ public sealed partial class ConversationModel : IDisposable
 				await Delay(MineTail + 50, token);
 				if (!_running || _talking) return;
 				_myVoice.Ended(Trail(true)?.End ?? 0.0);
-				if (_sonioxToPartner == session) session?.Settle();
+				if (_sonioxToPartner == session && Sent(false) > 0) session?.Settle();
 			});
 		}
 		_talking = down;

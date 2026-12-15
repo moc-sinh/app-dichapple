@@ -153,6 +153,10 @@ static class P
 
 	static void Mentions()
 	{
+		Check(MentionText.PlanFor("@Elena Smith Tôi muốn hỏi", "@Elena Smith I'd like to ask") is { Kept: "@Elena Smith ", Tail: "Tôi muốn hỏi", NewTail: "I'd like to ask", Lost: 0 },
+			"copied name followed by a capitalized Vietnamese sentence");
+		Check(MentionText.PlanFor("@Elena Smith\u00a0tôi muốn hỏi", "@Elena Smith I'd like to ask") is { Kept: "@Elena Smith\u00a0", Tail: "tôi muốn hỏi", NewTail: "I'd like to ask", Lost: 0 },
+			"host NBSP belongs to the original tag even when the translation has a normal space");
 		Check(MentionText.SelfTest(), "mentions: whole names, punctuation, Unicode and emails");
 		Check(MentionText.HasMention("@👩‍💼 Alice, gửi giúp tôi") && MentionText.HasMention("@🌸Lan gửi giúp tôi") && MentionText.HasMention("\uFFFC gửi giúp tôi") && !MentionText.HasMention("alice@example.com"),
 			"mentions: emoji names and opaque native objects cannot bypass protected replacement");

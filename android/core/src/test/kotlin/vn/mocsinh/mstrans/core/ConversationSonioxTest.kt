@@ -181,16 +181,18 @@ class ConversationSonioxTest {
             translate = { _, _, _, _, _, _ -> error("No OpenAI request needed") },
             speak = { _, _, _, _, _ -> ByteArray(0) }, warmUp = {},
         )
-        val model = ConversationModel(settings, MemoryStore(), FakeAudio(), MeetingStore(folder), scope, services)
+        val audio = FakeAudio()
+        val model = ConversationModel(settings, MemoryStore(), audio, MeetingStore(folder), scope, services)
         model.engine = ConversationModel.Engine.SONIOX
         model.readAloud = false
         model.partnerCode = "zh"
         model.sonioxUrl = server.url("/").toString().replaceFirst("http", "ws")
         try {
             model.start()
-            waitFor("two sessions") { stand.sockets.size == 2 }
+            waitFor("room connected") { "vi" in stand.sockets.keys }
             val room = stand.sockets["vi"]!!
-            val partner = stand.sockets["zh"]!!
+            repeat(5) { audio.onSamples!!.invoke(ShortArray(2400)) }
+            waitFor("room audio") { (stand.sound[room] ?: 0) > 0 }
             room.say(word("We can ship on Friday.", "1", "en"), word("这个价格还没有确定。", "2"),
                 word("Please confirm the quantity.", "3", "en"), word("我们下周一再确认。", "4"))
             waitFor("four separate speakers") { model.entries.size == 4 }
@@ -201,10 +203,10 @@ class ConversationSonioxTest {
             assertEquals(3, model.meeting.lines.size, "a late update replaces the saved line instead of duplicating it")
             assertEquals("Chúng tôi có thể gửi vào thứ Sáu.", model.meeting.lines.first().translation)
             model.stop()
-            waitFor("end of audio") { room in stand.emptied && partner in stand.emptied }
+            waitFor("end of audio") { room in stand.emptied }
+            assertEquals(setOf("vi"), stand.sockets.keys, "no unused push-to-talk stream")
             room.send("""{"finished":true}""")
-            partner.send("""{"finished":true}""")
-            waitFor("drained") { room in stand.closed && partner in stand.closed }
+            waitFor("drained") { room in stand.closed }
             assertEquals(4, model.meeting.lines.size)
             assertEquals(4, model.entries.size)
             assertTrue(model.entries.all { it.state == State.Done })
@@ -258,19 +260,12 @@ class ConversationSonioxTest {
         assertTrue(model.running, "listening")
         assertEquals(listOf(false), audio.echo, "Soniox in Chỉ chữ: no echo cancelling, the microphone hears far voices")
         assertTrue(warmUps >= 1, "OpenAI's connection is opened as listening starts")
-        waitFor("both Soniox sessions") { stand.sockets.size == 2 }
+        waitFor("room connected") { "vi" in stand.sockets.keys }
         val room = stand.sockets["vi"]!!
-        val partner = stand.sockets["zh"]!!
         val config = stand.configs["vi"]!!
         assertTrue(config["enable_speaker_diarization"]!!.jsonPrimitive.boolean, "the room's session tells speakers apart")
         assertTrue(config["context"].toString().contains("\"topic\"") && config["context"].toString().contains("báo giá máy CNC") &&
             config["context"].toString().contains("Minh, mua hàng máy CNC"), "Soniox is told the topic and who the user is: ${config["context"]}")
-        assertTrue(config["context"].toString().contains("""{"source":"冻品","target":"hàng đông lạnh"}""") &&
-            config["context"].toString().contains("\"domain\"") &&
-            stand.configs["zh"]!!["context"].toString().contains("""{"source":"sầu riêng","target":"榴莲"}"""),
-            "the trade's terms go to both sessions, in the partners' Chinese")
-        assertFalse(stand.configs["zh"]!!.containsKey("enable_speaker_diarization"), "the user's turn is one person")
-
         // Three seconds of the room's sound go to Soniox (all of it, quiet too).
         val tenth = ShortArray(2_400)
         repeat(30) { audio.onSamples!!.invoke(tenth) }
@@ -384,6 +379,14 @@ class ConversationSonioxTest {
         room.say(word("交货期多长？", "1"))
         waitFor("the partner's question") { model.entries.last().text == "交货期多长？" }
         model.talk(true)
+        waitFor("push-to-talk connected") { "zh" in stand.sockets.keys }
+        val partner = stand.sockets["zh"]!!
+        assertTrue(config["context"].toString().contains("""{"source":"冻品","target":"hàng đông lạnh"}""") &&
+            config["context"].toString().contains("\"domain\"") &&
+            stand.configs["zh"]!!["context"].toString().contains("""{"source":"sầu riêng","target":"榴莲"}"""),
+            "the trade's terms go to both sessions, in the partners' Chinese")
+        assertFalse(stand.configs["zh"]!!.containsKey("enable_speaker_diarization"), "the user's turn is one person")
+
         assertEquals(State.Translating, model.entries.last { it.text == "交货期多长？" }.state, "the partner's question goes to GPT as the user begins")
         val roomBefore = stand.sound[room] ?: 0
         repeat(15) { audio.onSamples!!.invoke(tenth) }
@@ -538,9 +541,8 @@ class ConversationSonioxTest {
         model.voice = ConversationModel.PHONE_VOICE
         model.sonioxUrl = server.url("/").toString().replaceFirst("http", "ws")
         model.start()
-        waitFor("both Soniox sessions") { stand.sockets.size == 2 }
+        waitFor("room connected") { "vi" in stand.sockets.keys }
         val room = stand.sockets["vi"]!!
-        val partner = stand.sockets["zh"]!!
         val tenth = ShortArray(2_400)
         suspend fun feed(tenths: Int) = repeat(tenths) {
             audio.onSamples!!.invoke(tenth)
@@ -631,10 +633,9 @@ class ConversationSonioxTest {
 
         model.stop()
         room.say(mark("<fin>"))
-        partner.say(mark("<fin>"))
         room.send("""{"finished":true}""")
-        partner.send("""{"finished":true}""")
-        waitFor("the sessions close") { room in stand.closed && partner in stand.closed }
+        waitFor("room closes") { room in stand.closed }
+        assertEquals(setOf("vi"), stand.sockets.keys)
         server.shutdown()
         folder.deleteRecursively()
         Unit
@@ -673,15 +674,16 @@ class ConversationSonioxTest {
         model.voice = ConversationModel.PHONE_VOICE
         model.sonioxUrl = server.url("/").toString().replaceFirst("http", "ws")
         model.start()
-        waitFor("both Soniox sessions") { stand.sockets.size == 2 }
+        waitFor("room connected") { "vi" in stand.sockets.keys }
         val room = stand.sockets["vi"]!!
-        val partner = stand.sockets["zh"]!!
         val tenth = ShortArray(2_400)
 
         // A partner asks; the user answers, and the partner says something more meanwhile.
         room.say(word("交货期多长？", "1"))
         waitFor("the partner's question") { model.entries.lastOrNull()?.text == "交货期多长？" }
         model.talk(true)
+        waitFor("push-to-talk connected") { "zh" in stand.sockets.keys }
+        val partner = stand.sockets["zh"]!!
         repeat(5) {
             audio.onSamples!!.invoke(tenth)
             delay(100)

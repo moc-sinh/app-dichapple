@@ -1371,7 +1371,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     /// A Dịch under way: the text sent to be translated, and what has come back of it.
     @MainActor private final class Outgoing {
         let text: String
-        let draft: MentionDraft
+        var draft: MentionDraft
         let target: Language
         let field: UUID?
         let tapped: CFTimeInterval
@@ -1518,6 +1518,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             return
         }
         job.replacing = true
+        job.draft = job.draft.resolved(with: translation)
         if job.draft.requiresManualInsertion {
             outgoing = nil
             showPanel("Bản dịch · giữ thẻ @",
@@ -1538,7 +1539,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
                 self.mode = .failed("Nội dung hoặc ô nhập đã thay đổi. Bấm Dịch lại.")
                 return
             }
-            self.insertOutgoing(job, translation, current: found)
+            let prefix = job.draft.prefix
+            let inserted = prefix + String(translation.dropFirst(prefix.count))
+            job.translation = inserted
+            self.insertOutgoing(job, inserted, current: found)
         }
     }
 

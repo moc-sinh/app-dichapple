@@ -2,7 +2,8 @@ import Foundation
 
 /// UITextDocumentProxy gives an extension plain text, not the host editor's attributed mention
 /// ranges. Only a boundary observed when the host completed a mention, a native attachment, or
-/// an explicit mention separator is safe to keep in place while replacing a suffix.
+/// an explicit mention separator gives a boundary before translation. When those are
+/// unavailable, resolved(with:) checks the copied leading name against the returned text.
 struct MentionDraft: Equatable {
     let prefix: String
     let body: String
@@ -47,6 +48,28 @@ struct MentionDraft: Equatable {
             body = text
             requiresManualInsertion = Self.hasMention(text)
         }
+    }
+
+    /// An unmarked chat tag is sent as part of the message. Compare whole words and keep
+    /// the original separator in the field, even if the translator normalized a NBSP.
+    func resolved(with translation: String) -> MentionDraft {
+        guard requiresManualInsertion, prefix.isEmpty, body.first == "@",
+              body.dropFirst().first?.isWhitespace == false,
+              !body.contains("\u{fffc}"), !translation.contains("\u{fffc}") else { return self }
+        let source = body.replacingOccurrences(of: "\u{00a0}", with: " ")
+        let output = translation.replacingOccurrences(of: "\u{00a0}", with: " ")
+        let common = source.commonPrefix(with: output)
+        guard let space = common.lastIndex(of: " "), !common.contains(where: \.isNewline) else { return self }
+        let count = common[...space].count
+        guard (3...130).contains(count) else { return self }
+        let rest = body.dropFirst(count)
+        let translated = translation.dropFirst(count)
+        // A changed surname is not a safe boundary. Allow ordinary prose or a capitalized pronoun.
+        guard rest.first?.isLowercase == true || rest.hasPrefix("Tôi ") ||
+              rest.hasPrefix("Chúng tôi ") || rest.hasPrefix("Mình "),
+              translated.contains(where: { !$0.isWhitespace }),
+              !rest.contains("@"), !translated.contains("@") else { return self }
+        return MentionDraft(body, observedPrefix: String(body.prefix(count)))
     }
 
     /// An @ inside an email is not a chat mention. A native attachment anywhere in an otherwise

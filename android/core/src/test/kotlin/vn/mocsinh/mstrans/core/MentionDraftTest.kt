@@ -6,6 +6,22 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MentionDraftTest {
+    @Test fun fullTranslatedNameKeepsTheOriginalTag() {
+        val original = "@Elena Smith tôi muốn hỏi cái này"
+        val plan = MentionDraft.read(original).resolved("@Elena Smith I'd like to ask about this.")
+        assertTrue(plan.canReplace)
+        assertEquals("@Elena Smith ", plan.prefix)
+        assertEquals("tôi muốn hỏi cái này", plan.suffix)
+        assertFalse(plan.stillMatches(original + "!"))
+        val spaced = MentionDraft.read("@Elena Smith\u00a0Tôi muốn hỏi").resolved("@Elena Smith I want to ask")
+        assertEquals("@Elena Smith\u00a0", spaced.prefix)
+        assertEquals("Tôi muốn hỏi", spaced.suffix)
+        for (bad in listOf("@Elena I would like to ask", "@Another Smith hello", "@Elena Smith @Sam hi", "@Elena Smith ")) {
+            assertFalse(MentionDraft.read(original).resolved(bad).canReplace, bad)
+        }
+        assertFalse(MentionDraft.read("@Elena Smith tôi hỏi @Thu").resolved("@Elena Smith ask @Thu").canReplace)
+    }
+
     @Test fun nativeDisplayNameAndItsSeparatorStayInPlace() {
         val source = "@nguyễn văn minh\u00A0anh gửi giúp em báo giá nhé"
         val nameEnd = source.indexOf('\u00A0')

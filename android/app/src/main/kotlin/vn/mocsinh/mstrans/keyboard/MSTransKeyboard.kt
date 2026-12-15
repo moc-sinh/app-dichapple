@@ -1212,7 +1212,8 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
             mode = Mode.Failed(FIELD_SWITCHED)
             return
         }
-        if (!job.draft.canReplace) {
+        val plan = job.draft.resolved(result.text)
+        if (!plan.canReplace) {
             // The host did not expose where a multiword @name ends. Show the existing copy panel
             // instead of guessing a surname or replacing a native tag with plain text.
             job.inserted = result
@@ -1229,16 +1230,18 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
             }
             return
         }
-        if (!replaceDraftSuffix(job.text, job.draft.start, result.text)) {
+        // An unresolved draft was sent as a whole, including its tag. Insert only the new suffix.
+        val replacement = if (job.draft.canReplace) result.text else result.text.drop(plan.start)
+        if (!replaceDraftSuffix(job.text, plan.start, replacement)) {
             task?.cancel()
             outgoing = null
             mode = Mode.Failed("Nội dung đã đổi hoặc app chat chưa cho sửa phần sau @. Bản nháp được giữ nguyên; thử dịch lại.")
             return
         }
-        val translation = result.copy(text = job.draft.translated(result.text),
+        val translation = result.copy(text = plan.translated(replacement),
             meaning = result.meaning?.let { job.draft.translated(it) })
         job.inserted = translation
-        translatedDraft = job.draft
+        translatedDraft = plan
         translatedEpoch = job.epoch
         // In the history first: the translation is still there to copy from the app if replacing the
         // field goes wrong. Its meaning check follows when it comes.

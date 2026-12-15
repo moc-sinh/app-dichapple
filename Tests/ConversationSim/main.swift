@@ -106,14 +106,11 @@ struct Simulation {
 
         await model.start()
         check(model.running, "listening")
-        guard let others = SonioxSession.all.first(where: { $0.target == "vi" }),
-              let partner = SonioxSession.all.first(where: { $0.target == "zh" }) else {
+        guard let others = SonioxSession.all.first(where: { $0.target == "vi" }) else {
             print("FAIL: sessions not opened \(SonioxSession.all.map(\.target))")
             exit(1)
         }
-        check(others.speakers && !partner.speakers, "the room's session tells speakers apart, the user's does not")
-        check(others.extra.first.map { "\($0.vietnamese)=\($0.other)" } == "hàng đông lạnh=冻品" && partner.extra.count == Trade.terms.count
-              && others.about.contains { $0.key == "domain" }, "the trade's terms go to both sessions, in the partners' Chinese")
+        check(SonioxSession.all.count == 1, "listen only opens no unused speech stream")
         check(others.about.contains { $0 == ("topic", "báo giá máy CNC") } && others.about.contains { $0.key == "setting" },
               "Soniox is told what the meeting is about: \(others.about)")
         check(calls.warmUps >= 1, "OpenAI's connection is opened as listening starts")
@@ -196,6 +193,12 @@ struct Simulation {
         others.say([w("交货期多长？", "1")])
         // The user speaks.
         model.talk(true)
+        guard let partner = SonioxSession.all.first(where: { $0.target == "zh" }) else {
+            print("FAIL: missing push-to-talk stream"); exit(1)
+        }
+        check(others.speakers && !partner.speakers, "the room's session tells speakers apart, the user's does not")
+        check(others.extra.first.map { "\($0.vietnamese)=\($0.other)" } == "hàng đông lạnh=冻品" && partner.extra.count == Trade.terms.count
+              && others.about.contains { $0.key == "domain" }, "the trade's terms go to both sessions, in the partners' Chinese")
         check(model.entries.last?.text == "交货期多长？" && model.entries.last?.state == .translating,
               "the partner's question goes to GPT as the user begins: \(String(describing: model.entries.last))")
         let roomBefore = others.sent
@@ -564,10 +567,10 @@ struct Simulation {
         sonioxOnly.partnerCode = "zh"
         sonioxOnly.services = model.services
         await sonioxOnly.start()
-        guard let plainRoom = SonioxSession.all.last(where: { $0.target == "vi" }),
-              let plainMine = SonioxSession.all.last(where: { $0.target == "zh" }) else {
+        guard let plainRoom = SonioxSession.all.last(where: { $0.target == "vi" }) else {
             print("FAIL: Soniox-only sessions missing"); exit(1)
         }
+        await feed(speech(0.3))
         plainRoom.say([w("Hello.", "1", "en"), w("<end>", "")])
         plainRoom.say([t("Xin", final: false, speaker: "1")])
         check(sonioxOnly.entries.first?.translation == "Xin", "Soniox-only delayed provisional translation updates its turn")
@@ -585,7 +588,6 @@ struct Simulation {
         }
         sonioxOnly.stop()
         plainRoom.finish()
-        plainMine.finish()
         check(sonioxOnly.entries.count == 25 && sonioxOnly.meeting.lines.count == 25
               && sonioxOnly.entries.allSatisfy { $0.state == .done }, "four speakers stay ordered without GPT or duplicate minutes")
         print(failed == 0 ? "SIMULATION PASSED" : "SIMULATION FAILED \(failed)")

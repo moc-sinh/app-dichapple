@@ -188,7 +188,13 @@ public sealed partial class ConversationModel
 		_settledAll.Clear();
 		foreach ((bool fromOthers, SonioxSession? session) in new[] { (true, _sonioxToVietnamese), (false, _sonioxToPartner) })
 		{
-			if (session != null && session.IsOpen) session.Close(); else _drained.Add(fromOthers);
+			// End-of-audio on a stream with no PCM is rejected by Soniox.
+			if (session != null && session.IsOpen && Sent(fromOthers) > 0) session.Close();
+			else
+			{
+				session?.Cancel();
+				_drained.Add(fromOthers);
+			}
 		}
 		_drainJob?.Cancel();
 		_drainJob = Launch(async token =>
@@ -257,7 +263,7 @@ public sealed partial class ConversationModel
 		_myVoice = new MyVoiceFilter();
 		_sonioxLags = new SonioxLags(Now());
 		_sonioxToVietnamese = MakeSoniox(Vi);
-		OpenSonioxPartner();
+		// Start the other stream only on the first push-to-talk turn.
 	}
 
 	/// <summary>

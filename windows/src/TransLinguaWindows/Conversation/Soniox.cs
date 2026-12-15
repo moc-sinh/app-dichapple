@@ -855,6 +855,16 @@ public sealed class SonioxSession
 	/// <summary>The speaker stopped: what is still guessed is settled and translated now.</summary>
 	public void Settle() => SendText(SonioxEvent.FinalizeMessage);
 
+	public void Cancel()
+	{
+		_keepalive?.Dispose();
+		_keepalive = null;
+		_closing = true;
+		IsOpen = false;
+		_socket?.Cancel();
+		_socket = null;
+	}
+
 	/// <summary>Asks for what is still on its way (an empty message), then ends the session.</summary>
 	public void Close()
 	{

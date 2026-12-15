@@ -11,6 +11,23 @@ data class MentionDraft(val source: String, val prefix: String, val suffix: Stri
     fun translated(text: String): String = prefix + text
     fun stillMatches(current: String): Boolean = current == source
 
+    /** If the host gave no range, compare whole words with the returned translation.
+     * Keep the actual separator in the editor, even when the model normalizes a NBSP. */
+    fun resolved(translation: String): MentionDraft {
+        if (canReplace || !source.startsWith('@') || source.contains('\uFFFC') ||
+            translation.contains('\uFFFC')) return this
+        val common = source.replace('\u00A0', ' ').commonPrefixWith(translation.replace('\u00A0', ' '))
+        val end = common.lastIndexOf(' ') + 1
+        if (end !in 3..130 || source[1].isWhitespace() || common.contains('\n')) return this
+        val rest = source.drop(end)
+        val translated = translation.drop(end)
+        if (rest.isBlank() || translated.isBlank() || '@' in rest || '@' in translated) return this
+        // A changed surname is not a safe boundary. Allow ordinary prose or a capitalized pronoun.
+        if (!rest.first().isLowerCase() && !rest.startsWith("Tôi ") &&
+            !rest.startsWith("Chúng tôi ") && !rest.startsWith("Mình ")) return this
+        return MentionDraft(source, source.take(end), rest)
+    }
+
     companion object {
         /** Native span ranges, when supplied by the editor, provide the exact display-name boundary. */
         fun read(text: String, nativeMentions: List<IntRange> = emptyList()): MentionDraft {

@@ -940,7 +940,7 @@ class ConversationModel(
                 delay(MINE_TAIL + 50)
                 if (!running || talking) return@launch
                 myVoice.ended(trails[true]?.end ?: 0.0)
-                if (sonioxToPartner === session) session?.finalize()
+                if (sonioxToPartner === session && (sonioxSent[false] ?: 0.0) > 0) session?.finalize()
             }
         }
         talking = down
@@ -1533,7 +1533,13 @@ class ConversationModel(
         drained.clear()
         settledAll.clear()
         for ((fromOthers, session) in listOf(true to sonioxToVietnamese, false to sonioxToPartner)) {
-            if (session != null && session.isOpen) session.finish() else drained.add(fromOthers)
+            // End-of-audio on a stream with no PCM is rejected by Soniox.
+            if (session != null && session.isOpen && (sonioxSent[fromOthers] ?: 0.0) > 0) {
+                session.finish()
+            } else {
+                session?.close()
+                drained.add(fromOthers)
+            }
         }
         drainJob?.cancel()
         drainJob = scope.launch {
@@ -1881,7 +1887,7 @@ class ConversationModel(
         myVoice = MyVoiceFilter()
         sonioxLags = SonioxLags(now())
         sonioxToVietnamese = makeSoniox(Language.vietnamese.code)
-        openSonioxPartner()
+        // Start the other stream only on the first push-to-talk turn.
     }
 
     /**
