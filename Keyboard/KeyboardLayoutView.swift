@@ -370,6 +370,10 @@ final class KeyboardLayoutView: UIView {
             for key in row(of: .letters, step - 5) { key.capital?.layer.displayIfNeeded() }
         case 8..<12:
             for key in row(of: .numbers, step - 8) { key.label.layer.displayIfNeeded() }
+        case 12..<16:
+            if built[.pad] == nil { build(.pad, rows: step - 11) }
+        case 16:
+            if laidOut[.pad] != bounds.size { layout(.pad) }
         default:
             return
         }
@@ -787,7 +791,7 @@ final class KeyboardLayoutView: UIView {
             shift = p == .letters ? lettersShift : .off
             showPage()
             track.committed = true
-            TypingLog.add(p == .letters ? "▦ ABC" : p == .numbers ? "▦ 123" : "▦ #+=")
+            TypingLog.add("▦ " + (key.label.text ?? ""))
         case .space:
             feedback()
             setPressed(key, true)
@@ -1110,8 +1114,11 @@ final class KeyboardLayoutView: UIView {
         switch character {
         case " ": key = keys.first { $0.kind == .space }
         case "\u{8}": key = keys.first { $0.kind == .delete }
-        // 123 / ABC, at the left of the bottom row.
-        case "\u{2}": key = keys.last { if case .page = $0.kind { return true } else { return false } }
+        // Find the intended destination. Both 123 and Số now have multiple page keys.
+        case "\u{2}":
+            let destination: Page = page == .letters ? .numbers : .letters
+            key = keys.first { $0.kind == .page(destination) }
+        case "\u{3}": key = keys.first { $0.kind == .page(.pad) }
         default: key = keys.first { $0.character?.lowercased() == wanted }
         }
         guard let key else { return nil }
