@@ -280,6 +280,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         editorConnection = currentInputConnection
         fieldKey = key
         targetCode = settings.targetCode
+        keys.closeModes()
         keys.showsGlobe = offersGlobe()
         readFieldTraits(editorInfo)
         if (!privateField) checkAccess()
@@ -398,6 +399,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         val digits = kind == InputType.TYPE_CLASS_NUMBER || kind == InputType.TYPE_CLASS_PHONE || kind == InputType.TYPE_CLASS_DATETIME
         rawKeys = kind == InputType.TYPE_NULL
         plainTyping = digits || rawKeys || (kind == InputType.TYPE_CLASS_TEXT && variation in plainVariations)
+        keys.plainField = plainTyping
         multiLine = kind == InputType.TYPE_CLASS_TEXT && type and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0
         caps = when {
             plainTyping -> Caps.NONE

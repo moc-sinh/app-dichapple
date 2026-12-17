@@ -76,7 +76,30 @@ class KeyView(
     }
 
     enum class Shift { OFF, ONCE, LOCKED }
-    private enum class Page { LETTERS, NUMBERS, SYMBOLS, PAD }
+    private enum class Page { LETTERS, NUMBERS, SYMBOLS, PAD, EMOJI }
+
+    // The same 3 × 8 pages as iOS. Keep each complete emoji as one string.
+    private val groups = listOf(
+        "😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 😉 😍 😘 😋 😜 🤪 🤗 🤔 😎 😭 😢 😡 😱",
+        "👍 👎 👌 ✌️ 🤞 🤟 🤘 🤙 👏 🙌 🙏 🤝 👋 💪 ✋ 👊 🤛 🤜 👉 👈 👆 👇 💅 👀",
+        "❤️ 🧡 💛 💚 💙 💜 🖤 💔 💕 💖 💘 💝 💯 🔥 ✨ ⭐ 🎉 🎁 🎂 🏆 ✅ ❌ ❗ ❓",
+        "🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐯 🦁 🐷 🐵 🐥 🐸 🦋 🐟 🌹 🌻 🌷 🍀 🌞 🌙 🌈 ☔",
+        "🍎 🍊 🍋 🍉 🍇 🍓 🍑 🍍 🍌 🥑 🍒 🍐 🍔 🍕 🍜 🍚 🍱 🍰 🍦 ☕ 🍵 🍺 🍻 🥂",
+    ).map { it.split(" ") }
+    private var category = 0
+    private val preferences = context.getSharedPreferences("keyboard", Context.MODE_PRIVATE)
+    private var english = preferences.getBoolean("keyboardEnglish", false)
+    var plainField = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value && page == Page.EMOJI) {
+                page = Page.LETTERS
+                shift = lettersShift
+            }
+            built.clear()
+            showPage()
+        }
 
     private sealed class Kind {
         data class Character(val s: String) : Kind()
@@ -86,6 +109,9 @@ class KeyView(
         object Space : Kind()
         object Return : Kind()
         object Globe : Kind()
+        object Modes : Kind()
+        data class Emoji(val index: Int) : Kind()
+        data class Category(val index: Int) : Kind()
     }
 
     private class Key(val kind: Kind) {
@@ -231,6 +257,7 @@ class KeyView(
 
     /** The keyboard went away: nothing stays held, lit or open. */
     fun reset() {
+        closeModes()
         handler.removeCallbacks(longPress)
         handler.removeCallbacks(deleteRepeat)
         longPressPointer = null
@@ -256,7 +283,8 @@ class KeyView(
         val other = if (page == Page.LETTERS) Page.NUMBERS else Page.LETTERS
         val bottom = buildList {
             add(Kind.PageKey(other))
-            if (showsGlobe) add(Kind.Globe)
+            if (page == Page.LETTERS && !plainField) add(Kind.Modes)
+            else if (showsGlobe) add(Kind.Globe)
             if (page != Page.LETTERS) add(Kind.PageKey(Page.PAD))
             add(Kind.Space)
             add(Kind.Return)
@@ -264,6 +292,11 @@ class KeyView(
         return when (page) {
             Page.LETTERS -> listOf(chars("qwertyuiop"), chars("asdfghjkl"), listOf(Kind.ShiftKey) + chars("zxcvbnm") + Kind.Delete, bottom)
             Page.NUMBERS -> listOf(chars("1234567890"), chars("-/:;()₫&@\""), listOf(Kind.PageKey(Page.SYMBOLS)) + chars(".,?!'") + Kind.Delete, bottom)
+            Page.EMOJI -> listOf(
+                (0..7).map { Kind.Emoji(it) }, (8..15).map { Kind.Emoji(it) }, (16..23).map { Kind.Emoji(it) },
+                listOf(Kind.PageKey(Page.LETTERS), Kind.Modes) +
+                    groups.indices.map { Kind.Category(it) } + Kind.Delete,
+            )
             Page.PAD -> listOf(
                 chars("+123%"), chars("-456/"), chars("*789") + Kind.Delete,
                 listOfNotNull(Kind.PageKey(Page.LETTERS), Kind.Globe.takeIf { showsGlobe }, Kind.PageKey(Page.NUMBERS)) +
@@ -274,6 +307,7 @@ class KeyView(
     }
 
     private fun showPage() {
+        closeModes()
         rows = built.getOrPut(page) { rowKinds(page).map { row -> row.map { Key(it) } } }
         keys = rows.flatten()
         layoutKeys()
@@ -334,6 +368,11 @@ class KeyView(
         for ((r, row) in rows.withIndex()) {
             val (y, h) = spans[r]
             fun place(key: Key, x: Float, w: Float) = key.frame.set(x, y, x + w, y + h)
+            if (page == Page.EMOJI) {
+                val step = (width - 2 * side + g) / row.size
+                row.forEachIndexed { i, key -> place(key, side + i * step, step - g) }
+                continue
+            }
             if (page == Page.PAD) {
                 val available = width - 2 * side - (row.size - 1) * g
                 var x = side
@@ -378,7 +417,9 @@ class KeyView(
                     var x = side
                     for (key in row) {
                         val w = when (key.kind) {
-                            is Kind.PageKey -> pageWidth
+                            // Split only 123 if there was no system globe slot.
+                            is Kind.PageKey -> if (page == Page.LETTERS && !plainField && !showsGlobe) (pageWidth - g) / 2 else pageWidth
+                            Kind.Modes -> if (showsGlobe) globeWidth else (pageWidth - g) / 2
                             Kind.Globe -> globeWidth
                             Kind.Return -> returnWidth
                             else -> width - 2 * side - fixed
@@ -405,7 +446,8 @@ class KeyView(
     // Drawing
 
     private fun color(key: Key): Int = when (key.kind) {
-        is Kind.Character, Kind.Space -> if (key.pressed) colors.pressed else colors.key
+        is Kind.Category -> if (key.kind.index == category) colors.prominent else colors.special
+        is Kind.Character, Kind.Space, is Kind.Emoji -> if (key.pressed) colors.pressed else colors.key
         Kind.Return -> when {
             returnProminent && returnEnabled -> if (key.pressed) colors.prominentPressed else colors.prominent
             returnProminent -> colors.special
@@ -427,6 +469,7 @@ class KeyView(
             canvas.drawRoundRect(f, radius, radius, fill)
             if (!trackpad) drawContent(canvas, key)
         }
+        if (menuOpen) drawModes(canvas)
     }
 
     private fun drawContent(canvas: Canvas, key: Key) {
@@ -442,14 +485,18 @@ class KeyView(
                 Shift.OFF -> shiftOff
             })
             Kind.Delete -> drawIcon(canvas, f, backspace)
-            Kind.Globe -> drawIcon(canvas, f, globe)
-            is Kind.PageKey -> drawLabel(canvas, f, when (kind.page) {
-                Page.LETTERS -> "ABC"
-                Page.NUMBERS -> if (page == Page.PAD) "!?#" else "123"
-                Page.SYMBOLS -> "#+="
-                Page.PAD -> "Số"
-            }, if (page == Page.PAD) 14f else 16f, colors.text)
-            Kind.Space -> drawLabel(canvas, f, "dấu cách", 16f, colors.text)
+            Kind.Globe, Kind.Modes -> drawIcon(canvas, f, globe)
+            is Kind.Emoji -> drawLabel(canvas, f, groups[category][kind.index], 24f, colors.text)
+            is Kind.Category -> drawLabel(canvas, f, groups[kind.index][0], 20f, colors.text)
+            is Kind.PageKey -> when (kind.page) {
+                Page.EMOJI -> drawLabel(canvas, f, "😊", 20f, colors.text)
+                Page.LETTERS -> drawLabel(canvas, f, "ABC", if (page == Page.PAD) 14f else 16f, colors.text)
+                Page.NUMBERS -> if (page == Page.PAD) drawLabel(canvas, f, "!?#", 14f, colors.text)
+                    else drawLabel(canvas, f, "123", 16f, colors.text)
+                Page.SYMBOLS -> drawLabel(canvas, f, "#+=", 16f, colors.text)
+                Page.PAD -> drawLabel(canvas, f, "Số", 16f, colors.text)
+            }
+            Kind.Space -> drawLabel(canvas, f, if (english && !plainField) "space" else "dấu cách", 16f, colors.text)
             Kind.Return -> drawLabel(canvas, f, if (page == Page.PAD) "↵" else returnTitle, if (page == Page.PAD) 23f else 16f, when {
                 returnProminent && returnEnabled -> 0xFFFFFFFF.toInt()
                 returnEnabled -> colors.text
@@ -511,7 +558,89 @@ class KeyView(
         return true
     }
 
+    private enum class Mode(val title: String) {
+        VI("Tiếng Việt"), EN("English"), EMOJI("😊  Emoji"), SYSTEM("Bàn phím khác")
+    }
+
+    private var menuOpen = false
+    private var menuPointer: Int? = null
+    private var hover: Mode? = null
+    private val anchor = RectF()
+    private val menu = RectF()
+    private val options = Mode.entries.associateWith { RectF() }
+
+    private fun openModes(key: Key, id: Int) {
+        menuOpen = true
+        menuPointer = id
+        anchor.set(key.hit)
+        val w = min(dp(190f), width - dp(12f))
+        val x = (key.frame.centerX() - w / 2).coerceIn(dp(6f), width - w - dp(6f))
+        val bottom = key.frame.top - dp(5f)
+        menu.set(x, max(dp(2f), bottom - dp(184f)), x + w, bottom)
+        val step = (menu.height() - dp(8f)) / options.size
+        options.forEach { (mode, frame) ->
+            val y = menu.top + dp(4f) + mode.ordinal * step
+            frame.set(menu.left + dp(4f), y, menu.right - dp(4f), y + step)
+        }
+        invalidate()
+    }
+
+    private fun drawModes(canvas: Canvas) {
+        val r = dp(14f)
+        fill.color = colors.shadow
+        shadowRect.set(menu)
+        shadowRect.inset(-dp(1f), -dp(1f))
+        shadowRect.offset(0f, dp(1f))
+        canvas.drawRoundRect(shadowRect, r, r, fill)
+        fill.color = colors.popup
+        canvas.drawRoundRect(menu, r, r, fill)
+        val active = hover ?: if (page == Page.EMOJI) Mode.EMOJI else if (english) Mode.EN else Mode.VI
+        options.forEach { (mode, frame) ->
+            if (mode == active) {
+                fill.color = colors.prominent
+                canvas.drawRoundRect(frame, dp(10f), dp(10f), fill)
+            }
+            drawLabel(canvas, frame, mode.title, 16f, if (mode == active) 0xFFFFFFFF.toInt() else colors.text)
+        }
+    }
+
+    private fun modeAt(x: Float, y: Float) = options.entries.firstOrNull { it.value.contains(x, y) }?.key
+
+    fun closeModes() {
+        menuOpen = false
+        menuPointer = null
+        hover = null
+        invalidate()
+    }
+
+    private fun choose(mode: Mode) {
+        closeModes()
+        feedback()
+        when (mode) {
+            Mode.VI, Mode.EN -> {
+                english = mode == Mode.EN
+                preferences.edit().putBoolean("keyboardEnglish", english).apply()
+                showLetters()
+            }
+            Mode.EMOJI -> if (page != Page.EMOJI) {
+                capsLock = shift == Shift.LOCKED
+                page = Page.EMOJI
+                shift = Shift.OFF
+                showPage()
+            }
+            Mode.SYSTEM -> listener.chooseKeyboard()
+        }
+    }
+
     private fun down(id: Int, x: Float, y: Float) {
+        if (menuOpen) {
+            if (menuPointer == null) {
+                hover = modeAt(x, y)
+                if (hover == null) closeModes() else menuPointer = id
+                invalidate()
+            }
+            return
+        }
         // Another key while a vowel's accent row is open: the row closes and its letter stays as typed.
         if (accentPointer != null && accentPointer != id) closeAccents()
         // Two thumbs: a key still held is typed by the time the next one goes down, in the order
@@ -584,6 +713,23 @@ class KeyView(
                 handler.removeCallbacks(deleteRepeat)
                 handler.postDelayed(deleteRepeat, 450)
             }
+            Kind.Modes -> {
+                feedback()
+                openModes(key, id)
+                track.committed = true
+            }
+            is Kind.Category -> {
+                feedback()
+                category = kind.index
+                track.committed = true
+                invalidate()
+            }
+            is Kind.Emoji -> {
+                feedback()
+                setPressed(key, true)
+                listener.perform(KeyAction.Text(groups[category][kind.index]))
+                track.committed = true
+            }
             is Kind.PageKey -> {
                 feedback()
                 if (page == Page.LETTERS) capsLock = shift == Shift.LOCKED
@@ -616,6 +762,14 @@ class KeyView(
     }
 
     private fun move(id: Int, x: Float, y: Float) {
+        if (id == menuPointer) {
+            val next = modeAt(x, y)
+            if (next != hover) {
+                hover = next
+                invalidate()
+            }
+            return
+        }
         val track = tracks[id] ?: return
         if (id == trackpadPointer) {
             val step = dp(8f)
@@ -651,6 +805,18 @@ class KeyView(
 
     private fun finish(id: Int, x: Float, y: Float, cancelled: Boolean) {
         cancelLongPress(id)
+        if (id == menuPointer) {
+            val opened = tracks.remove(id) != null
+            menuPointer = null
+            val mode = modeAt(x, y)
+            when {
+                cancelled -> closeModes()
+                mode != null -> choose(mode)
+                opened && anchor.contains(x, y) -> { hover = null; invalidate() }
+                else -> closeModes()
+            }
+            return
+        }
         val track = tracks.remove(id) ?: return
         removePopup(track)
         if (id == trackpadPointer) {
@@ -685,6 +851,7 @@ class KeyView(
         }
         when (track.key.kind) {
             is Kind.Character -> if (!track.committed && !dropped) commit(track)
+            is Kind.Emoji -> setPressed(track.key, false)
             Kind.Delete -> {
                 handler.removeCallbacks(deleteRepeat)
                 setPressed(track.key, false)
@@ -718,7 +885,7 @@ class KeyView(
         val typed = if (track.upper) s.uppercase() else s
         // Before the keyboard hears of the key: it may turn Shift straight back on.
         consumeOnceShift()
-        if (page == Page.LETTERS) listener.perform(KeyAction.Letter(typed[0])) else listener.perform(KeyAction.Text(typed))
+        if (page == Page.LETTERS && !english) listener.perform(KeyAction.Letter(typed[0])) else listener.perform(KeyAction.Text(typed))
     }
 
     private fun consumeOnceShift() {

@@ -17,6 +17,23 @@ private fun StringBuilder.apply(edits: List<Composer.Edit>) {
 private fun String.applying(edits: List<Composer.Edit>): String = StringBuilder(this).also { it.apply(edits) }.toString()
 
 class ComposerTest {
+    @Test
+    fun englishAndEmojiBetweenVietnameseWords() {
+        val composer = Composer()
+        composer.start("", "", 0.0)
+        val field = StringBuilder()
+        for (key in "chaof") field.apply(composer.letter(key, 0.1))
+        field.apply(composer.space(0.2))
+        for (key in "dd aw") field.apply(composer.insert(key.toString(), 0.3))
+        field.apply(composer.insert("😀", 0.4))
+        field.apply(composer.insert("❤️", 0.5))
+        kotlin.test.assertEquals("chào dd aw😀❤️", field.toString())
+        field.apply(composer.deleteBackward(0.6))
+        field.apply(composer.space(0.7))
+        for (key in "vieejt") field.apply(composer.letter(key, 0.8))
+        kotlin.test.assertEquals("chào dd aw😀 việt", field.toString())
+    }
+
     /** What typing `keys` and then a space leaves in an empty field, without that space. */
     private fun typed(keys: String): String {
         val composer = Composer()
