@@ -29,8 +29,29 @@ protocol KeyboardLayoutViewDelegate: AnyObject {
 final class KeyboardLayoutView: UIView {
     enum Shift { case off, once, locked }
 
-    private enum Page { case letters, numbers, symbols, pad }
-    private enum Kind: Equatable { case char(String), shift, delete, page(Page), space, ret, globe }
+    private enum Page { case letters, numbers, symbols, pad, emoji }
+    private enum Kind: Equatable {
+        case char(String), shift, delete, page(Page), space, ret, globe, language, emoji(Int), category(Int)
+    }
+
+    // Keep a single 3 × 8 grid alive. Each slot inserts a complete grapheme, including selectors.
+    private static let groups: [[String]] = [
+        "😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 😉 😍 😘 😋 😜 🤪 🤗 🤔 😎 😭 😢 😡 😱",
+        "👍 👎 👌 ✌️ 🤞 🤟 🤘 🤙 👏 🙌 🙏 🤝 👋 💪 ✋ 👊 🤛 🤜 👉 👈 👆 👇 💅 👀",
+        "❤️ 🧡 💛 💚 💙 💜 🖤 💔 💕 💖 💘 💝 💯 🔥 ✨ ⭐ 🎉 🎁 🎂 🏆 ✅ ❌ ❗ ❓",
+        "🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐯 🦁 🐷 🐵 🐥 🐸 🦋 🐟 🌹 🌻 🌷 🍀 🌞 🌙 🌈 ☔",
+        "🍎 🍊 🍋 🍉 🍇 🍓 🍑 🍍 🍌 🥑 🍒 🍐 🍔 🍕 🍜 🍚 🍱 🍰 🍦 ☕ 🍵 🍺 🍻 🥂",
+    ].map { $0.components(separatedBy: " ") }
+    private static let categoryNames = ["Cảm xúc", "Cử chỉ", "Trái tim và biểu tượng", "Thiên nhiên", "Đồ ăn"]
+    private var category = 0
+    private var english = UserDefaults.standard.bool(forKey: "keyboardEnglish")
+    var plainField = false {
+        didSet {
+            guard plainField != oldValue else { return }
+            if plainField && page == .emoji { page = .letters; shift = lettersShift }
+            rebuildAll()
+        }
+    }
 
     private final class Key {
         let kind: Kind
@@ -281,6 +302,7 @@ final class KeyboardLayoutView: UIView {
         let other: Page = page == .letters ? .numbers : .letters
         var bottom: [Kind] = [.page(other)]
         if showsGlobe { bottom.append(.globe) }
+        if page == .letters && !plainField { bottom += [.language, .page(.emoji)] }
         if page != .letters { bottom.append(.page(.pad)) }
         bottom += [.space, .ret]
         switch page {
@@ -288,6 +310,11 @@ final class KeyboardLayoutView: UIView {
             return [chars("qwertyuiop"), chars("asdfghjkl"), [.shift] + chars("zxcvbnm") + [.delete], bottom]
         case .numbers:
             return [chars("1234567890"), chars("-/:;()₫&@\""), [.page(.symbols)] + chars(".,?!'") + [.delete], bottom]
+        case .emoji:
+            var last: [Kind] = [.page(.letters)]
+            if showsGlobe { last.append(.globe) }
+            last += Self.groups.indices.map(Kind.category) + [.delete]
+            return [(0..<8).map(Kind.emoji), (8..<16).map(Kind.emoji), (16..<24).map(Kind.emoji), last]
         case .pad:
             var last: [Kind] = [.page(.letters)]
             if showsGlobe { last.append(.globe) }
@@ -374,6 +401,10 @@ final class KeyboardLayoutView: UIView {
             if built[.pad] == nil { build(.pad, rows: step - 11) }
         case 16:
             if laidOut[.pad] != bounds.size { layout(.pad) }
+        case 17..<21:
+            if !plainField && built[.emoji] == nil { build(.emoji, rows: step - 16) }
+        case 21:
+            if built[.emoji] != nil && laidOut[.emoji] != bounds.size { layout(.emoji) }
         default:
             return
         }
@@ -388,6 +419,23 @@ final class KeyboardLayoutView: UIView {
     private func row(of page: Page, _ r: Int) -> [Key] {
         guard let rows = built[page], rows.indices.contains(r) else { return [] }
         return rows[r]
+    }
+
+    private func updateChoice(_ key: Key) {
+        switch key.kind {
+        case .language:
+            key.label.text = english ? "EN" : "VI"
+            key.cap.accessibilityLabel = english ? "Tiếng Anh, chuyển sang tiếng Việt" : "Tiếng Việt, chuyển sang tiếng Anh"
+        case .emoji(let i):
+            key.label.text = Self.groups[category][i]
+            key.cap.accessibilityLabel = key.label.text
+        case .category(let i):
+            key.label.text = Self.groups[i][0]
+            key.cap.accessibilityLabel = Self.categoryNames[i]
+            key.cap.accessibilityTraits = i == category ? [.keyboardKey, .selected] : .keyboardKey
+            key.cap.backgroundColor = color(for: key, pressed: false)
+        default: break
+        }
     }
 
     private func makeKey(_ kind: Kind, on page: Page) -> Key {
@@ -433,15 +481,24 @@ final class KeyboardLayoutView: UIView {
         case .delete:
             key.icon.image = UIImage(systemName: "delete.left", withConfiguration: Self.iconConfig)
             cap.accessibilityLabel = "Xóa"
+        case .language:
+            key.label.font = .systemFont(ofSize: 15, weight: .semibold)
+            updateChoice(key)
+        case .emoji, .category:
+            key.label.font = .systemFont(ofSize: 24)
+            if case .category = kind { key.label.font = .systemFont(ofSize: 20) }
+            updateChoice(key)
         case .page(let p):
             switch p {
             case .letters: key.label.text = "ABC"
             case .numbers: key.label.text = page == .pad ? "!?#" : "123"
             case .symbols: key.label.text = "#+="
             case .pad: key.label.text = "Số"
+            case .emoji: key.icon.image = UIImage(systemName: "face.smiling", withConfiguration: Self.iconConfig)
             }
             key.label.font = .systemFont(ofSize: 16)
             cap.accessibilityLabel = p == .letters ? "Chữ cái" : (p == .pad ? "Bàn phím số" : "Số và ký hiệu")
+            if p == .emoji { cap.accessibilityLabel = "Emoji" }
         case .space:
             key.label.text = "dấu cách"
             key.label.font = .systemFont(ofSize: 16)
@@ -521,6 +578,25 @@ final class KeyboardLayoutView: UIView {
                            gap g: CGFloat, side: CGFloat, width w: CGFloat) -> [CGRect] {
         func rect(_ x: CGFloat, _ width: CGFloat) -> CGRect { CGRect(x: x, y: y, width: width, height: height) }
 
+        if page == .emoji || (page == .letters && !plainField && r == 3) {
+            let available = w - 2 * side - CGFloat(row.count - 1) * g
+            var x = side
+            return row.map { key in
+                let fraction: CGFloat
+                if page == .emoji {
+                    fraction = 1 / CGFloat(row.count)
+                } else {
+                    switch key.kind {
+                    case .page(.numbers): fraction = 0.14
+                    case .ret: fraction = 0.19
+                    case .space: fraction = showsGlobe ? 0.31 : 0.43
+                    default: fraction = 0.12
+                    }
+                }
+                defer { x += available * fraction + g }
+                return rect(x, available * fraction)
+            }
+        }
         if page == .pad {
             let available = w - 2 * side - CGFloat(row.count - 1) * g
             var x = side
@@ -587,7 +663,9 @@ final class KeyboardLayoutView: UIView {
 
     private func color(for key: Key, pressed: Bool) -> UIColor {
         switch key.kind {
-        case .char, .space:
+        case .category(let i) where i == category:
+            return KeyColor.prominent
+        case .char, .space, .emoji:
             return pressed ? KeyColor.pressed : KeyColor.key
         case .ret:
             if returnProminent { return returnEnabled ? (pressed ? KeyColor.prominentPressed : KeyColor.prominent) : KeyColor.special }
@@ -784,6 +862,22 @@ final class KeyboardLayoutView: UIView {
             setPressed(key, true)
             delegate?.keyboardLayoutView(self, perform: .delete(word: false))
             startDeleteRepeat()
+        case .language:
+            feedback()
+            english.toggle()
+            UserDefaults.standard.set(english, forKey: "keyboardEnglish")
+            updateChoice(key)
+            track.committed = true
+        case .category(let i):
+            feedback()
+            category = i
+            keys.forEach(updateChoice)
+            track.committed = true
+        case .emoji(let i):
+            feedback(.key)
+            setPressed(key, true)
+            delegate?.keyboardLayoutView(self, perform: .text(Self.groups[category][i]))
+            track.committed = true
         case .page(let p):
             feedback()
             if page == .letters { capsLock = shift == .locked }
@@ -919,6 +1013,8 @@ final class KeyboardLayoutView: UIView {
         switch track.key.kind {
         case .char:
             if !track.committed && !cancelled { commit(track) }
+        case .emoji:
+            setPressed(track.key, false)
         case .delete:
             stopDeleteRepeat()
             setPressed(track.key, false)
@@ -950,7 +1046,7 @@ final class KeyboardLayoutView: UIView {
         // Before the controller hears of the key: it may turn Shift straight back on (a field in
         // capitals; afterwards, every word after the first came out lower case).
         consumeOnceShift()
-        if page == .letters, let c = text.first {
+        if page == .letters, !english, let c = text.first {
             delegate?.keyboardLayoutView(self, perform: .letter(c))
         } else {
             delegate?.keyboardLayoutView(self, perform: .text(text))
@@ -1119,6 +1215,10 @@ final class KeyboardLayoutView: UIView {
             let destination: Page = page == .letters ? .numbers : .letters
             key = keys.first { $0.kind == .page(destination) }
         case "\u{3}": key = keys.first { $0.kind == .page(.pad) }
+        case "\u{4}": key = keys.first { $0.kind == .language }
+        case "\u{5}": key = keys.first { $0.kind == .page(.emoji) }
+        case "\u{6}": key = keys.first { $0.kind == .category(2) }
+        case "😀", "❤️": key = keys.first { $0.kind == .emoji(0) && $0.label.text == wanted }
         default: key = keys.first { $0.character?.lowercased() == wanted }
         }
         guard let key else { return nil }

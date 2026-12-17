@@ -19,6 +19,8 @@ final class TypingBenchmark: NSObject {
         ("chưa người", " chuaw ngwoif muaw ww"),
         // Type 5 on 123, then 00 on Số, return to ABC for k. Check the same complete chat line.
         ("123 Số ABC", " gias \u{2}5\u{3}00\u{2}k\u{2}, ok\u{2}?"),
+        // Space returns from symbols. EN keeps dd/aw literal, then emoji, ABC and VI Telex.
+        ("EN Emoji VI", " \u{4}dd aw \u{5}😀\u{6}❤️\u{2}\u{4} chaof"),
     ]
     // ci/typing-benchmark.py checks the field held the expected text before delete was held.
     private static let deleteKey: Character = "\u{8}"

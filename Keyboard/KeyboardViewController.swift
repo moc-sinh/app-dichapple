@@ -84,7 +84,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     private enum LoginField { case email, secret, other }
     private var loginField: LoginField = .other
     private var addresses: [String] = []
-    private var plainTyping = false
+    private var plainTyping = false {
+        didSet { keyboard.plainField = plainTyping }
+    }
     /// The field is for digits, and the keyboard opened on the number page for it.
     private var digitField = false
 
