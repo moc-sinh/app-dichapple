@@ -323,6 +323,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        keyboard.closeModes()
         pollTimer?.invalidate()
         pollTimer = nil
         task?.cancel()
@@ -392,6 +393,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         }
         digitField = digits
         if switched {
+            keyboard.closeModes()
             TypingLog.add("▶ ô khác")
             if mode == .busy {
                 // The text being translated was read from the other field: it must not replace this one.
@@ -612,6 +614,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         case .delete(let count): return "-\(count)"
         case .insert(let s): return "+" + TypingLog.typed(s).replacingOccurrences(of: "\n", with: "⏎")
         }
+    }
+
+    func nextSystemKeyboard() {
+        advanceToNextInputMode()
     }
 
     func keyboardLayoutView(_ view: KeyboardLayoutView, globeTouchedWith event: UIEvent) {

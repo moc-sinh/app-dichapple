@@ -19,6 +19,7 @@ enum KeyAction {
 protocol KeyboardLayoutViewDelegate: AnyObject {
     func keyboardLayoutView(_ view: KeyboardLayoutView, perform action: KeyAction)
     func keyboardLayoutView(_ view: KeyboardLayoutView, globeTouchedWith event: UIEvent)
+    func nextSystemKeyboard()
 }
 
 /// The key area, laid out and behaving like the iOS system keyboard:
@@ -31,7 +32,7 @@ final class KeyboardLayoutView: UIView {
 
     private enum Page { case letters, numbers, symbols, pad, emoji }
     private enum Kind: Equatable {
-        case char(String), shift, delete, page(Page), space, ret, globe, language, emoji(Int), category(Int)
+        case char(String), shift, delete, page(Page), space, ret, globe, modes, emoji(Int), category(Int)
     }
 
     // Keep a single 3 × 8 grid alive. Each slot inserts a complete grapheme, including selectors.
@@ -301,8 +302,8 @@ final class KeyboardLayoutView: UIView {
         func chars(_ s: String) -> [Kind] { s.map { .char(String($0)) } }
         let other: Page = page == .letters ? .numbers : .letters
         var bottom: [Kind] = [.page(other)]
-        if showsGlobe { bottom.append(.globe) }
-        if page == .letters && !plainField { bottom += [.language, .page(.emoji)] }
+        if page == .letters && !plainField { bottom.append(.modes) }
+        else if showsGlobe { bottom.append(.globe) }
         if page != .letters { bottom.append(.page(.pad)) }
         bottom += [.space, .ret]
         switch page {
@@ -311,9 +312,7 @@ final class KeyboardLayoutView: UIView {
         case .numbers:
             return [chars("1234567890"), chars("-/:;()₫&@\""), [.page(.symbols)] + chars(".,?!'") + [.delete], bottom]
         case .emoji:
-            var last: [Kind] = [.page(.letters)]
-            if showsGlobe { last.append(.globe) }
-            last += Self.groups.indices.map(Kind.category) + [.delete]
+            let last: [Kind] = [.page(.letters), .modes] + Self.groups.indices.map(Kind.category) + [.delete]
             return [(0..<8).map(Kind.emoji), (8..<16).map(Kind.emoji), (16..<24).map(Kind.emoji), last]
         case .pad:
             var last: [Kind] = [.page(.letters)]
@@ -327,6 +326,7 @@ final class KeyboardLayoutView: UIView {
 
     /// Shows the current page's keys, building them the first time.
     private func showPage() {
+        closeModes()
         TypingLog.mark("đổi trang")
         for key in keys { key.cap.isHidden = true }
         rows = built[page] ?? build(page)
@@ -423,9 +423,10 @@ final class KeyboardLayoutView: UIView {
 
     private func updateChoice(_ key: Key) {
         switch key.kind {
-        case .language:
-            key.label.text = english ? "EN" : "VI"
-            key.cap.accessibilityLabel = english ? "Tiếng Anh, chuyển sang tiếng Việt" : "Tiếng Việt, chuyển sang tiếng Anh"
+        case .space:
+            key.label.text = english && !plainField ? "space" : "dấu cách"
+        case .modes:
+            key.cap.accessibilityValue = english ? "English" : "Tiếng Việt"
         case .emoji(let i):
             key.label.text = Self.groups[category][i]
             key.cap.accessibilityLabel = key.label.text
@@ -481,8 +482,9 @@ final class KeyboardLayoutView: UIView {
         case .delete:
             key.icon.image = UIImage(systemName: "delete.left", withConfiguration: Self.iconConfig)
             cap.accessibilityLabel = "Xóa"
-        case .language:
-            key.label.font = .systemFont(ofSize: 15, weight: .semibold)
+        case .modes:
+            key.icon.image = UIImage(systemName: "globe", withConfiguration: Self.iconConfig)
+            cap.accessibilityLabel = "Chọn ngôn ngữ hoặc emoji"
             updateChoice(key)
         case .emoji, .category:
             key.label.font = .systemFont(ofSize: 24)
@@ -500,7 +502,7 @@ final class KeyboardLayoutView: UIView {
             cap.accessibilityLabel = p == .letters ? "Chữ cái" : (p == .pad ? "Bàn phím số" : "Số và ký hiệu")
             if p == .emoji { cap.accessibilityLabel = "Emoji" }
         case .space:
-            key.label.text = "dấu cách"
+            updateChoice(key)
             key.label.font = .systemFont(ofSize: 16)
             cap.accessibilityLabel = "dấu cách"
         case .ret:
@@ -578,24 +580,9 @@ final class KeyboardLayoutView: UIView {
                            gap g: CGFloat, side: CGFloat, width w: CGFloat) -> [CGRect] {
         func rect(_ x: CGFloat, _ width: CGFloat) -> CGRect { CGRect(x: x, y: y, width: width, height: height) }
 
-        if page == .emoji || (page == .letters && !plainField && r == 3) {
-            let available = w - 2 * side - CGFloat(row.count - 1) * g
-            var x = side
-            return row.map { key in
-                let fraction: CGFloat
-                if page == .emoji {
-                    fraction = 1 / CGFloat(row.count)
-                } else {
-                    switch key.kind {
-                    case .page(.numbers): fraction = 0.14
-                    case .ret: fraction = 0.19
-                    case .space: fraction = showsGlobe ? 0.31 : 0.43
-                    default: fraction = 0.12
-                    }
-                }
-                defer { x += available * fraction + g }
-                return rect(x, available * fraction)
-            }
+        if page == .emoji {
+            let step = (w - 2 * side + g) / CGFloat(row.count)
+            return row.indices.map { rect(side + CGFloat($0) * step, step - g) }
         }
         if page == .pad {
             let available = w - 2 * side - CGFloat(row.count - 1) * g
@@ -648,7 +635,11 @@ final class KeyboardLayoutView: UIView {
             return row.map { key in
                 let keyWidth: CGFloat
                 switch key.kind {
+                // With an external system globe, split only the original 123 cap.
+                // The space bar keeps both its width and its position in either layout.
+                case .page where page == .letters && !plainField && !showsGlobe: keyWidth = (pageWidth - g) / 2
                 case .page: keyWidth = pageWidth
+                case .modes: keyWidth = showsGlobe ? globeWidth : (pageWidth - g) / 2
                 case .globe: keyWidth = globeWidth
                 case .ret: keyWidth = returnWidth
                 default: keyWidth = w - 2 * side - fixed
@@ -757,6 +748,91 @@ final class KeyboardLayoutView: UIView {
         }
     }
 
+    // MARK: Input menu
+
+    private enum Mode: Int, CaseIterable { case vi, en, emoji, system }
+    private let menu = UIView()
+    private var choices: [UILabel] = []
+    private weak var menuTouch: UITouch?
+    private var menuAnchor = CGRect.zero
+
+    private func openModes(_ key: Key, touch: UITouch?) {
+        if choices.isEmpty {
+            menu.backgroundColor = KeyColor.popup
+            menu.layer.cornerRadius = 14
+            menu.layer.shadowOpacity = 0.3
+            menu.layer.shadowRadius = 7
+            menu.layer.shadowOffset = CGSize(width: 0, height: 2)
+            for title in ["Tiếng Việt", "English", "😊  Emoji", "Bàn phím khác"] {
+                let label = UILabel()
+                label.font = .systemFont(ofSize: 16, weight: .medium)
+                label.text = title
+                label.textAlignment = .center
+                label.layer.cornerRadius = 10
+                label.clipsToBounds = true
+                label.accessibilityTraits = .button
+                menu.addSubview(label)
+                choices.append(label)
+            }
+        }
+        menuAnchor = key.hit
+        menuTouch = touch
+        let width = min(190, bounds.width - 12)
+        let bottom = key.cap.frame.minY - 5
+        let height = min(184, bottom - 2)
+        menu.frame = CGRect(x: max(6, min(key.cap.frame.midX - width / 2, bounds.width - width - 6)),
+                            y: bottom - height, width: width, height: height)
+        let step = (height - 8) / CGFloat(choices.count)
+        for (i, label) in choices.enumerated() {
+            label.frame = CGRect(x: 4, y: 4 + CGFloat(i) * step, width: width - 8, height: step)
+        }
+        overlay.addSubview(menu)
+        highlight(nil)
+    }
+
+    private func highlight(_ hover: Mode?) {
+        let active: Mode = page == .emoji ? .emoji : (english ? .en : .vi)
+        for mode in Mode.allCases {
+            let label = choices[mode.rawValue]
+            let marked = mode == (hover ?? active)
+            label.backgroundColor = marked ? KeyColor.prominent : .clear
+            label.textColor = marked ? .white : .label
+            label.accessibilityTraits = mode == active ? [.button, .selected] : .button
+        }
+    }
+
+    private func modeAt(_ point: CGPoint) -> Mode? {
+        let local = menu.convert(point, from: self)
+        return Mode.allCases.first { choices[$0.rawValue].frame.contains(local) }
+    }
+
+    func closeModes() {
+        menu.removeFromSuperview()
+        menuTouch = nil
+    }
+
+    private func choose(_ mode: Mode) {
+        closeModes()
+        feedback()
+        switch mode {
+        case .vi, .en:
+            english = mode == .en
+            UserDefaults.standard.set(english, forKey: "keyboardEnglish")
+            showLetters()
+            for rows in built.values {
+                for key in rows.last ?? [] { updateChoice(key) }
+            }
+        case .emoji:
+            guard page != .emoji else { return }
+            capsLock = shift == .locked
+            page = .emoji
+            shift = .off
+            showPage()
+        case .system:
+            delegate?.nextSystemKeyboard()
+        }
+    }
+
     // MARK: Touches
 
     private func hitKey(at point: CGPoint) -> Key? {
@@ -795,6 +871,13 @@ final class KeyboardLayoutView: UIView {
             }
             // Only now: a space typed just above may have brought back the letters.
             let point = touch.location(in: self)
+            if menu.superview != nil {
+                if menuTouch == nil {
+                    if let mode = modeAt(point) { menuTouch = touch; highlight(mode) }
+                    else { closeModes() }
+                }
+                continue
+            }
             guard let key = hitKey(at: point) else { continue }
             // How long the touch took to get here: iOS holding it back, or the keyboard busy.
             let late = now - touch.timestamp
@@ -862,11 +945,9 @@ final class KeyboardLayoutView: UIView {
             setPressed(key, true)
             delegate?.keyboardLayoutView(self, perform: .delete(word: false))
             startDeleteRepeat()
-        case .language:
+        case .modes:
             feedback()
-            english.toggle()
-            UserDefaults.standard.set(english, forKey: "keyboardEnglish")
-            updateChoice(key)
+            openModes(key, touch: touch)
             track.committed = true
         case .category(let i):
             feedback()
@@ -909,8 +990,9 @@ final class KeyboardLayoutView: UIView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
-            guard let track = tracks[touch] else { continue }
             let point = touch.location(in: self)
+            if touch === menuTouch { highlight(modeAt(point)); continue }
+            guard let track = tracks[touch] else { continue }
 
             if touch === trackpadTouch {
                 let step: CGFloat = 8
@@ -965,6 +1047,16 @@ final class KeyboardLayoutView: UIView {
 
     private func finish(_ touch: UITouch, event: UIEvent?, cancelled: Bool) {
         cancelLongPress(touch)
+        if touch === menuTouch {
+            let opened = tracks.removeValue(forKey: touch) != nil
+            let point = touch.location(in: self)
+            menuTouch = nil
+            if cancelled { closeModes() }
+            else if let mode = modeAt(point) { choose(mode) }
+            else if opened && menuAnchor.contains(point) { highlight(nil) }
+            else { closeModes() }
+            return
+        }
         guard let track = tracks.removeValue(forKey: touch) else { return }
         removePopup(track)
         // A real tap lasts 30 ms or more: one that began and ended together was held back by iOS
@@ -1215,8 +1307,15 @@ final class KeyboardLayoutView: UIView {
             let destination: Page = page == .letters ? .numbers : .letters
             key = keys.first { $0.kind == .page(destination) }
         case "\u{3}": key = keys.first { $0.kind == .page(.pad) }
-        case "\u{4}": key = keys.first { $0.kind == .language }
-        case "\u{5}": key = keys.first { $0.kind == .page(.emoji) }
+        case "\u{4}": key = keys.first { $0.kind == .modes }
+        case "\u{5}", "\u{7}", "\u{b}":
+            guard menu.superview != nil else { return nil }
+            let option: Mode = character == "\u{5}" ? .en : (character == "\u{7}" ? .emoji : .vi)
+            let frame = choices[option.rawValue].frame
+            let point = menu.convert(CGPoint(x: frame.midX, y: frame.midY), to: self)
+            guard modeAt(point) == option else { return nil }
+            choose(option)
+            return NSObject()
         case "\u{6}": key = keys.first { $0.kind == .category(2) }
         case "😀", "❤️": key = keys.first { $0.kind == .emoji(0) && $0.label.text == wanted }
         default: key = keys.first { $0.character?.lowercased() == wanted }
@@ -1238,6 +1337,7 @@ final class KeyboardLayoutView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
+            closeModes()
             stopDeleteRepeat()
             longPressTimer?.invalidate()
             longPressTimer = nil
