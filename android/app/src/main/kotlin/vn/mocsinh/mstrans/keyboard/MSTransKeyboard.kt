@@ -18,6 +18,7 @@ import android.text.style.AbsoluteSizeSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.text.style.ReplacementSpan
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -145,6 +146,8 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
     /** Runs when "Xong" closes the panel. */
     private var panelDone: (() -> Unit)? = null
     private var languagePill: TextView? = null
+    /** The bar's line while a translation is being written: it shows the translation as it comes. */
+    private var busyLabel: TextView? = null
 
     private var mode: Mode = Mode.Normal
         set(value) {
@@ -879,6 +882,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         if (!built) return
         bar.removeAllViews()
         languagePill = null
+        busyLabel = null
         if (privateField) {
             bar.addView(if (emailField) emailChips() else status("Nhập bảo mật", color = c.secondary), weighted())
             panel.visibility = View.GONE
@@ -901,7 +905,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
                 bar.addView(pill("Xong") { mode = Mode.Normal })
             }
             Mode.Busy -> {
-                bar.addView(status("Đang dịch sang ${activeTarget?.name ?: "ngôn ngữ đích"}…", spinner = true), weighted())
+                bar.addView(status("Đang dịch sang ${activeTarget?.name ?: "ngôn ngữ đích"}…", spinner = true) { busyLabel = it }, weighted())
                 bar.addView(pill("Hủy") {
                     task?.cancel()
                     outgoing = null
@@ -988,7 +992,10 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         return scroll
     }
 
-    private fun status(text: String, color: Int = c.text, spinner: Boolean = false, iconId: Int? = null, tint: Int = c.green): View =
+    private fun status(
+        text: String, color: Int = c.text, spinner: Boolean = false, iconId: Int? = null, tint: Int = c.green,
+        made: ((TextView) -> Unit)? = null,
+    ): View =
         horizontal(6).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), 0, 0, 0)
@@ -997,7 +1004,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
                 setImageDrawable(getDrawable(iconId)!!.mutate().apply { setTint(tint) })
                 layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
             })
-            addView(label(text, TextSize.SUBHEADLINE, color).oneLine())
+            addView(label(text, TextSize.SUBHEADLINE, color).oneLine().also { made?.invoke(it) })
         }
 
     /** The Mộc Sinh mark: shows which keyboard is up, and opens everything at once. */
@@ -1251,6 +1258,7 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
                 val result = Translator(apiKey, settings.model, settings).translate(draft.suffix, target, context, checkMeaning) { translation, whole ->
                     // On OkHttp's thread: into the field at once, while the meaning check is still being written.
                     if (whole) main.post { if (outgoing === job) insert(job, Translation(translation, null, target)) }
+                    else main.post { preview(job, translation) }
                 }
                 if (outgoing === job) answered(job, result)
             } catch (e: CancellationException) {
@@ -1261,6 +1269,19 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
                 if (job.inserted == null && mode == Mode.Busy) mode = Mode.Failed(e.message ?: "Không dịch được. Thử lại.")
             }
         }
+    }
+
+    /**
+     * The translation as far as it is written: on the bar in place of "Đang dịch…", its newest words in
+     * view, so the wait is spent reading it. It goes into the chat only once it is whole.
+     */
+    private fun preview(job: Outgoing, partial: String) {
+        if (outgoing !== job || job.inserted != null || mode != Mode.Busy) return
+        val label = busyLabel ?: return
+        val text = partial.lines().filter { it.isNotBlank() }.joinToString(" ")
+        if (text.isEmpty() || label.text.toString() == text) return
+        label.ellipsize = TextUtils.TruncateAt.START
+        label.text = text
     }
 
     /** The translation is whole: into the field (its meaning check may still be coming). */

@@ -328,8 +328,11 @@ class ConversationModel(
          */
         private const val LUNA_PATIENCE = 2.5
         private const val SOL_PATIENCE = 5.0
-        /** The meeting's latest sentences GPT gets with each one. */
-        private const val CONTEXT_LINES = 8
+        /**
+         * The meeting's latest sentences GPT gets with each one: enough for a meeting of four people
+         * and more to still hold each one's last words (who "he" and "that price" are).
+         */
+        private const val CONTEXT_LINES = 12
         /** How long the sound after the button goes up is still the user's turn (ms). */
         private const val MINE_TAIL = 350L
         /**

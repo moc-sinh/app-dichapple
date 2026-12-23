@@ -541,8 +541,9 @@ final class ConversationModel {
     /// for many seconds): the first answer is taken. Luna answers a sentence in about a second.
     private static let lunaPatience = 2.5
     private static let solPatience = 5.0
-    /// The meeting's latest sentences GPT gets with each one.
-    private static let contextLines = 8
+    /// The meeting's latest sentences GPT gets with each one: enough for a meeting of four people
+    /// and more to still hold each one's last words (who "he" and "that price" are).
+    private static let contextLines = 12
     /// How long the sound after the button goes up is still the user's turn.
     private static let mineTail = 0.35
     /// A Soniox sentence paused without a full stop ends once its speaker has said nothing more for

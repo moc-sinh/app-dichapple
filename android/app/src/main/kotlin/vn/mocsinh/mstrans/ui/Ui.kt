@@ -13,12 +13,14 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -250,6 +252,15 @@ fun Context.pill(
         if (iconId != null) {
             if (trailingIcon) trailing(iconId, fore) else leading(iconId, fore, 16, 6)
             gravity = Gravity.CENTER
+        }
+        if (style == PillStyle.PRIMARY) {
+            // The one action of a bar stands a little off it: a soft shadow of its own green.
+            outlineProvider = ViewOutlineProvider.BACKGROUND
+            elevation = dpf(3)
+            if (Build.VERSION.SDK_INT >= 28) {
+                outlineSpotShadowColor = back
+                outlineAmbientShadowColor = back
+            }
         }
         setOnClickListener { action() }
     }
