@@ -62,17 +62,20 @@ echo "::endgroup::"
 FAILED=0
 shot() {
     local name=$1 text=${2:-}
-    "$ADB" shell am force-stop "$APP"
-    # One string for the phone's shell, the draft in quotes: it has spaces.
-    timeout 60 "$ADB" shell "am start -W -n $HOST${text:+ --es text '$text'}" >/dev/null
+    # A new message box each time, without stopping the app: Android takes the keyboard away from an
+    # app that is force-stopped and goes back to its own. One string for the phone's shell, the
+    # draft in quotes: it has spaces.
+    timeout 60 "$ADB" shell "am start -W -n $HOST --activity-clear-task${text:+ --es text '$text'}" >/dev/null
     sleep 6
     "$ADB" exec-out screencap -p > "$OUT/$name.png"
-    # The keyboard's window is up when the input method says it is shown.
-    if "$ADB" shell dumpsys input_method | grep -q -E 'mInputShown=true|mShowRequested=true'; then
+    # The keyboard's window is up when the input method says it is shown, and it is MSTrans's.
+    local current
+    current=$("$ADB" shell settings get secure default_input_method | tr -d '\r')
+    if [ "$current" = "$IME" ] && "$ADB" shell dumpsys input_method | grep -q -E 'mInputShown=true|mShowRequested=true'; then
         echo "$name.png: keyboard shown"
     else
         FAILED=1
-        echo "::error::The keyboard did not come up for $name.png"
+        echo "::error::MSTrans's keyboard did not come up for $name.png (keyboard: $current)"
     fi
 }
 
