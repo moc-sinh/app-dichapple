@@ -4,6 +4,11 @@
   `Prompt.precision`): bám sát chữ người viết (không thêm, không bớt, không viết lại cho hay), trong khuôn đó chọn từ
   chuẩn xác như người bản ngữ học cao (mức IELTS 9.0), không dịch từng chữ máy móc. Dịch ngược làm từ bản dịch, theo
   từng cụm, để lộ đúng chỗ lệch nghĩa. Luật Swift dùng chung nên bàn phím iPhone cũng nhận ở bản dựng sau; Android chưa đổi.
+- **24/12, một bộ luật cho bốn nền tảng**: phiên điều phối (được người dùng giao quyết việc gộp) giữ prompt dịch của
+  nhánh iPhone/Android trong `Shared/Translator.swift` (`closeAndPrecise`: cùng ý sát chữ + từ chuẩn IELTS 9.0) và giữ
+  câu lệnh dịch ngược của nhánh này. Windows đã chuyển theo đúng câu chữ đó (`TranslationRules.CloseAndPrecise`,
+  `Register`; bỏ `Precision`), đặt sau phần đầu dùng chung nên bộ nhớ đệm prompt của OpenAI vẫn dùng được. Trong lúc chờ
+  gộp, nhánh này không sửa `Shared/Translator.swift` và `App/Conversation/`.
 - **Dịch ngược song song**: popup (`QuickResultWindow`) và ô kết quả cửa sổ chính (`MeaningPane`, `ArrangeResult`) đặt
   "Bản dịch · {tiếng}" cạnh "Dịch ngược · Tiếng Việt" khi đủ rộng, xếp dưới khi hẹp; chữ dịch ngược hiện dần khi đang
   viết (`AssistantResult.MeaningLive`). Cài đặt: "Kiểm tra nghĩa" đổi thành "Dịch ngược để đối chiếu".

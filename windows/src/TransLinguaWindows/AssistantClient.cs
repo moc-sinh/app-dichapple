@@ -992,12 +992,15 @@ public static class AssistantClient
 		if (!IsOutgoing(input))
 		{
 			string who = (input.Direction == "incoming") ? " The partner wrote it to the user." : "";
-			string like = (input.TargetLanguage == "vi") ? "" : (" Stay close to what was written, with the same tone, politeness and degree of certainty, in correct, natural " + lang + ": no calque and no paraphrase. Keep the meaning exactly.");
-			return common + "\n\nTranslate selected_message from " + from + " into " + lang + "." + who + only + like + TranslationRules.For(input.TargetLanguage, fromVietnamese: false) + TranslationRules.AboutUser(settings);
+			string source = (input.Direction == "incoming") ? "the partner wrote" : "was written";
+			string keep = (input.TargetLanguage == "vi") ? "" : "\n- Keep the writer's tone, politeness and degree of certainty, in correct, natural " + lang + ". Keep the meaning exactly.";
+			return common + "\n\nTranslate selected_message from " + from + " into " + lang + "." + who + only + "\nHow to translate:\n"
+				+ TranslationRules.CloseAndPrecise(source, lang) + keep
+				+ "\n-" + TranslationRules.For(input.TargetLanguage, fromVietnamese: false) + TranslationRules.AboutUser(settings);
 		}
 		string s = common + "\n\nselected_message is the user's own message to a partner, usually written in Vietnamese. Translate it from " + from + " into " + lang + "." + only + "\nHow to translate:\n"
-			+ "- Follow the user's own wording: say what they wrote, in the order they wrote it, in the exact words a highly educated native " + lang + " writer would choose for it. Do not rewrite it into a different message; leave the literal wording only where " + lang + " grammar or idiom requires it.\n"
-			+ "- Register: " + TranslationRules.ToneInstruction(input.Tone) + ". Carry it in word choice and forms of address, never by adding sentences or pleasantries.\n"
+			+ TranslationRules.CloseAndPrecise("the user typed", lang) + "\n"
+			+ TranslationRules.Register(input.Tone, lang) + "\n"
 			+ "- Keep the meaning exactly. Do not add, drop, soften or strengthen anything. Keep names, numbers, prices, currencies, units, dates, times, product codes, links, emoji and line breaks.\n"
 			+ "- Vietnamese forms of address and particles (anh, chị, em, bên em, bên anh, ạ, nhé, nha…) carry politeness and the relationship; express them the way " + lang + " does, not literally.\n"
 			+ "- Keep brand names and terms already written in " + lang + " or English, unless " + lang + " has a standard term.\n"
