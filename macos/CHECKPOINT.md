@@ -1,3 +1,18 @@
+# Mac 1.5.0 — Hội thoại: mỗi người nói một màu, đặt được tên — 24/12/2026
+
+- Nhánh đã gộp `29a1e09` (bản gộp bốn nền tảng của phiên điều phối): lõi Swift dùng chung nay có số người nói ổn định
+  qua các phiên Soniox (`SpeakerRoster`), tên người nói (`Meeting.speakerNames`, `ConversationModel.nameSpeaker`) và
+  prompt `closeAndPrecise`. Bản Mac nhận phần lõi qua gộp; phần nhìn làm ở đây:
+- `Theme.swift`: `MS.voiceInks` (8 màu mực cho 8 giọng, sáng/tối, ≥ 5,9:1 trên thẻ và trên nền; kiểm trong
+  `SelfCheck.checkLook`), `MS.voice(_:names:)`: theo số, hoặc theo số đầu tiên mang cùng tên (đặt cùng tên cho hai số
+  thì là một người, một màu). Không dùng xanh ngọc của người dùng hay đỏ báo lỗi.
+- `ConversationWindow.swift`: nhãn người nói (`whoLabel`) tô màu giọng cho chấm và tên; bấm vào nhãn mở popover
+  `SpeakerNameForm` (gõ tên, chọn tên đã có, bỏ tên). Biên bản (Tóm tắt) dùng `meeting.who(line)` và màu giọng.
+- Ảnh `--screens`: Hội thoại mẫu có "Chị Lý" (Người 2 đã đặt tên); thêm `conversation-5-name-a-voice`,
+  `conversation-6-name-a-voice-dark`. **Chưa chạy trên Mac thật**: popover đặt tên mới chỉ thấy qua ảnh.
+
+---
+
 # Mac 1.4.0 — dịch sát chữ, dịch ngược song song, giao diện "Sương" — 23/12/2026
 
 - Chung đợt với Windows 1.17.0; chi tiết luật dịch và Soniox: `../windows/CHECKPOINT.md`.

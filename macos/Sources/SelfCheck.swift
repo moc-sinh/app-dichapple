@@ -112,7 +112,13 @@ enum SelfCheck {
             ("emerald words on the popup's cell at its hardest (Dịch ngược)", (0x1F5A43, 0x8FCDB0), (0xE2DCD6, 0x3A3634)),
         ]
         var results: [(Bool, String)] = []
-        for (name, text, back) in pairs {
+        // Each voice of Hội thoại on the card it is written on (white, or the page in the minutes).
+        var all = pairs
+        for (index, ink) in MS.voiceInks.enumerated() {
+            all.append(("voice \(index + 1) on white", ink, (0xFFFFFF, 0x171C19)))
+            all.append(("voice \(index + 1) on the page", ink, (0xF6F8F7, 0x101412)))
+        }
+        for (name, text, back) in all {
             let light = contrast(text.0, back.0)
             let dark = contrast(text.1, back.1)
             results.append((light >= 4.5 && dark >= 4.5,
@@ -169,6 +175,11 @@ enum SelfCheck {
         if #available(macOS 14.0, *) {
             let blocks = ConversationModel.blocks(Screens.sampleMeeting())
             check(blocks.count == 4 && blocks.first?.count == 2, "conversation: one speaker's sentences in one block (\(blocks.map(\.count)))")
+            check(MS.voiceIndex(of: "1") == 0 && MS.voiceIndex(of: "2") == 1 && MS.voiceIndex(of: "9") == 0
+                  && MS.voiceIndex(of: "") == nil && MS.voiceIndex(of: "x") == nil,
+                  "conversation: a colour for each voice told apart, none for the others")
+            check(MS.voiceIndex(of: "4", names: ["2": "Chị Lý", "4": "Chị Lý"]) == 1 && MS.voiceIndex(of: "4", names: ["2": "Chị Lý"]) == 3,
+                  "conversation: a person named again under a new number keeps their colour")
             check(Conversations.available, "conversation: available on macOS 14")
         } else {
             check(!Conversations.available, "conversation: not before macOS 14")
@@ -345,13 +356,20 @@ enum Screens {
             let state = MainWindowState(tab: .conversation, makeHost: { host })
             shoot(MainWindowView(state: state, conversationDemo: [ConversationModel.Entry]()), "conversation-1-first-time", in: folder,
                   width: 780, height: 700)
-            shoot(MainWindowView(state: state, conversationDemo: sampleMeeting()), "conversation-2-meeting", in: folder,
+            // The second voice was named by the user: each voice in its own colour.
+            let names = ["2": "Chị Lý"]
+            shoot(MainWindowView(state: state, conversationDemo: sampleMeeting(), conversationNames: names), "conversation-2-meeting", in: folder,
                   width: 780, height: 700)
-            shoot(MainWindowView(state: state, conversationDemo: sampleMeeting()), "conversation-3-meeting-dark", in: folder,
-                  width: 780, height: 700, dark: true)
+            shoot(MainWindowView(state: state, conversationDemo: sampleMeeting(), conversationNames: names), "conversation-3-meeting-dark",
+                  in: folder, width: 780, height: 700, dark: true)
             // The smallest the window goes.
-            shoot(MainWindowView(state: state, conversationDemo: sampleMeeting()), "conversation-4-meeting-small", in: folder,
-                  width: 600, height: 520)
+            shoot(MainWindowView(state: state, conversationDemo: sampleMeeting(), conversationNames: names), "conversation-4-meeting-small",
+                  in: folder, width: 600, height: 520)
+            // Naming a voice (the popover's form), with a name already given to another voice.
+            shoot(SpeakerNameForm(number: "3", name: .constant(""), current: nil, others: ["Chị Lý"], save: { _ in }).background(MS.bg),
+                  "conversation-5-name-a-voice", in: folder, width: 280)
+            shoot(SpeakerNameForm(number: "2", name: .constant("Chị Lý"), current: "Chị Lý", save: { _ in }).background(MS.bg),
+                  "conversation-6-name-a-voice-dark", in: folder, width: 280, dark: true)
         }
         exit(0)
     }

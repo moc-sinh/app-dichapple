@@ -145,13 +145,16 @@ final class MainWindowState: ObservableObject {
 /// The main window: the three tabs on top, the chosen one under them. Hội thoại takes the message boxes' place.
 struct MainWindowView: View {
     @ObservedObject var state: MainWindowState
-    /// Sample sentences instead of the meeting's (`[ConversationModel.Entry]`), for `--screens`.
+    /// Sample sentences instead of the meeting's (`[ConversationModel.Entry]`), for `--screens`, and the names
+    /// given to their voices.
     var conversationDemo: Any?
+    var conversationNames: [String: String] = [:]
     @StateObject private var translator = TranslatorModel()
 
-    init(state: MainWindowState, conversationDemo: Any? = nil) {
+    init(state: MainWindowState, conversationDemo: Any? = nil, conversationNames: [String: String] = [:]) {
         self.state = state
         self.conversationDemo = conversationDemo
+        self.conversationNames = conversationNames
     }
 
     var body: some View {
@@ -186,7 +189,7 @@ struct MainWindowView: View {
 
     @ViewBuilder private var conversation: some View {
         if #available(macOS 14.0, *), let host = state.host as? ConversationHost {
-            ConversationWindowView(host: host, demo: conversationDemo as? [ConversationModel.Entry])
+            ConversationWindowView(host: host, demo: conversationDemo as? [ConversationModel.Entry], demoNames: conversationNames)
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 MSNote(text: "Hội thoại cần macOS 14 (Sonoma) trở lên. Máy Mac này chạy macOS "

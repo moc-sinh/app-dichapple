@@ -84,6 +84,9 @@ Hội thoại (họp, nói chuyện trực tiếp; cần macOS 14 trở lên)
   Phím Space chỉ là "Tôi nói" khi đang ở thẻ Hội thoại. Phím Esc không ẩn cửa sổ khi micro đang bật.
 - Đóng cửa sổ thì micro tắt, cuộc họp vẫn giữ để quay lại.
 - Bấm đúp một câu để hiện chữ to cho đối tác đọc. Bấm chuột phải để đọc lại hoặc chép câu.
+- Mỗi người nói có một màu riêng ("Người 1", "Người 2"...). Bấm vào tên đó để đặt tên thật
+  (ví dụ "Anh Vương"): tên hiện trên màn hình, trong biên bản và giúp bản dịch xưng hô đúng. Nếu một
+  người bị tách thành hai số, đặt cùng một tên cho cả hai.
 - Cuộc họp được lưu trên máy Mac này. Key Soniox / Google (nếu dùng): Cài đặt... -> Hội thoại;
   chủ app có thể cấp sẵn.
 

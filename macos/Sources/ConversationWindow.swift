@@ -151,8 +151,9 @@ private enum ConversationSheet: Identifiable {
 @available(macOS 14.0, *)
 struct ConversationWindowView: View {
     let host: ConversationHost
-    /// Sample sentences instead of the meeting's, for `--screens`.
+    /// Sample sentences instead of the meeting's, for `--screens`, and the names given to their voices.
     var demo: [ConversationModel.Entry]?
+    var demoNames: [String: String] = [:]
     @Bindable private var model: ConversationModel
     @State private var sheet: ConversationSheet?
     /// The transcript keeps its last sentence in view until the user scrolls up to read.
@@ -161,9 +162,10 @@ struct ConversationWindowView: View {
 
     private static let bottom = "bottom"
 
-    init(host: ConversationHost, demo: [ConversationModel.Entry]? = nil) {
+    init(host: ConversationHost, demo: [ConversationModel.Entry]? = nil, demoNames: [String: String] = [:]) {
         self.host = host
         self.demo = demo
+        self.demoNames = demoNames
         _model = Bindable(wrappedValue: host.model)
     }
 
@@ -195,6 +197,9 @@ struct ConversationWindowView: View {
     }
 
     private var entries: [ConversationModel.Entry] { demo ?? model.entries }
+
+    /// The names the user gave the room's voices, by their number.
+    private var speakerNames: [String: String] { demo == nil ? (model.meeting.speakerNames ?? [:]) : demoNames }
 
     // MARK: Header
 
@@ -340,7 +345,9 @@ struct ConversationWindowView: View {
                                               showsOriginal: model.showsOriginal,
                                               retry: { model.retry($0) },
                                               repeatAloud: { model.repeatAloud($0) },
-                                              enlarge: { sheet = .enlarged($0) })
+                                              enlarge: { sheet = .enlarged($0) },
+                                              speakerNames: speakerNames,
+                                              nameSpeaker: demo == nil ? { model.nameSpeaker($0, as: $1) } : nil)
                     }
                     if pending > 0 {
                         HStack(spacing: 8) {
@@ -671,6 +678,7 @@ private struct TalkControl: View {
 
 /// One person's sentences said one after another: who and when once, then each sentence's translation over the
 /// words as said. A right click offers Đọc lại, Hiện to and copying; a double click shows the user's own large.
+/// A voice Soniox told apart has its own colour, and a click on who it is names it.
 @available(macOS 14.0, *)
 private struct ConversationBlockCard: View {
     let entries: [ConversationModel.Entry]
@@ -679,16 +687,38 @@ private struct ConversationBlockCard: View {
     var retry: (UUID) -> Void
     var repeatAloud: (UUID) -> Void
     var enlarge: (ConversationModel.Entry) -> Void
+    /// The names the user gave the room's voices, by their number.
+    var speakerNames: [String: String] = [:]
+    /// A voice's number and the name the user gives it (empty: none); nil where names cannot be given.
+    var nameSpeaker: ((String, String) -> Void)?
+    @State private var naming = false
+    @State private var nameDraft = ""
 
     private var first: ConversationModel.Entry { entries[0] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Circle().fill(dot).frame(width: 7, height: 7).accessibilityHidden(true)
-                Text(who)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(MS.ink2)
+                if let nameSpeaker, !first.mine, !first.speaker.isEmpty {
+                    Button {
+                        nameDraft = speakerNames[first.speaker] ?? ""
+                        naming = true
+                    } label: {
+                        whoLabel.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Bấm để đặt tên cho người nói này")
+                    .accessibilityHint("Đặt tên cho người nói này")
+                    .popover(isPresented: $naming, arrowEdge: .bottom) {
+                        SpeakerNameForm(number: first.speaker, name: $nameDraft, current: speakerNames[first.speaker],
+                                        others: otherNames) { name in
+                            nameSpeaker(first.speaker, name)
+                            naming = false
+                        }
+                    }
+                } else {
+                    whoLabel
+                }
                 Spacer()
                 Text(first.at, style: .time)
                     .font(.system(size: 11))
@@ -788,16 +818,100 @@ private struct ConversationBlockCard: View {
     /// What the block was said in, once known.
     private var language: String { entries.first { !$0.language.isEmpty }?.language ?? "" }
 
-    private var who: String {
-        if first.mine { return "Tôi → \(Meeting.languageName(first.target))" }
-        let speaker = first.speaker.isEmpty ? "" : "Người \(first.speaker) · "
-        return speaker + (language.isEmpty ? "Đang nghe" : Meeting.languageName(language))
+    /// The dot and who spoke: the voice's name (or "Người 2") in its own colour, then what it spoke.
+    private var whoLabel: some View {
+        HStack(spacing: 8) {
+            Circle().fill(dot).frame(width: 7, height: 7).accessibilityHidden(true)
+            (Text(speaker).foregroundColor(voice ?? MS.ink2) + Text(spoke).foregroundColor(MS.ink2))
+                .font(.system(size: 12, weight: .semibold))
+        }
     }
 
-    /// Emerald: the user. Terracotta: a partner. Grey: someone speaking Vietnamese.
+    /// The name the user gave this voice, or its number; nothing for the user and for a voice not told apart.
+    private var speaker: String {
+        if first.mine || first.speaker.isEmpty { return "" }
+        return speakerNames[first.speaker] ?? "Người \(first.speaker)"
+    }
+
+    private var spoke: String {
+        if first.mine { return "Tôi → \(Meeting.languageName(first.target))" }
+        return (speaker.isEmpty ? "" : " · ") + (language.isEmpty ? "Đang nghe" : Meeting.languageName(language))
+    }
+
+    /// Names given to the other voices: this one may be one of them, heard again under a new number.
+    private var otherNames: [String] {
+        Set(speakerNames.values).subtracting([speakerNames[first.speaker] ?? ""]).sorted()
+    }
+
+    private var voice: Color? { first.mine ? nil : MS.voice(first.speaker, names: speakerNames) }
+
+    /// Emerald: the user. A voice told apart: its own colour, the same wherever it speaks. Otherwise terracotta
+    /// for a partner and grey for someone speaking Vietnamese.
     private var dot: Color {
         if first.mine { return MS.brand }
+        if let voice { return voice }
         return language == Language.vietnamese.code ? MS.muted : MS.accent
+    }
+}
+
+/// Who a voice is: a name typed, or one already given (the same person heard again under a new number).
+@available(macOS 14.0, *)
+struct SpeakerNameForm: View {
+    let number: String
+    @Binding var name: String
+    /// The name this voice has now, if any.
+    var current: String?
+    /// Names given to the other voices.
+    var others: [String]
+    var save: (String) -> Void
+    @FocusState private var typing: Bool
+
+    init(number: String, name: Binding<String>, current: String? = nil, others: [String] = [], save: @escaping (String) -> Void) {
+        self.number = number
+        _name = name
+        self.current = current
+        self.others = others
+        self.save = save
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Người \(number) là ai?")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(MS.ink)
+            TextField("Tên, ví dụ: Anh Vương", text: $name)
+                .modifier(MSField(height: 30))
+                .focused($typing)
+                .onSubmit { save(name) }
+            if !others.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Hoặc là người đã có tên")
+                        .font(.system(size: 12))
+                        .foregroundColor(MS.muted)
+                    ForEach(others, id: \.self) { other in
+                        Button(other) { save(other) }
+                            .buttonStyle(MSButtonStyle(kind: .secondary, height: 26))
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                if current != nil {
+                    Button("Bỏ tên") { save("") }
+                        .buttonStyle(MSButtonStyle(kind: .quiet, height: 28))
+                }
+                Spacer()
+                Button("Lưu") { save(name) }
+                    .buttonStyle(MSButtonStyle(kind: .primary, height: 28))
+                    .keyboardShortcut(.defaultAction)
+            }
+            Text("Tên hiện thay cho “Người \(number)” trên màn hình, trong biên bản và giúp bản dịch xưng hô đúng.")
+                .font(.system(size: 12))
+                .foregroundColor(MS.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(width: 280)
+        .onAppear { typing = true }
     }
 }
 
@@ -1069,8 +1183,9 @@ private struct MeetingDetail: View {
                             if index > 0 { MSDivider() }
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 8) {
-                                    Circle().fill(line.mine ? MS.brand : MS.accent).frame(width: 6, height: 6)
-                                    Text(line.who).font(.system(size: 12, weight: .semibold)).foregroundColor(MS.ink2)
+                                    Circle().fill(line.mine ? MS.brand : MS.voice(line.speaker ?? "", names: meeting.speakerNames ?? [:]) ?? MS.accent)
+                                        .frame(width: 6, height: 6)
+                                    Text(meeting.who(line)).font(.system(size: 12, weight: .semibold)).foregroundColor(MS.ink2)
                                     Spacer()
                                     Text(line.at, style: .time).font(.system(size: 11)).foregroundColor(MS.muted)
                                 }

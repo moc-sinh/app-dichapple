@@ -41,6 +41,28 @@ enum MS {
     static let infoInk = color(0x2D4C75, 0xA3C0E8)
     static let infoSoft = color(0xE7EDF5, 0x182638)
 
+    // The room's voices in Hội thoại: an ink for each, so who is speaking shows at a glance in a meeting of four
+    // people and more. The first is the partner's terracotta; never the user's emerald or the red of a failure.
+    static let voiceInks: [(UInt32, UInt32)] = [
+        (0x97421F, 0xF0A07C), (0x2D4C75, 0xA3C0E8), (0x7A3E78, 0xD9A6D6), (0x7A5513, 0xE5C07A),
+        (0x1E6278, 0x8CCBE0), (0x9A3A5C, 0xF0A3BF), (0x54498F, 0xB9AFEA), (0x5E5A1E, 0xCFC97A),
+    ]
+    static let voices: [Color] = MS.voiceInks.map { MS.color($0.0, $0.1) }
+
+    /// Which of the inks a voice Soniox told apart has: by its number, or by the first number that has its name
+    /// (a person heard again under a new number keeps their colour once named the same). Nil when not told apart.
+    static func voiceIndex(of speaker: String, names: [String: String] = [:]) -> Int? {
+        guard var number = Int(speaker), number > 0 else { return nil }
+        if let name = names[speaker] {
+            number = names.filter { $0.value == name }.compactMap { Int($0.key) }.min() ?? number
+        }
+        return (number - 1) % voiceInks.count
+    }
+
+    static func voice(_ speaker: String, names: [String: String] = [:]) -> Color? {
+        voiceIndex(of: speaker, names: names).map { voices[$0] }
+    }
+
     // The translation popup: a sheer nude sheet, so the chat under it still shows through. Only the two inks are
     // written on it (the muted one is too faint when a dark chat is under the light sheet); the back-translation
     // sits on a cell that is lighter by day and darker by night.
