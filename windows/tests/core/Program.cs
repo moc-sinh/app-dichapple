@@ -140,6 +140,11 @@ static class P
 		Environment.SetEnvironmentVariable("MSTRANS_TEST_DATA_DIR", Path.Combine(Path.GetTempPath(), "mstrans-core-" + Guid.NewGuid().ToString("N")));
 		ConversationPartsChecks.Run(Check);
 		ConversationPortChecks.Run(Check);
+		// The language Windows is told for a text, so Han characters come from one font.
+		Check(TextScript.Tag("老板，我们今天下午4点前把报价单发给您。") == "zh-Hans" && TextScript.Tag("好的 OK 12.5", "zh") == "zh-Hans", "text language: Chinese is simplified Chinese unless told otherwise");
+		Check(TextScript.Tag("請您今天下午四點前回覆", "zh-Hant") == "zh-Hant" && TextScript.Tag("請回覆", "zh-TW") == "zh-Hant" && TextScript.Tag("請回覆", "yue") == "zh-Hant", "text language: traditional Chinese when the language says so");
+		Check(TextScript.Tag("本日中に見積書をお送りします") == "ja" && TextScript.Tag("見積書", "ja") == "ja" && TextScript.Tag("견적서를 보내 드리겠습니다") == "ko" && TextScript.Tag("見積書", "ko") == "ko", "text language: Japanese by its kana, Korean by its hangul, or as told for Han alone");
+		Check(TextScript.Tag("Anh gửi giúp em bảng báo giá nhé.") == null && TextScript.Tag("สวัสดีครับ", "th") == null && TextScript.Tag("") == null && TextScript.Tag(null) == null, "text language: nothing to tell for other scripts");
 		Settings();
 		Prompts();
 		Mentions();

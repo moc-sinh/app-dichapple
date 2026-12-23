@@ -23,6 +23,7 @@
     <Compile Include="../../src/TransLinguaWindows/TranslationGlossaryEntry.cs" />
     <Compile Include="../../src/TransLinguaWindows/TranslationMemoryEntry.cs" /><Compile Include="../../src/TransLinguaWindows/StreamingJson.cs" /><Compile Include="../../src/TransLinguaWindows/TranslationCache.cs" />
     <Compile Include="../../src/TransLinguaWindows/LanguageCatalog.cs" />
+    <Compile Include="../../src/TransLinguaWindows/TextScript.cs" />
     <Compile Include="../../src/TransLinguaWindows/Language.cs" />
     <Compile Include="../../src/TransLinguaWindows/MessageText.cs" />
     <Compile Include="../../src/TransLinguaWindows/MentionText.cs" />

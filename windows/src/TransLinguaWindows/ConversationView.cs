@@ -798,10 +798,13 @@ public sealed class ConversationView : UserControl
             Margin = new Thickness(0, 5, 0, 0),
             Foreground = BrushFor(entry.State == ConversationEntryState.Failed ? "DangerBrush" : hearing ? "Ink2Brush" : "InkBrush")
         };
+        // Each line in its own language: the translation in the one it was made into, the words heard in theirs.
+        TextLanguage.Apply(result, line, translation.Length > 0 ? entry.Target : entry.Language);
         content.Children.Add(result);
         if (entry.Text.Length > 0 && entry.Text != line)
         {
             TextBlock original = Small(entry.Text);
+            TextLanguage.Apply(original, entry.Text, entry.Language);
             original.FontSize = 13;
             original.Margin = new Thickness(0, 4, 0, 0);
             content.Children.Add(original);
@@ -864,6 +867,7 @@ public sealed class ConversationView : UserControl
         Tool(actions, new Button(), "Chép bản dịch", () => Copy(entry.Translation));
         Tool(actions, new Button(), "Đọc lại", () => _model.Repeat(entry.Id));
         var text = new TextBlock { Text = entry.Translation, FontSize = 38, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold };
+        TextLanguage.Apply(text, entry.Translation, entry.Target);
         content.Children.Add(new ScrollViewer { Content = text, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         Dialog("Bản dịch", content, 650, 390).ShowDialog();
     }

@@ -170,6 +170,9 @@ public sealed class QuickResultWindow : PassiveWindow
 
 	private readonly DockPanel _actionRow;
 
+	// The language the translation shown is in (SetState's), for the words that still stream in.
+	private string _target = "";
+
 	public Action? OpenSettings { get; set; }
 
 	// The shadow's own layer: everything of it under the sheet is cut away, only the shadow around the sheet is
@@ -427,6 +430,8 @@ public sealed class QuickResultWindow : PassiveWindow
 		_meta.Text = contextLabel;
 		_meta.Visibility = (string.IsNullOrWhiteSpace(contextLabel) ? Visibility.Collapsed : Visibility.Visible);
 		_text.Text = text;
+		_target = target;
+		TextLanguage.Apply(_text, text, target);
 		bool notice = !busy && string.IsNullOrWhiteSpace(text) && !string.IsNullOrWhiteSpace(status);
 		_message.Text = notice ? status : "";
 		_message.Visibility = notice ? Visibility.Visible : Visibility.Collapsed;
@@ -460,6 +465,7 @@ public sealed class QuickResultWindow : PassiveWindow
 	public void SetPartial(string text, string status)
 	{
 		_text.Text = text;
+		TextLanguage.Apply(_text, text, _target);
 		_message.Visibility = Visibility.Collapsed;
 		_status.Text = status;
 		_status.Visibility = string.IsNullOrWhiteSpace(status) ? Visibility.Collapsed : Visibility.Visible;
@@ -507,6 +513,7 @@ public sealed class QuickResultWindow : PassiveWindow
 			_original.Inlines.Clear();
 			_original.Inlines.Add(new Run("Bạn viết  ") { FontWeight = FontWeights.SemiBold });
 			_original.Inlines.Add(new Run(text.Replace("\r\n", "\n").Replace('\n', ' ')));
+			TextLanguage.Apply(_original, text);
 			_original.Visibility = Visibility.Visible;
 		}
 		Relayout(growOnly: false);

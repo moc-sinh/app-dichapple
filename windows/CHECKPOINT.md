@@ -11,6 +11,9 @@
   `MS.popupOpacity`), khung chat bên dưới vẫn hiện qua. Chữ trên popup chỉ dùng hai tông mực (≥ 5:1 kể cả khi bên dưới
   là chat nền tối); ô dịch ngược là một ô sáng hơn (`PopupCellBrush`). Bóng đổ chỉ ở ngoài tấm (`ShadowLayer`). Mac:
   panel không khung, không bóng, tự vẽ góc bo và viền mảnh. Muốn trong hơn hay đục hơn: đổi một con số đó.
+- **Chữ Hán một phông** (`TextLanguage.cs`, `TextScript.cs`): WPF chọn phông chữ Hán theo ngôn ngữ của phần tử; trước
+  đây app không báo nên câu tiếng Trung bị vẽ nửa phông Nhật nửa phông Trung (đậm nhạt lẫn lộn ở chữ đậm, thấy trên ảnh
+  CI Hội thoại). Nay popup, hai ô cửa sổ chính và từng dòng Hội thoại báo `zh-Hans` / `zh-Hant` / `ja` / `ko` theo chữ.
 - **Giao diện** (`App.xaml`): bỏ nền giấy sữa. Nền #F6F8F7, thẻ trắng, mực #18201C, xanh ngọc #1F5A43, cam đất cho lời
   đối tác; nhãn chữ thường, biểu tượng Segoe Fluent. Cửa sổ chính bỏ khung lồng khung, hai ô tự cao theo cửa sổ
   (`FitBoxes`). Hội thoại: nhãn trạng thái đổi màu theo nghĩa, lời đối tác không còn thẻ trong thẻ.
@@ -18,7 +21,7 @@
   docs.soniox.com mục Context): `general` chỉ còn nhãn ngắn (bối cảnh, ngành, chủ đề ≤ 80 ký tự); chủ đề dài và hồ sơ
   người dùng sang `text`; `terms` và `translation_terms` dùng dạng người ta thật sự nói ("cấp đông rời (IQF)" thành
   "cấp đông rời" và "IQF"), bỏ mục chỉ có số.
-- Kiểm tra: core 290, streaming 17, conversation 10 (máy Linux, .NET 8). Ảnh `tools/preview` dựng dưới Wine đã soát:
+- Kiểm tra: core 294, streaming 17, conversation 10 (máy Linux, .NET 8); CI Windows của `dba013e` qua (EXE 25/25). Ảnh `tools/preview` dựng dưới Wine đã soát:
   popup 12 ảnh (trên nền chat mẫu sáng và tối), cửa sổ chính 6 ảnh, Hội thoại, Cài đặt, Xin quyền. Bản Swift: Stream 1329, StreamLinux 36, Hội thoại 323
   và mô phỏng; CI macOS của `224f510` qua (dựng, self-check, ảnh).
 - Chưa kiểm: key OpenAI/Soniox thật (chất lượng dịch và ngữ cảnh Soniox chỉ kiểm theo tài liệu và kiểm thử ngoại tuyến),

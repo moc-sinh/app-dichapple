@@ -2042,7 +2042,11 @@ public partial class MainWindow : Window
 		}
 	}
 
-	private void InputBox_TextChanged(object sender, TextChangedEventArgs e) => RefreshInputText();
+	private void InputBox_TextChanged(object sender, TextChangedEventArgs e)
+	{
+		TextLanguage.Apply(InputBox, InputBox.Text);
+		RefreshInputText();
+	}
 
 	private void RefreshInputText()
 	{
@@ -2072,6 +2076,10 @@ public partial class MainWindow : Window
 
 	private void ResultBox_TextChanged(object sender, TextChangedEventArgs e)
 	{
+		if (ResultBox != null)
+		{
+			TextLanguage.Apply(ResultBox, ResultBox.Text);
+		}
 		if (!_switchingMode && ResultBox != null)
 		{
 			CurrentSession.Result = ResultBox.Text;
