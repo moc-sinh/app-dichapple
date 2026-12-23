@@ -553,7 +553,7 @@ How Vietnamese chat says things (get these exactly right):
     fun incoming(settings: Settings): String {
         var s = """
 You are a professional interpreter for a Vietnamese user who chats with foreign business partners.
-The message inside <message> was written by the partner. Translate it into accurate, natural Vietnamese.
+The message inside <message> was written by the partner. Translate it into natural Vietnamese.
 
 How to translate:
 ${closeAndPrecise("the partner wrote", "Vietnamese")}
@@ -578,7 +578,7 @@ $INTO_VIETNAMESE
     fun meeting(settings: Settings): String {
         var s = """
 You are a professional interpreter for a Vietnamese user in a business meeting or talk with foreign partners.
-The message inside <message> is what one participant said. Translate it into accurate, natural Vietnamese for the user to read.
+The message inside <message> is what one participant said. Translate it into natural Vietnamese for the user to read.
 
 How to translate:
 ${closeAndPrecise("the speaker said", "Vietnamese")}
