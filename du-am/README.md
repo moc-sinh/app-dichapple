@@ -35,6 +35,16 @@ Jamendo đã được xét và loại, vì điều khoản API của họ cấm 
 
 Dấu hiệu "lát gạch": ô vuông có mũi tên là bài tải được; đang tải thì viên gạch lấp dần; lưu xong là viên gạch vàng.
 
+## Ảnh màn hình
+
+Chụp từ bản xem thử trên trình duyệt ở khổ điện thoại (390×844), dữ liệu thật từ Audius và Internet Archive.
+
+![Chế độ tối: Khám phá, Tìm kiếm, Trình phát, Album, Thư viện](docs/screenshots/tong-quan-toi.jpg)
+
+![Chế độ sáng: Khám phá, Trình phát, Album, Thư viện, Thư viện trống](docs/screenshots/tong-quan-sang.jpg)
+
+Ảnh từng màn nằm trong `docs/screenshots/`.
+
 ## Chạy thử
 
 Cần Node 22 trở lên.
@@ -71,6 +81,55 @@ npm run typecheck
 npm test
 ```
 
+## Tự build APK Android
+
+Cần JDK 17 trở lên và Android SDK (biến `ANDROID_HOME` trỏ tới SDK).
+
+```bash
+npx expo prebuild --platform android
+```
+
+```bash
+cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+```
+
+Tệp ra ở `android/app/build/outputs/apk/release/app-release.apk`. Bản này ký bằng khoá thử nghiệm của Android, cài tay lên máy mình được nhưng không đưa lên Google Play được; muốn phát hành cần tạo khoá ký riêng. Bỏ tham số `-PreactNativeArchitectures` nếu cần cả bản cho máy ảo x86.
+
+## Build cho iPhone
+
+Chưa biên dịch được, vì cần máy Mac có Xcode và tài khoản Apple Developer. Đã kiểm tra được trên Linux: lệnh dưới đây sinh ra dự án Xcode `DuAm.xcodeproj` với tên hiển thị "Dư Âm", mã gói `com.mocsinh.duam`, đã bật phát âm thanh nền và không xin quyền micro.
+
+```bash
+npx expo prebuild --platform ios
+```
+
+Lệnh này trên máy Mac sẽ cài luôn CocoaPods và tạo `ios/DuAm.xcworkspace`. Mở tệp đó bằng Xcode, chọn Team ký ứng dụng rồi chạy lên máy. Cách khác không cần Mac là dịch vụ EAS Build của Expo.
+
+## Đã kiểm chứng gì, chưa kiểm chứng gì
+
+Đã chạy và qua (trên máy Linux, 23/12/2026):
+
+- `npm run typecheck`: không lỗi.
+- `npm test`: 91 kiểm thử qua, gồm đọc dữ liệu Audius và Internet Archive, lọc bài tải được, hàng đợi tải, thư viện, trình phát (chuyển bài, lặp, lỗi, hết giờ chờ), độ tương phản màu.
+- Đóng gói JavaScript cho web, Android và iOS bằng Metro.
+- Chạy thử tự động trên trình duyệt ở khổ điện thoại, cả chế độ sáng và tối, với dữ liệu thật: mở ứng dụng, phát một bài thịnh hành, mở trình phát, tạm dừng, tìm "piano", bật bộ lọc tải được, mở album, lưu hai bài, phát bài đã lưu, xem Thư viện, mở Cài đặt.
+
+- Build bản phát hành Android bằng Gradle: ra tệp APK cho máy arm64 (hầu hết điện thoại Android hiện nay), Android 7.0 trở lên, đã kèm sẵn mã JavaScript. Kiểm tra bằng `aapt2` và `apksigner`: tên gói `com.mocsinh.duam`, nhãn "Dư Âm", chữ ký hợp lệ. Tệp APK này **chưa được cài và chạy trên máy nào**.
+
+Chưa kiểm chứng được, vì máy dựng không có điện thoại, máy ảo hay Xcode:
+
+- Chạy trên điện thoại Android thật và iPhone thật.
+- Tải tệp về bộ nhớ máy trên thiết bị (trên trình duyệt chỉ thử được bản giữ trong bộ nhớ tab).
+- Phát nền khi tắt màn hình, điều khiển từ màn hình khoá và tai nghe.
+- Thêm tệp nhạc bằng trình chọn tệp của máy.
+- Build iOS (cần máy Mac).
+
+## Lưu ý về quyền dùng nhạc
+
+- **Audius**: điều khoản API cho phép phát trực tuyến. Việc lưu về máy dựa trên việc nghệ sĩ tự bật tải cho bài và API công khai điểm tải đó; điều khoản API không nói rõ việc ứng dụng bên ngoài giữ thư viện ngoại tuyến. Nếu định phát hành rộng, nên hỏi Audius.
+- **Internet Archive**: quyền dùng đến từ giấy phép Creative Commons của từng album, không phải từ Archive. Ứng dụng hiện giấy phép và dẫn về trang gốc; giấy phép có chữ NC nghĩa là không dùng để kinh doanh.
+- Ứng dụng tự giới thiệu với Internet Archive bằng tên `DuAm/1.0` theo yêu cầu của họ đối với phần mềm tự động.
+
 ## Cấu trúc
 
 ```
@@ -80,6 +139,9 @@ src/state/      trình phát, hàng đợi tải, thư viện, tệp
 src/ui/         thành phần giao diện, gạch bông (pattern.ts, TileArt, SaveMark)
 src/theme/      màu, khoảng cách, phông
 tests/          kiểm thử tự động
+docs/           ảnh màn hình
+PRODUCT.md      mô tả sản phẩm
+DESIGN.md       hệ thống thiết kế
 ```
 
 ## Giả định của người viết

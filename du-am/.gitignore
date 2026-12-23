@@ -41,3 +41,6 @@ example
 # generated native folders
 /ios
 /android
+
+# tệp cài đặt đã build, không đưa vào mã nguồn
+/build-output

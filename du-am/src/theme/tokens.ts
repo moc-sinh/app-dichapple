@@ -52,7 +52,8 @@ export const palettes: Record<Scheme, Palette> = {
     tint: '#0F6660',
     onTint: '#F3F1E9',
     tintWash: '#DCEBE6',
-    saved: '#D8A548',
+    // Vàng đất đậm hơn bản tối để viên gạch "đã lưu" tách khỏi nền sáng ít nhất 3:1.
+    saved: '#B57F1C',
     savedText: '#7E5606',
     onSaved: '#2A1C00',
     danger: '#A8402B',

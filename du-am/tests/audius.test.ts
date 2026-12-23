@@ -76,9 +76,9 @@ describe('địa chỉ Audius', () => {
 });
 
 describe('audiusSearch', () => {
-  const realFetch = global.fetch;
+  const realFetch = globalThis.fetch;
   afterEach(() => {
-    global.fetch = realFetch;
+    globalThis.fetch = realFetch;
   });
 
   const respond = (data: AudiusTrack[]) => ({ ok: true, status: 200, json: async () => ({ data }) }) as unknown as Response;
@@ -87,7 +87,7 @@ describe('audiusSearch', () => {
 
   it('tìm thường: một lượt gọi, con trỏ là vị trí kế tiếp', async () => {
     const fetchMock = jest.fn().mockResolvedValue(respond(many(20, () => ({}))));
-    global.fetch = fetchMock as unknown as typeof fetch;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
     const page = await audiusSearch('mưa', 0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const url = String(fetchMock.mock.calls[0][0]);
@@ -99,7 +99,7 @@ describe('audiusSearch', () => {
   });
 
   it('hết kết quả thì không còn trang kế', async () => {
-    global.fetch = jest.fn().mockResolvedValue(respond(many(7, () => ({})))) as unknown as typeof fetch;
+    globalThis.fetch = jest.fn().mockResolvedValue(respond(many(7, () => ({})))) as unknown as typeof fetch;
     const page = await audiusSearch('mưa', 40);
     expect(page.items).toHaveLength(7);
     expect(page.next).toBeNull();
@@ -110,7 +110,7 @@ describe('audiusSearch', () => {
     const first = many(50, (i) => ({ id: `a${i}`, is_download_gated: i >= 4, access: { stream: true, download: i < 4 } }));
     const second = many(50, (i) => ({ id: `b${i}`, is_download_gated: i >= 10 }));
     const fetchMock = jest.fn().mockResolvedValueOnce(respond(first)).mockResolvedValueOnce(respond(second));
-    global.fetch = fetchMock as unknown as typeof fetch;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     const page = await audiusSearch('piano', 0, { downloadableOnly: true });
 
@@ -125,7 +125,7 @@ describe('audiusSearch', () => {
   it('lọc bài tải được: dừng khi nguồn hết bài', async () => {
     const only = many(12, (i) => ({ id: `c${i}`, is_download_gated: i % 2 === 0 }));
     const fetchMock = jest.fn().mockResolvedValueOnce(respond(only));
-    global.fetch = fetchMock as unknown as typeof fetch;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
     const page = await audiusSearch('hiếm', 0, { downloadableOnly: true });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(page.items).toHaveLength(6);
@@ -133,9 +133,9 @@ describe('audiusSearch', () => {
   });
 
   it('báo lỗi dễ hiểu khi mất mạng hoặc nguồn quá tải', async () => {
-    global.fetch = jest.fn().mockRejectedValue(new TypeError('Network request failed')) as unknown as typeof fetch;
+    globalThis.fetch = jest.fn().mockRejectedValue(new TypeError('Network request failed')) as unknown as typeof fetch;
     await expect(audiusSearch('x', 0)).rejects.toMatchObject({ name: 'SourceError', kind: 'offline' });
-    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 429 }) as unknown as typeof fetch;
+    globalThis.fetch = jest.fn().mockResolvedValue({ ok: false, status: 429 }) as unknown as typeof fetch;
     await expect(audiusSearch('x', 0)).rejects.toMatchObject({ name: 'SourceError', kind: 'rate' });
   });
 });
