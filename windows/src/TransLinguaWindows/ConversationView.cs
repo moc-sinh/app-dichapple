@@ -711,7 +711,9 @@ public sealed class ConversationView : UserControl
         // A voice was named (or its name taken back): every sentence of it is written again.
         string names = state.Meeting.SpeakerNames == null ? "" :
             string.Join("\n", state.Meeting.SpeakerNames.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Key + "=" + pair.Value));
-        if (names != _namesShown)
+        bool unchanged = state.Entries.SequenceEqual(_rendered);
+        bool renamed = names != _namesShown;
+        if (renamed)
         {
             _namesShown = names;
             _names = state.Meeting.SpeakerNames ?? new Dictionary<string, string>();
@@ -720,7 +722,7 @@ public sealed class ConversationView : UserControl
             _rendered = Array.Empty<ConversationEntry>();
             if (_empty != null && state.Entries.Count == 0) return;
         }
-        else if (_empty != null && state.Entries.SequenceEqual(_rendered))
+        else if (_empty != null && unchanged)
             return;
         _rendered = state.Entries.ToArray();
         ConversationEntry[] visible = _rendered.Where(entry => entry.Mine || entry.State != ConversationEntryState.Recognizing).ToArray();
@@ -761,7 +763,8 @@ public sealed class ConversationView : UserControl
         }
         if (_following)
             _transcript.ScrollToEnd();
-        else
+        else if (!(renamed && unchanged))
+            // Only a name changed: the user stays where they were reading, and nothing new is announced.
             _newLines.Visibility = Visibility.Visible;
     }
 
@@ -895,7 +898,8 @@ public sealed class ConversationView : UserControl
             // Beside the name, but held by the transcript: the sentence's own card is built again as it changes.
             PlacementTarget = _transcript, Placement = PlacementMode.Relative
         };
-        Point at = anchor.TranslatePoint(new Point(-6, anchor.ActualHeight + 2), _transcript);
+        // The sheet's edge under the first letter of the name (the sheet has a margin of 10 for its shadow).
+        Point at = anchor.TranslatePoint(new Point(-4, anchor.ActualHeight + 2), _transcript);
         popup.HorizontalOffset = at.X;
         popup.VerticalOffset = at.Y;
         Border form = BuildNameForm(number, current, others, name =>

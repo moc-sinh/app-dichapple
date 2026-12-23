@@ -17,8 +17,11 @@ Cùng tính năng với iPhone/Android (commit `8ca7727`, đã gộp vào nhánh
   ô nhỏ: gõ tên (Enter lưu, Esc bỏ), chọn lại một tên đã có, hoặc "Bỏ tên". Đổi tên thì các thẻ lời nói được vẽ lại.
 - **Kiểm tra**: core 312 (thêm số người nói, tên, màu), conversation 11 (thêm kịch bản nghe hai lượt: giọng lượt sau
   nhận số 2, tên giữ nguyên, biên bản ghi tên), streaming 17. Ảnh `tools/preview` dưới Wine: `conversation-1-meeting`,
-  `conversation-2-wide`, `conversation-name-a-voice`. Chưa kiểm: bấm thật trên Windows (ô đặt tên là một Popup, ảnh xem
-  thử chỉ vẽ nội dung của nó), Soniox thật với nhiều người nói.
+  `conversation-2-wide`, `conversation-name-a-voice`; CI Windows của `43bd38f` qua (EXE 25/25), ảnh Windows thật đã
+  soát. Đường bấm thật đã thử một lần dưới Wine bằng đoạn dò tạm trong `tools/preview` (không giữ lại): bấm vào tên →
+  Popup mở, ô gõ nhận tiêu điểm, Enter lưu tên đã làm sạch và các thẻ vẽ lại, Esc đóng mà không đổi gì. Chỉ đổi tên thì
+  người đang cuộn lên đọc không bị kéo xuống và không hiện nút "có lời mới". Chưa kiểm: chuột và bàn phím thật trên
+  Windows (vị trí Popup cạnh tên), Soniox thật với nhiều người nói.
 
 ---
 
