@@ -1,6 +1,6 @@
 # Windows 1.17.0 + Mac 1.4.0: dịch sát chữ, dịch ngược song song, giao diện "Sương" — 23/12/2026
 
-- **Luật dịch** (`TranslationRules.Precision`, `AssistantClient`, `SpokenTranslator`; bản Swift: `Shared/Translator.swift`
+- **Luật dịch** (`TranslationRules.CloseAndPrecise`, `AssistantClient`, `SpokenTranslator`; bản Swift: `Shared/Translator.swift`
   `Prompt.precision`): bám sát chữ người viết (không thêm, không bớt, không viết lại cho hay), trong khuôn đó chọn từ
   chuẩn xác như người bản ngữ học cao (mức IELTS 9.0), không dịch từng chữ máy móc. Dịch ngược làm từ bản dịch, theo
   từng cụm, để lộ đúng chỗ lệch nghĩa. Luật Swift dùng chung nên bàn phím iPhone cũng nhận ở bản dựng sau; Android chưa đổi.
@@ -21,12 +21,22 @@
   CI Hội thoại). Nay popup, hai ô cửa sổ chính và từng dòng Hội thoại báo `zh-Hans` / `zh-Hant` / `ja` / `ko` theo chữ.
 - **Giao diện** (`App.xaml`): bỏ nền giấy sữa. Nền #F6F8F7, thẻ trắng, mực #18201C, xanh ngọc #1F5A43, cam đất cho lời
   đối tác; nhãn chữ thường, biểu tượng Segoe Fluent. Cửa sổ chính bỏ khung lồng khung, hai ô tự cao theo cửa sổ
-  (`FitBoxes`). Hội thoại: nhãn trạng thái đổi màu theo nghĩa, lời đối tác không còn thẻ trong thẻ.
+  (`FitBoxes`); từ 24/12 mỗi ô luôn hiện trọn dòng chữ (không còn nửa dòng ở mép dưới), và ô nào thừa dòng trống thì
+  nhường cho ô kia khi chữ bên đó không vừa (tin dài bên trên bản dịch ngắn, hoặc ngược lại; tối thiểu hai dòng). Hội thoại: nhãn trạng thái đổi màu theo nghĩa, lời đối tác không còn thẻ trong thẻ.
 - **Soniox** (`Conversation/Soniox.cs`, bản Swift `App/Conversation/SonioxTranslation.swift`, theo tài liệu
   docs.soniox.com mục Context): `general` chỉ còn nhãn ngắn (bối cảnh, ngành, chủ đề ≤ 80 ký tự); chủ đề dài và hồ sơ
   người dùng sang `text`; `terms` và `translation_terms` dùng dạng người ta thật sự nói ("cấp đông rời (IQF)" thành
   "cấp đông rời" và "IQF"), bỏ mục chỉ có số.
-- Kiểm tra: core 294, streaming 17, conversation 10 (máy Linux, .NET 8); CI Windows của `dba013e` qua (EXE 25/25). Ảnh `tools/preview` dựng dưới Wine đã soát:
+- **Đối chiếu tài liệu 23–24/12** (đọc docs.soniox.com và developers.openai.com, chưa thử bằng khoá thật): Soniox
+  `stt-rt-v6` vẫn là model hiện hành (v5 bị gỡ 1/2/2027), khoá gửi qua header (trường `api_key` trong tin cấu hình bị
+  từ chối từ 15/1/2027: app không dùng), keepalive, finalize, tự nối lại đều đã đúng; các nút
+  `endpoint_latency_adjustment_level` / `endpoint_sensitivity` vẫn không dùng (câu vụn hơn, tách người nói kém hơn).
+  OpenAI: `gpt-6.1-sol` và `gpt-6-luna` còn dùng được, cache prompt tự động từ 1.024 token, sống 30 phút; cách xếp
+  "luật chung → thuật ngữ → luật theo chiều dịch" đã đúng nên không thêm tham số. **Lưu ý khi lên `gpt-6.2-sol`** (bản
+  Sol mới, cùng giá): từ GPT-6.2, `instructions` được nối SAU `input` nên không còn được cache; khi đổi model phải
+  chuyển phần luật vào một developer message ở đầu `input`. Chưa đổi model: đó là quyết định của chủ app, cho cả bốn
+  nền tảng.
+- Kiểm tra (24/12): core 297. Trước đó: core 294, streaming 17, conversation 10 (máy Linux, .NET 8); CI Windows của `dba013e` qua (EXE 25/25). Ảnh `tools/preview` dựng dưới Wine đã soát:
   popup 12 ảnh (trên nền chat mẫu sáng và tối), cửa sổ chính 6 ảnh, Hội thoại, Cài đặt, Xin quyền. Bản Swift: Stream 1329, StreamLinux 36, Hội thoại 323
   và mô phỏng; CI macOS của `224f510` qua (dựng, self-check, ảnh).
 - Chưa kiểm: key OpenAI/Soniox thật (chất lượng dịch và ngữ cảnh Soniox chỉ kiểm theo tài liệu và kiểm thử ngoại tuyến),

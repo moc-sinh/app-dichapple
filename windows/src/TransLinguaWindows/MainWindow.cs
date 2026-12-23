@@ -1677,7 +1677,9 @@ public partial class MainWindow : Window
 
 	// The two message boxes take the height the window has to spare (the translation a little more than the
 	// message), so a tall window shows long messages whole; a small one gives each a few lines less, down to
-	// three, before the page scrolls.
+	// two, before the page scrolls. Always whole lines, and a box with lines to spare lends them to the other.
+	private bool _fitQueued;
+
 	private void FitBoxes()
 	{
 		if (InputBox == null || ResultBox == null || BodyScroll == null || BodyPanel == null)
@@ -1690,10 +1692,12 @@ public partial class MainWindow : Window
 		double viewport = BodyScroll.ViewportHeight;
 		// What the page asks for, not what it was given: a short page is stretched to the viewport.
 		double content = BodyPanel.DesiredSize.Height;
+		double room = double.NaN;
 		if (!_conversationTab && viewport > 0.0 && content > 0.0 && InputBox.ActualHeight > 0.0 && ResultBox.ActualHeight > 0.0)
 		{
 			double rest = content - InputBox.ActualHeight - ResultBox.ActualHeight;
-			double spare = viewport - rest - input - result - 4.0;
+			room = viewport - rest - 4.0;
+			double spare = room - input - result;
 			if (spare >= 0.0)
 			{
 				input += Math.Floor(Math.Min(spare * 0.4, 150.0));
@@ -1707,6 +1711,50 @@ public partial class MainWindow : Window
 				result -= Math.Min(result - 66.0, Math.Ceiling(taken - fromInput));
 			}
 		}
+		// Whole lines of text in each box, never half a line at its lower edge (it reads as a message cut off);
+		// what rounding down gave back becomes one more line where it fits, the translation first.
+		int inputLines = WholeLines(InputBox, input, out double inputLine, out double inputChrome);
+		int resultLines = WholeLines(ResultBox, result, out double resultLine, out double resultChrome);
+		if (inputLines > 0 && resultLines > 0 && !double.IsNaN(room))
+		{
+			double left = room - inputChrome - inputLines * inputLine - resultChrome - resultLines * resultLine;
+			if (left >= resultLine)
+			{
+				resultLines++;
+				left -= resultLine;
+			}
+			if (left >= inputLine)
+			{
+				inputLines++;
+			}
+		}
+		if (inputLines > 0 && resultLines > 0)
+		{
+			// Lines one box has no text for go to the other when its text does not fit: a long message above a
+			// short translation, or the other way round. Never below two lines, never taking a line that has text.
+			int inputWant = Math.Max(2, TextLines(InputBox, inputLine));
+			int resultWant = Math.Max(2, TextLines(ResultBox, resultLine));
+			int toInput = Math.Min(inputWant - inputLines, resultLines - resultWant);
+			int toResult = Math.Min(resultWant - resultLines, inputLines - inputWant);
+			if (toInput > 0)
+			{
+				inputLines += toInput;
+				resultLines -= toInput;
+			}
+			else if (toResult > 0)
+			{
+				resultLines += toResult;
+				inputLines -= toResult;
+			}
+		}
+		if (inputLines > 0)
+		{
+			input = Math.Ceiling(inputChrome + inputLines * inputLine);
+		}
+		if (resultLines > 0)
+		{
+			result = Math.Ceiling(resultChrome + resultLines * resultLine);
+		}
 		if (double.IsNaN(InputBox.Height) || Math.Abs(InputBox.Height - input) >= 1.0)
 		{
 			InputBox.Height = input;
@@ -1716,6 +1764,41 @@ public partial class MainWindow : Window
 			ResultBox.Height = result;
 			ArrangeResult();
 		}
+	}
+
+	// How many whole lines of its text a box of this height shows (two at least), with the height of a line and
+	// of what is not text (padding and border: what the box has beyond its text view). Zero before the first
+	// layout, when neither is known and the height stays as asked.
+	private static int WholeLines(System.Windows.Controls.TextBox box, double height, out double line, out double chrome)
+	{
+		line = box.FontFamily.LineSpacing * box.FontSize;
+		chrome = box.ActualHeight - box.ViewportHeight;
+		if (line <= 0.0 || box.ViewportHeight <= 0.0 || chrome < 0.0 || chrome > 48.0)
+		{
+			return 0;
+		}
+		return (int)Math.Max(2.0, Math.Floor((height - chrome) / line + 0.05));
+	}
+
+	// How many lines the text of a box takes (one when it is empty).
+	private static int TextLines(System.Windows.Controls.TextBox box, double line)
+	{
+		return (int)Math.Max(1.0, Math.Ceiling((box.ExtentHeight - 1.0) / line));
+	}
+
+	// The text of a box changed: once it is laid out again, the two boxes share their lines anew.
+	private void FitBoxesSoon()
+	{
+		if (_fitQueued)
+		{
+			return;
+		}
+		_fitQueued = true;
+		Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
+		{
+			_fitQueued = false;
+			FitBoxes();
+		}));
 	}
 
 	// The partner language seen most recently: "Tự động theo đối tác" falls back to it when a chat shows none.
@@ -2045,6 +2128,7 @@ public partial class MainWindow : Window
 	private void InputBox_TextChanged(object sender, TextChangedEventArgs e)
 	{
 		TextLanguage.Apply(InputBox, InputBox.Text);
+		FitBoxesSoon();
 		RefreshInputText();
 	}
 
@@ -2079,6 +2163,7 @@ public partial class MainWindow : Window
 		if (ResultBox != null)
 		{
 			TextLanguage.Apply(ResultBox, ResultBox.Text);
+			FitBoxesSoon();
 		}
 		if (!_switchingMode && ResultBox != null)
 		{
