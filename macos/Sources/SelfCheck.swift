@@ -105,6 +105,11 @@ enum SelfCheck {
             ("indigo words on their note", (0x2D4C75, 0xA3C0E8), (0xE7EDF5, 0x182638)),
             ("terracotta words on white", (0x97421F, 0xF0A07C), (0xFFFFFF, 0x171C19)),
             ("terracotta words on its chip", (0x97421F, 0xF0A07C), (0xF8ECE4, 0x3A241A)),
+            // The popup's sheer sheet (82%) at its hardest: a black chat under the light sheet, a white one under
+            // the dark sheet; its cell is white at 50% by day, black at 28% by night, over that.
+            ("ink on the popup's sheet at its hardest", (0x18201C, 0xE7ECE9), (0xC5B8AD, 0x514B48)),
+            ("second ink on the popup's sheet at its hardest", (0x3A4640, 0xC3CBC6), (0xC5B8AD, 0x514B48)),
+            ("emerald words on the popup's cell at its hardest (Dịch ngược)", (0x1F5A43, 0x8FCDB0), (0xE2DCD6, 0x3A3634)),
         ]
         var results: [(Bool, String)] = []
         for (name, text, back) in pairs {
@@ -254,7 +259,7 @@ enum Screens {
         outgoing.status = "Đã thay bản dịch vào ô chat · chưa gửi."
         outgoing.canCopy = true
         outgoing.canUndo = true
-        shoot(PopupView(model: outgoing), "popup-1-outgoing", in: folder, width: outgoing.width)
+        shoot(overChat(outgoing), "popup-1-outgoing", in: folder, width: outgoing.width)
 
         let pending = PopupModel()
         pending.heading = "Tin của bạn → Tiếng Thái"
@@ -265,23 +270,25 @@ enum Screens {
         pending.busy = true
         pending.status = "Đang thay vào ô chat…"
         pending.canCopy = true
-        shoot(PopupView(model: pending), "popup-2-meaning-coming", in: folder, width: pending.width)
+        shoot(overChat(pending), "popup-2-meaning-coming", in: folder, width: pending.width)
 
         let incoming = PopupModel()
         incoming.heading = "Tin đối tác → Tiếng Việt"
         incoming.text = "Anh ơi, bên em đã nhận được hàng rồi ạ. Thứ 6 này anh gửi giúp em hoá đơn nhé."
         incoming.status = "Bấm Sao chép nếu cần dán bản dịch."
         incoming.canCopy = true
-        shoot(PopupView(model: incoming), "popup-3-incoming", in: folder, width: incoming.width)
+        shoot(overChat(incoming), "popup-3-incoming", in: folder, width: incoming.width)
 
         let blocked = PopupModel()
         blocked.heading = "Soạn tin"
         blocked.status = "MSTrans cần quyền Trợ năng để đọc tin đã bôi đen và thay bản dịch vào ô chat. Mở Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng, bật MSTrans, rồi bấm lại phím."
         blocked.failed = true
         blocked.showsAccessibility = true
-        shoot(PopupView(model: blocked), "popup-4-accessibility", in: folder, width: blocked.width)
+        shoot(overChat(blocked), "popup-4-accessibility", in: folder, width: blocked.width)
 
-        shoot(PopupView(model: outgoing), "popup-5-outgoing-dark", in: folder, width: outgoing.width, dark: true)
+        shoot(overChat(outgoing, darkChat: true), "popup-5-outgoing-dark", in: folder, width: outgoing.width, dark: true)
+        // The light sheet at its hardest: a dark-mode chat under it.
+        shoot(overChat(outgoing, darkChat: true), "popup-8-over-dark-chat", in: folder, width: outgoing.width)
 
         // Thay vào ô chat by hand, and a back-translation that did not come.
         let apply = PopupModel()
@@ -293,7 +300,7 @@ enum Screens {
         apply.status = "Đã chép bản dịch · bấm Thay vào ô chat, hoặc ⌘V để dán."
         apply.canApply = true
         apply.canCopy = true
-        shoot(PopupView(model: apply), "popup-6-apply", in: folder, width: apply.width)
+        shoot(overChat(apply), "popup-6-apply", in: folder, width: apply.width)
 
         let lost = PopupModel()
         lost.heading = "Tin của bạn → Tiếng Trung"
@@ -303,7 +310,7 @@ enum Screens {
         lost.status = "Đã thay bản dịch vào ô chat · chưa gửi."
         lost.canCopy = true
         lost.canUndo = true
-        shoot(PopupView(model: lost), "popup-7-meaning-lost", in: folder, width: lost.width)
+        shoot(overChat(lost), "popup-7-meaning-lost", in: folder, width: lost.width)
 
         for page in SettingsPage.allCases {
             shoot(SettingsView(navigation: SettingsNavigation(page: page)), "settings-\(page.rawValue)", in: folder, width: 840, height: 640)
@@ -386,6 +393,11 @@ enum Screens {
         ]
     }
 
+    /// The popup as it is used: over a chat, which shows through its sheer sheet.
+    private static func overChat(_ model: PopupModel, darkChat: Bool = false) -> some View {
+        PopupView(model: model).background(MockChat(dark: darkChat))
+    }
+
     private static func shoot<Content: View>(_ view: Content, _ name: String, in folder: String, width: CGFloat, height: CGFloat? = nil,
                                              dark: Bool = false) {
         let hosting = NSHostingView(rootView: view)
@@ -410,5 +422,60 @@ enum Screens {
             print("saved \(name) \(Int(hosting.bounds.width))x\(Int(hosting.bounds.height))")
         }
         window.orderOut(nil)
+    }
+}
+
+/// Another app's chat window, for the pictures of the popup only (not MSTrans's own look): the popup's sheer sheet
+/// is judged as it is used, with messages showing through it.
+private struct MockChat: View {
+    let dark: Bool
+
+    private static let lines = [
+        "老板，这批榴莲下周三能到凭祥吗？",
+        "价格还是按上次的，每公斤四十二块。",
+        "Thứ Tư bên em giao được, nhưng anh giữ giá 40 tệ giúp em nhé.",
+        "四十块的话，数量要到两个柜。",
+        "船期确认后我们再安排。",
+        "Để em báo lại sếp rồi chốt với anh trong chiều nay.",
+        "好的，等您消息。",
+        "明天上午十点前给我答复可以吗？",
+        "Dạ được anh, sáng mai em báo.",
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(0..<MockChat.lines.count, id: \.self) { index in
+                MockBubble(text: MockChat.lines[index], mine: index % 3 == 2, dark: dark)
+            }
+        }
+        .padding(10)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(dark ? Color(red: 0.118, green: 0.122, blue: 0.133) : Color.white)
+        .clipped()
+    }
+}
+
+private struct MockBubble: View {
+    let text: String
+    let mine: Bool
+    let dark: Bool
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if mine { Spacer(minLength: 80) }
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundColor(dark ? Color(white: 0.91) : Color(white: 0.11))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(fill))
+            if !mine { Spacer(minLength: 80) }
+        }
+    }
+
+    private var fill: Color {
+        if mine { return dark ? Color(red: 0.114, green: 0.306, blue: 0.537) : Color(red: 0.851, green: 0.925, blue: 1) }
+        return dark ? Color(red: 0.173, green: 0.18, blue: 0.2) : Color(red: 0.933, green: 0.941, blue: 0.953)
     }
 }

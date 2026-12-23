@@ -16,40 +16,34 @@
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
 
+    <!-- Who this is and what it is attached to; the two ways out (a larger window, the settings). -->
     <Grid Grid.Row="0" Margin="0,0,0,12">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="42" />
+        <ColumnDefinition Width="Auto" />
         <ColumnDefinition Width="*" />
         <ColumnDefinition Width="Auto" />
       </Grid.ColumnDefinitions>
-      <Border Grid.Column="0" Width="36" Height="36" Background="White" BorderBrush="{StaticResource LineBrush}"
-              BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+      <Border Grid.Column="0" Width="34" Height="34" Background="White" BorderBrush="{StaticResource LineBrush}"
+              BorderThickness="1" CornerRadius="8" ClipToBounds="True" VerticalAlignment="Center">
         <Image Source="Assets/mstrans-symbol.png" Stretch="Uniform" />
       </Border>
-      <StackPanel Grid.Column="1" Margin="7,0,0,0" VerticalAlignment="Center">
-        <TextBlock Text="MSTrans" Style="{StaticResource PageTitle}" FontSize="20" />
-        <TextBlock x:Name="ContextText" Text="Dịch khi nhắn tin" Foreground="{StaticResource MutedBrush}" FontSize="11" />
+      <StackPanel Grid.Column="1" Margin="10,0,8,0" VerticalAlignment="Center">
+        <TextBlock Text="MSTrans" Style="{StaticResource PageTitle}" FontSize="17" LineHeight="22" />
+        <TextBlock x:Name="ContextText" Text="Dịch khi nhắn tin" Foreground="{StaticResource MutedBrush}" FontSize="12"
+                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
       </StackPanel>
-      <StackPanel Grid.Column="2" HorizontalAlignment="Right">
-        <StackPanel Orientation="Horizontal">
-          <Button x:Name="CompactButton" Content="Mở rộng" Click="Compact_Click" Padding="8,6" MinHeight="32" Margin="0,0,6,0" FontSize="11" />
-          <Button x:Name="SettingsButton" Content="Cài đặt" Click="Settings_Click" Padding="10,6" MinHeight="32" FontSize="11" />
+      <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+          <Button x:Name="CompactButton" Content="Mở rộng" Click="Compact_Click" Padding="10,5" MinHeight="30" Margin="0,0,6,0" FontSize="12" />
+          <Button x:Name="SettingsButton" Content="Cài đặt" Click="Settings_Click" Padding="10,5" MinHeight="30" FontSize="12" />
         </StackPanel>
         <TextBlock x:Name="ConnectionBadgeText" Foreground="{StaticResource MutedBrush}"
-                   FontSize="10" HorizontalAlignment="Right" Margin="0,4,0,0" />
+                   FontSize="11" HorizontalAlignment="Right" Margin="0,4,1,0" />
       </StackPanel>
     </Grid>
 
-    <Border x:Name="ShortcutCard" Grid.Row="1" Background="{StaticResource Surface2Brush}" BorderBrush="{StaticResource LineBrush}"
-            BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,12">
-      <StackPanel>
-        <TextBlock Text="DỊCH NHANH TRONG APP CHAT" Style="{StaticResource SilkLabel}" />
-        <TextBlock x:Name="ShortcutHintText" Foreground="{StaticResource InkBrush}"
-                   FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap" LineHeight="18" />
-      </StackPanel>
-    </Border>
-
-    <Border Grid.Row="2" Style="{StaticResource SegmentTrack}" Margin="0,0,0,13">
+    <!-- The three things MSTrans does. -->
+    <Border Grid.Row="1" Style="{StaticResource SegmentTrack}" Margin="0,0,0,12">
       <Grid>
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*" />
@@ -68,97 +62,129 @@
       </Grid>
     </Border>
 
-    <ScrollViewer x:Name="BodyScroll" Grid.Row="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <StackPanel Margin="0,0,3,4">
-        <TextBlock x:Name="ModeHint" FontSize="12" Foreground="{StaticResource MutedBrush}"
-                   Margin="0,0,0,14" TextWrapping="Wrap" />
+    <!-- The shortcuts, for the larger window: one quiet line, not a card. -->
+    <Border x:Name="ShortcutCard" Grid.Row="2" Background="{StaticResource Surface2Brush}" CornerRadius="8"
+            Padding="12,8" Margin="0,0,0,12">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <TextBlock Text="Phím tắt trong app chat" Style="{StaticResource SilkLabel}" VerticalAlignment="Center" Margin="0,0,12,0" />
+        <TextBlock x:Name="ShortcutHintText" Grid.Column="1" Foreground="{StaticResource InkBrush}"
+                   FontSize="12.5" TextWrapping="Wrap" VerticalAlignment="Center" />
+      </Grid>
+    </Border>
 
-        <Grid Margin="0,0,0,15">
+    <ScrollViewer x:Name="BodyScroll" Grid.Row="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  ScrollChanged="Body_ScrollChanged">
+      <StackPanel x:Name="BodyPanel" Margin="0,0,3,4">
+        <TextBlock x:Name="ModeHint" FontSize="12.5" Foreground="{StaticResource MutedBrush}"
+                   Margin="0,0,0,12" TextWrapping="Wrap" LineHeight="18" />
+
+        <Grid Margin="0,0,0,14">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="24" />
+            <ColumnDefinition Width="28" />
             <ColumnDefinition Width="*" />
           </Grid.ColumnDefinitions>
           <StackPanel Grid.Column="0">
-            <TextBlock Text="Ngôn ngữ nguồn" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,0,0,5" />
+            <TextBlock Text="Ngôn ngữ nguồn" Style="{StaticResource SilkLabel}" Margin="0,0,0,5" />
             <ComboBox x:Name="SourceCombo" SelectionChanged="Language_SelectionChanged"
                       DisplayMemberPath="Name" SelectedValuePath="Code"
                       IsEditable="True" ToolTip="Gõ tên để tìm trong 48 ngôn ngữ" />
           </StackPanel>
-          <TextBlock Grid.Column="1" Text="→" FontSize="20" Foreground="{StaticResource MutedBrush}"
-                     HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,4" />
+          <TextBlock Grid.Column="1" Text="&#xE72A;" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource MutedBrush}"
+                     HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,11" />
           <StackPanel Grid.Column="2">
-            <TextBlock Text="Dịch sang" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,0,0,5" />
+            <TextBlock Text="Dịch sang" Style="{StaticResource SilkLabel}" Margin="0,0,0,5" />
             <ComboBox x:Name="TargetCombo" SelectionChanged="Language_SelectionChanged"
                       DisplayMemberPath="Name" SelectedValuePath="Code"
                       IsEditable="True" ToolTip="Gõ tên để tìm trong 48 ngôn ngữ" />
           </StackPanel>
         </Grid>
 
-        <Border x:Name="InputCard" Style="{StaticResource Card}" Padding="14" Margin="0,0,0,13">
+        <!-- The message: its name and what can be done to it on one line, the box under it. No card around a box. -->
+        <Border x:Name="InputCard" Margin="0,0,0,12">
           <StackPanel>
-            <Grid Margin="0,0,0,8">
+            <Grid Margin="0,0,0,4">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
               <TextBlock x:Name="InputLabel" Grid.Column="0" Text="Tin nhắn gốc"
                          FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
-              <Button x:Name="PasteButton" Grid.Column="1" Content="Dán clipboard" Click="Paste_Click"
-                      Padding="9,4" MinHeight="28" FontSize="11" Margin="0,0,6,0" />
-              <StackPanel Grid.Column="2" Orientation="Horizontal">
-                <Button x:Name="ResetInputButton" Content="Reset gõ" Click="ResetInput_Click"
+              <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button x:Name="PasteButton" Content="Dán clipboard" Click="Paste_Click" Style="{StaticResource QuietButton}"
+                        Foreground="{StaticResource AccentBrush}" Padding="8,4" MinHeight="28" FontSize="12" />
+                <Button x:Name="ResetInputButton" Content="Reset gõ" Click="ResetInput_Click" Style="{StaticResource QuietButton}"
                         ToolTip="Khôi phục nhập liệu và phím dịch, giữ nguyên nội dung đang gõ"
-                        Padding="9,4" MinHeight="28" FontSize="11" Margin="0,0,6,0" />
-                <Button x:Name="ClearButton" Content="Xóa" Click="Clear_Click"
-                        Padding="9,4" MinHeight="28" FontSize="11" />
+                        Padding="8,4" MinHeight="28" FontSize="12" />
+                <Button x:Name="ClearButton" Content="Xóa" Click="Clear_Click" Style="{StaticResource QuietButton}"
+                        Padding="8,4" MinHeight="28" FontSize="12" Margin="0,0,-8,0" />
               </StackPanel>
             </Grid>
-            <TextBox x:Name="InputBox" Height="95" TextWrapping="Wrap" AcceptsReturn="True"
+            <TextBox x:Name="InputBox" Height="96" TextWrapping="Wrap" AcceptsReturn="True" FontSize="14"
                      VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
                      TextChanged="InputBox_TextChanged" />
-            <TextBlock x:Name="InputCount" Foreground="{StaticResource MutedBrush}"
-                       FontSize="10" HorizontalAlignment="Right" Margin="0,5,0,0" />
           </StackPanel>
         </Border>
 
-        <Grid Margin="0,0,0,15">
+        <Grid Margin="0,0,0,14">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="Auto" />
           </Grid.ColumnDefinitions>
           <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-            <TextBlock Text="Giọng điệu" Foreground="{StaticResource MutedBrush}"
-                       FontSize="11" VerticalAlignment="Center" Margin="0,0,7,0" />
-            <ComboBox x:Name="ToneCombo" Width="120" SelectionChanged="Tone_SelectionChanged" />
+            <TextBlock Text="Giọng điệu" Style="{StaticResource SilkLabel}" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <ComboBox x:Name="ToneCombo" Width="124" SelectionChanged="Tone_SelectionChanged" />
           </StackPanel>
-          <StackPanel Grid.Column="2" Orientation="Horizontal">
-            <Button x:Name="TranslateButton" Content="Dịch tin"
-                    Style="{StaticResource AccentButton}" Click="Translate_Click" MinWidth="110" />
-          </StackPanel>
+          <TextBlock x:Name="InputCount" Grid.Column="1" Foreground="{StaticResource MutedBrush}"
+                     FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8,0,12,0" />
+          <Button x:Name="TranslateButton" Grid.Column="2" Content="Dịch tin"
+                  Style="{StaticResource AccentButton}" Click="Translate_Click" MinWidth="112" />
         </Grid>
 
-        <Border x:Name="ResultCard" Style="{StaticResource Card}" Padding="14" Margin="0,0,0,10">
+        <!-- The translation and, for a message of the user's own, what it says back in Vietnamese: side by side
+             when the window is wide enough to read them line against line, the second under the first otherwise. -->
+        <Border x:Name="ResultCard" Margin="0,0,0,6" SizeChanged="Result_SizeChanged">
           <StackPanel>
-            <Grid Margin="0,0,0,8">
+            <Grid Margin="0,0,0,6">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
-              <TextBlock x:Name="ResultLabel" Text="Bản dịch" FontSize="13" FontWeight="SemiBold" />
+              <TextBlock x:Name="ResultLabel" Text="Bản dịch" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
               <TextBlock x:Name="DetectedText" Grid.Column="1" Foreground="{StaticResource MutedBrush}"
-                         FontSize="11" Margin="0,0,8,0" VerticalAlignment="Center" />
+                         FontSize="12" VerticalAlignment="Center" />
             </Grid>
-            <TextBox x:Name="ResultBox" Height="95" TextWrapping="Wrap" AcceptsReturn="True"
-                     VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
-                     TextChanged="ResultBox_TextChanged"
-                     ToolTip="Bạn có thể sửa bản dịch trước khi sao chép." />
-            <TextBlock x:Name="MeaningText" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12"
-                       Foreground="{StaticResource MutedBrush}" Margin="0,8,0,0"
-                       ToolTip="Bản dịch dịch ngược lại sang tiếng Việt, để bạn kiểm tra đối tác sẽ đọc gì." />
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+              </Grid.RowDefinitions>
+              <TextBox x:Name="ResultBox" Grid.ColumnSpan="2" Height="104" TextWrapping="Wrap" AcceptsReturn="True" FontSize="14"
+                       VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" VerticalAlignment="Top"
+                       TextChanged="ResultBox_TextChanged"
+                       ToolTip="Bạn có thể sửa bản dịch trước khi sao chép." />
+              <Border x:Name="MeaningPane" Grid.Row="1" Grid.ColumnSpan="2" Visibility="Collapsed" Margin="0,8,0,0"
+                      Background="{StaticResource Surface2Brush}" CornerRadius="8" Padding="12,9,6,9" VerticalAlignment="Top"
+                      ToolTip="Bản dịch dịch ngược lại sang tiếng Việt, để bạn đối chiếu đối tác sẽ đọc gì.">
+                <DockPanel>
+                  <TextBlock DockPanel.Dock="Top" Text="Dịch ngược · Tiếng Việt" Style="{StaticResource SilkLabel}"
+                             Foreground="{StaticResource AccentBrush}" Margin="0,0,0,3" />
+                  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <TextBlock x:Name="MeaningText" TextWrapping="Wrap" FontSize="13.5" LineHeight="20"
+                               Foreground="{StaticResource Ink2Brush}" Margin="0,0,6,0" />
+                  </ScrollViewer>
+                </DockPanel>
+              </Border>
+            </Grid>
           </StackPanel>
         </Border>
 
@@ -183,10 +209,10 @@
       </Grid>
       <Grid Margin="0,9,0,0">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-        <TextBlock x:Name="StatusText" Foreground="{StaticResource MutedBrush}" FontSize="11"
+        <TextBlock x:Name="StatusText" Foreground="{StaticResource MutedBrush}" FontSize="12"
                    VerticalAlignment="Center" Margin="0,0,8,0" TextWrapping="Wrap" />
         <Button x:Name="CancelButton" Grid.Column="1" Content="Hủy yêu cầu" Click="Cancel_Click"
-                FontSize="11" Padding="8,5" MinHeight="28" Visibility="Collapsed" />
+                FontSize="12" Padding="8,5" MinHeight="28" Visibility="Collapsed" />
       </Grid>
     </StackPanel>
   </Grid>

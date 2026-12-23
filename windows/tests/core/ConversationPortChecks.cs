@@ -216,9 +216,48 @@ static class ConversationPortChecks
 				var full = SonioxEvent.Glossary(glossary, intoVietnamese, extra);
 				string whole = SonioxEvent.ConfigMessage("k", "stt-rt-v6", "vi", new[] { "zh", "vi" }, full.Terms, full.Pairs, true, about);
 				var sources = full.Pairs.Select(x => x.Source).ToHashSet();
-				c(whole.Length < 8_000 && extra.All(x => sources.Contains(intoVietnamese ? x.Other : x.Vietnamese)),
+				// Each term in every way it is said ("cấp đông rời (IQF)": "cấp đông rời" and "IQF").
+				c(whole.Length < 8_000 && extra.All(x => SonioxEvent.SpokenForms(intoVietnamese ? x.Other : x.Vietnamese).All(sources.Contains)),
 					$"trade: the whole trade fits: {whole.Length} characters");
 			}
+		}
+		// A term is listened for, and translated, the way it is said: never with its brackets.
+		c(SonioxEvent.SpokenForms("cấp đông rời (IQF)").SequenceEqual(new[] { "cấp đông rời", "IQF" }) &&
+			SonioxEvent.SpokenForms("chanh leo (chanh dây)").SequenceEqual(new[] { "chanh leo", "chanh dây" }) &&
+			SonioxEvent.SpokenForms("Pò Chài (đối diện Tân Thanh)").SequenceEqual(new[] { "Pò Chài" }) &&
+			SonioxEvent.SpokenForms("na (mãng cầu)").SequenceEqual(new[] { "mãng cầu" }) && SonioxEvent.SpokenForms("tôm nõn (PD)").SequenceEqual(new[] { "tôm nõn" }) &&
+			SonioxEvent.SpokenForms("报价（quotation）").SequenceEqual(new[] { "报价", "quotation" }) && SonioxEvent.SpokenForms("冻品").SequenceEqual(new[] { "冻品" }) &&
+			SonioxEvent.SpokenForms("sầu riêng").SequenceEqual(new[] { "sầu riêng" }), "soniox: a term as it is said: the name, and another name in its brackets");
+		c(mineTerms.Pairs.Contains(("cấp đông rời", "单冻")) && mineTerms.Pairs.Contains(("IQF", "单冻")) &&
+			!mineTerms.Pairs.Any(x => x.Source.Contains('(')) && !mineTerms.Terms.Any(x => x.Contains('(')) &&
+			mineTerms.Terms.Contains("cấp đông rời") && mineTerms.Terms.Contains("IQF"),
+			"soniox: the user's session: a bracketed term is heard and translated either way it is said");
+		c(roomTerms.Pairs.Contains(("单冻", "cấp đông rời (IQF)")) && roomTerms.Pairs.Contains(("浦寨", "Pò Chài (đối diện Tân Thanh)")),
+			"soniox: the room's session: the user reads the Vietnamese term whole");
+		var bracketed = SonioxEvent.Glossary("báo giá (quotation) = 报价 (bao jia)\n12/2026 = 2026年12月\n500 = 500", intoVietnamese: false);
+		c(bracketed.Pairs.Select(x => $"{x.Source}>{x.Target}").SequenceEqual(new[] { "báo giá>报价", "quotation>报价" }) &&
+			!bracketed.Terms.Contains("500") && !bracketed.Terms.Contains("12/2026") && bracketed.Terms.Contains("2026年12月"),
+			"soniox: the user's own glossary: the partners read no brackets, a bare number is no word to listen for: " +
+			string.Join(" | ", bracketed.Pairs.Select(x => $"{x.Source}>{x.Target}")) + " ; " + string.Join(" | ", bracketed.Terms));
+		// What Soniox is told about the talk: short labels in `general`, the longer background in `text`.
+		{
+			var brief = SonioxEvent.About(trade: true, topic: " báo giá\nmáy CNC ", profile: "");
+			c(brief.General.Select(x => x.Key).SequenceEqual(new[] { "setting", "domain", "topic" }) && brief.General[^1].Value == "báo giá máy CNC" && brief.Text.Length == 0,
+				"soniox: a short topic is a label");
+			var lengthy = SonioxEvent.About(trade: false, topic: string.Concat(Enumerable.Repeat("đàm phán giá sầu riêng ", 6)),
+				profile: " Tôi là Minh, công ty Mộc Sinh,\nxuất khẩu sầu riêng. ");
+			c(lengthy.General.Select(x => x.Key).SequenceEqual(new[] { "setting" }) && lengthy.Text.StartsWith("Chủ đề cuộc họp: đàm phán giá sầu riêng") &&
+				lengthy.Text.EndsWith("\nNgười dùng: Tôi là Minh, công ty Mộc Sinh, xuất khẩu sầu riêng."),
+				"soniox: a long topic and who the user is are background: " + lengthy.Text);
+			var told = JsonNode.Parse(SonioxEvent.ConfigMessage("k", "stt-rt-v6", "vi", new[] { "zh", "vi" }, Array.Empty<string>(),
+				Array.Empty<(string, string)>(), speakers: true, about: lengthy.General, background: lengthy.Text))!;
+			c((string?)told["context"]!["text"] == lengthy.Text && told["context"]!["general"]!.AsArray().Count == 1,
+				"soniox: the background goes to Soniox's text context");
+			string bare = SonioxEvent.ConfigMessage("k", "stt-rt-v6", "vi", new[] { "zh", "vi" }, Array.Empty<string>(),
+				Array.Empty<(string, string)>(), speakers: true, about: brief.General);
+			c(!bare.Contains("\"text\""), "soniox: no background, no text context");
+			var most = SonioxEvent.About(trade: true, topic: new string('x', 600), profile: new string('u', 900));
+			c(most.Text.Length <= 500 + 300 + 40, $"soniox: the background is bounded: {most.Text.Length}");
 		}
 		string longGlossary = string.Join("\n", Enumerable.Range(1, 400).Select(i => $"thuật ngữ số {i} = 术语{i}"));
 		var crowded = SonioxEvent.Glossary(longGlossary, intoVietnamese: true, extra: Trade.Pairs("en"));

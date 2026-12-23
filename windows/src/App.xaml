@@ -13,6 +13,11 @@
     <SolidColorBrush x:Key="FieldLineBrush" Color="#C0CAC5" />
     <SolidColorBrush x:Key="FloatingBrush" Color="#FFFFFF" />
     <SolidColorBrush x:Key="FloatingLineBrush" Color="#D3DBD7" />
+    <!-- The translation popup: a sheer nude sheet (82%), so the chat under it still shows. Its words are the two
+         inks only (5:1 and better even over a dark chat); the back-translation sits on a lighter cell. -->
+    <SolidColorBrush x:Key="PopupBrush" Color="#D1F0E0D3" />
+    <SolidColorBrush x:Key="PopupLineBrush" Color="#8CB99780" />
+    <SolidColorBrush x:Key="PopupCellBrush" Color="#80FFFFFF" />
     <SolidColorBrush x:Key="HoverBrush" Color="#EEF2F0" />
     <SolidColorBrush x:Key="PressedBrush" Color="#E2E8E5" />
     <SolidColorBrush x:Key="InkBrush" Color="#18201C" />

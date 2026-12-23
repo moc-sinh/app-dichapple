@@ -3,7 +3,7 @@ using System.Windows.Media;
 
 namespace TransLinguaWindows;
 
-// The title bar of MSTrans's own windows in the page's milk-paper color, ink text and a hairline border, as the
+// The title bar of MSTrans's own windows in the page's own quiet neutral, ink text and a hairline border, as the
 // Mac app's windows (App.xaml's brushes, so the colors live in one place). Windows 11 only; Windows 10 ignores the
 // colors and keeps its own light title bar.
 internal static class WindowLook

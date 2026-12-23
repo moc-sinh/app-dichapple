@@ -45,7 +45,8 @@ Dùng hằng ngày
 - Soạn tin: phím Control + Option + S (⌃⌥S).
   Gõ tiếng Việt trong ô chat (con trỏ vẫn ở trong ô) rồi bấm phím
   -> MSTrans thay câu tiếng Việt bằng bản dịch, CHƯA gửi. Đọc lại rồi tự bấm gửi.
-  - Dòng "Nghĩa: ..." là bản dịch ngược sang tiếng Việt, để bạn kiểm tra ý trước khi gửi.
+  - Cột "Dịch ngược · Tiếng Việt" nằm song song với bản dịch: đó là bản dịch được dịch ngược
+    lại sang tiếng Việt, để bạn đối chiếu ý trước khi gửi.
   - Muốn lấy lại câu tiếng Việt: bấm "Hoàn tác" trên khung dịch.
   - Nếu ứng dụng chat không cho MSTrans đọc ô chat: bôi đen câu tiếng Việt (Command + A)
     rồi mới bấm Control + Option + S.

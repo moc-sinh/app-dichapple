@@ -1,3 +1,30 @@
+# Windows 1.17.0 + Mac 1.4.0: dịch sát chữ, dịch ngược song song, giao diện "Sương" — 23/12/2026
+
+- **Luật dịch** (`TranslationRules.Precision`, `AssistantClient`, `SpokenTranslator`; bản Swift: `Shared/Translator.swift`
+  `Prompt.precision`): bám sát chữ người viết (không thêm, không bớt, không viết lại cho hay), trong khuôn đó chọn từ
+  chuẩn xác như người bản ngữ học cao (mức IELTS 9.0), không dịch từng chữ máy móc. Dịch ngược làm từ bản dịch, theo
+  từng cụm, để lộ đúng chỗ lệch nghĩa. Luật Swift dùng chung nên bàn phím iPhone cũng nhận ở bản dựng sau; Android chưa đổi.
+- **Dịch ngược song song**: popup (`QuickResultWindow`) và ô kết quả cửa sổ chính (`MeaningPane`, `ArrangeResult`) đặt
+  "Bản dịch · {tiếng}" cạnh "Dịch ngược · Tiếng Việt" khi đủ rộng, xếp dưới khi hẹp; chữ dịch ngược hiện dần khi đang
+  viết (`AssistantResult.MeaningLive`). Cài đặt: "Kiểm tra nghĩa" đổi thành "Dịch ngược để đối chiếu".
+- **Popup nude trong suốt** (yêu cầu 23/12): tấm popup màu nude #F0E0D3 đục 82% (`PopupBrush`; Mac: `MS.popup`,
+  `MS.popupOpacity`), khung chat bên dưới vẫn hiện qua. Chữ trên popup chỉ dùng hai tông mực (≥ 5:1 kể cả khi bên dưới
+  là chat nền tối); ô dịch ngược là một ô sáng hơn (`PopupCellBrush`). Bóng đổ chỉ ở ngoài tấm (`ShadowLayer`). Mac:
+  panel không khung, không bóng, tự vẽ góc bo và viền mảnh. Muốn trong hơn hay đục hơn: đổi một con số đó.
+- **Giao diện** (`App.xaml`): bỏ nền giấy sữa. Nền #F6F8F7, thẻ trắng, mực #18201C, xanh ngọc #1F5A43, cam đất cho lời
+  đối tác; nhãn chữ thường, biểu tượng Segoe Fluent. Cửa sổ chính bỏ khung lồng khung, hai ô tự cao theo cửa sổ
+  (`FitBoxes`). Hội thoại: nhãn trạng thái đổi màu theo nghĩa, lời đối tác không còn thẻ trong thẻ.
+- **Soniox** (`Conversation/Soniox.cs`, bản Swift `App/Conversation/SonioxTranslation.swift`, theo tài liệu
+  docs.soniox.com mục Context): `general` chỉ còn nhãn ngắn (bối cảnh, ngành, chủ đề ≤ 80 ký tự); chủ đề dài và hồ sơ
+  người dùng sang `text`; `terms` và `translation_terms` dùng dạng người ta thật sự nói ("cấp đông rời (IQF)" thành
+  "cấp đông rời" và "IQF"), bỏ mục chỉ có số.
+- Kiểm tra: core 290, streaming 17, conversation 10 (máy Linux, .NET 8). Ảnh `tools/preview` dựng dưới Wine đã soát:
+  popup 12 ảnh (trên nền chat mẫu sáng và tối), cửa sổ chính 6 ảnh, Hội thoại, Cài đặt, Xin quyền. Bản Swift: Stream 1329, StreamLinux 36, Hội thoại 323
+  và mô phỏng; CI macOS của `224f510` qua (dựng, self-check, ảnh).
+- Chưa kiểm: key OpenAI/Soniox thật (chất lượng dịch và ngữ cảnh Soniox chỉ kiểm theo tài liệu và kiểm thử ngoại tuyến),
+  micrô/loa thật, Windows thật (ảnh dựng bằng Wine với phông thay thế), Mac thật.
+
+---
 # Windows 1.15.0: Hội thoại nghe thẳng tiếng máy tính (cuộc gọi, video) — 08/12/2026
 
 - Ô "Nguồn nghe" (Micrô / Máy tính) trên `ConversationView`; lưu ở `AppSettings.ConversationSource`,

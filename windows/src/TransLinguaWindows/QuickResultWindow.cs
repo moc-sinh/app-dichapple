@@ -172,6 +172,32 @@ public sealed class QuickResultWindow : PassiveWindow
 
 	public Action? OpenSettings { get; set; }
 
+	// The shadow's own layer: everything of it under the sheet is cut away, only the shadow around the sheet is
+	// left (under a see-through sheet it would grey the chat that shows through). Cut at every layout, so the
+	// shadow follows the popup as it grows.
+	private sealed class ShadowLayer : Decorator
+	{
+		protected override Geometry GetLayoutClip(Size layoutSlotSize)
+		{
+			double width = layoutSlotSize.Width;
+			double height = layoutSlotSize.Height;
+			if (width <= ShadowMargin * 2.0 || height <= ShadowMargin * 2.0)
+			{
+				return new RectangleGeometry(Rect.Empty);
+			}
+			return new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(0.0, 0.0, width, height)), new RectangleGeometry(new Rect(ShadowMargin, ShadowMargin, width - ShadowMargin * 2.0, height - ShadowMargin * 2.0), 12.0, 12.0));
+		}
+	}
+
+	// On the see-through sheet a quiet button's words are the second ink (the muted one is too faint when a dark
+	// chat shows through); the style under it still darkens them under the pointer.
+	private void OnSheet(Button button)
+	{
+		Style style = new Style(typeof(Button), button.Style);
+		style.Setters.Add(new Setter(Control.ForegroundProperty, FindResource("Ink2Brush")));
+		button.Style = style;
+	}
+
 	public QuickResultWindow(Action copy, Action apply, Action edit, Action retry, Action cancel, Action dismiss)
 	{
 		base.Title = "Bản dịch nhanh";
@@ -179,12 +205,13 @@ public sealed class QuickResultWindow : PassiveWindow
 		base.Height = 196.0;
 		base.AllowsTransparency = true;
 		base.Background = Brushes.Transparent;
-		Brush floating = (Brush)FindResource("FloatingBrush");
+		// A sheer nude sheet: the chat under the popup still shows through it.
+		Brush sheet = (Brush)FindResource("PopupBrush");
 		// The shadow belongs to a panel of its own behind the content: an effect on the content's panel would
-		// soften every letter in it.
+		// soften every letter in it. Only what falls outside the sheet is shown (ShadowLayer).
 		Border shadow = new Border
 		{
-			Background = floating,
+			Background = Brushes.White,
 			CornerRadius = new CornerRadius(12.0),
 			Margin = new Thickness(ShadowMargin),
 			IsHitTestVisible = false,
@@ -199,8 +226,8 @@ public sealed class QuickResultWindow : PassiveWindow
 		};
 		Border border = new Border
 		{
-			Background = floating,
-			BorderBrush = (Brush)FindResource("FloatingLineBrush"),
+			Background = sheet,
+			BorderBrush = (Brush)FindResource("PopupLineBrush"),
 			BorderThickness = new Thickness(1.0),
 			CornerRadius = new CornerRadius(12.0),
 			Margin = new Thickness(ShadowMargin),
@@ -228,7 +255,7 @@ public sealed class QuickResultWindow : PassiveWindow
 			}
 		};
 		_heading.Foreground = (Brush)FindResource("Ink2Brush");
-		_meta.Foreground = (Brush)FindResource("MutedBrush");
+		_meta.Foreground = (Brush)FindResource("Ink2Brush");
 		header.Children.Add(new StackPanel
 		{
 			VerticalAlignment = VerticalAlignment.Center,
@@ -255,8 +282,8 @@ public sealed class QuickResultWindow : PassiveWindow
 		Grid.SetRow(_progress, 1);
 		grid.Children.Add(_progress);
 
-		_original.Foreground = (Brush)FindResource("MutedBrush");
-		_translationLabel.Foreground = (Brush)FindResource("MutedBrush");
+		_original.Foreground = (Brush)FindResource("Ink2Brush");
+		_translationLabel.Foreground = (Brush)FindResource("Ink2Brush");
 		_text.Foreground = (Brush)FindResource("InkBrush");
 		_meaningLabel.Foreground = (Brush)FindResource("AccentBrush");
 		_meaning.Foreground = (Brush)FindResource("InkBrush");
@@ -264,10 +291,10 @@ public sealed class QuickResultWindow : PassiveWindow
 		{
 			Children = { (UIElement)_translationLabel, (UIElement)_text }
 		};
-		// The side to check sits on the second neutral, so the eye knows which column is sent and which is read.
+		// The side to check sits on a lighter cell, so the eye knows which column is sent and which is read.
 		_meaningPane = new Border
 		{
-			Background = (Brush)FindResource("Surface2Brush"),
+			Background = (Brush)FindResource("PopupCellBrush"),
 			CornerRadius = new CornerRadius(8.0),
 			Padding = new Thickness(11.0, 8.0, 11.0, 9.0),
 			Visibility = Visibility.Collapsed,
@@ -345,6 +372,7 @@ public sealed class QuickResultWindow : PassiveWindow
 		}
 		// A way out when a translation key seems stuck: always there, never in the way of the main actions.
 		Button resetInput = MakeButton("Reset gõ", () => ResetInputAction?.Invoke(), accent: false, quiet: true);
+		OnSheet(resetInput);
 		resetInput.ToolTip = "Hủy thao tác dịch đang kẹt và khôi phục phím dịch; giữ nguyên nội dung ô chat";
 		AutomationProperties.SetName(resetInput, "Reset nhập liệu và phím dịch");
 		DockPanel.SetDock(resetInput, Dock.Right);
@@ -357,14 +385,14 @@ public sealed class QuickResultWindow : PassiveWindow
 		};
 		Grid.SetRow(_actionRow, 4);
 		grid.Children.Add(_actionRow);
-		_status.Foreground = (Brush)FindResource("MutedBrush");
+		_status.Foreground = (Brush)FindResource("Ink2Brush");
 		Grid.SetRow(_status, 5);
 		grid.Children.Add(_status);
 		border.Child = grid;
 		_root = border;
 		_frame = new Grid
 		{
-			Children = { (UIElement)shadow, (UIElement)border }
+			Children = { (UIElement)new ShadowLayer { IsHitTestVisible = false, Child = shadow }, (UIElement)border }
 		};
 		base.Content = _frame;
 		Arrange(sideBySide: true);
@@ -380,6 +408,7 @@ public sealed class QuickResultWindow : PassiveWindow
 		button.VerticalAlignment = VerticalAlignment.Top;
 		button.ToolTip = tip;
 		AutomationProperties.SetName(button, name);
+		OnSheet(button);
 		return button;
 	}
 
@@ -457,7 +486,7 @@ public sealed class QuickResultWindow : PassiveWindow
 		{
 			_note.Text = note;
 			_note.Foreground = (Brush)FindResource(warning ? "WarningBrush" : "Ink2Brush");
-			_noteBox.Background = (Brush)FindResource(warning ? "WarningSoftBrush" : "Surface2Brush");
+			_noteBox.Background = (Brush)FindResource(warning ? "WarningSoftBrush" : "PopupCellBrush");
 			_noteBox.Visibility = Visibility.Visible;
 		}
 		Relayout(growOnly: false);
@@ -531,7 +560,7 @@ public sealed class QuickResultWindow : PassiveWindow
 		_meaning.Text = PendingMeaning;
 		_meaning.Tag = null;
 		_meaning.FontStyle = FontStyles.Italic;
-		_meaning.Foreground = (Brush)FindResource("MutedBrush");
+		_meaning.Foreground = (Brush)FindResource("Ink2Brush");
 	}
 
 	private void ShowMeaningPane(bool show)

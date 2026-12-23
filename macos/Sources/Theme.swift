@@ -41,6 +41,17 @@ enum MS {
     static let infoInk = color(0x2D4C75, 0xA3C0E8)
     static let infoSoft = color(0xE7EDF5, 0x182638)
 
+    // The translation popup: a sheer nude sheet, so the chat under it still shows through. Only the two inks are
+    // written on it (the muted one is too faint when a dark chat is under the light sheet); the back-translation
+    // sits on a cell that is lighter by day and darker by night.
+    static let popup = color(0xF0E0D3, 0x2B2420)
+    static let popupOpacity: Double = 0.82
+    static let popupLine = color(0xB99780, 0x8A7466)
+    static let popupCell = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.28) : NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.5)
+    })
+
     // AppKit's copies, for window backgrounds.
     static let nsBg = nsColor(0xF6F8F7, 0x101412)
     static let nsSurface = nsColor(0xFFFFFF, 0x171C19)

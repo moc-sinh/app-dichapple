@@ -53,6 +53,8 @@ final class PopupModel: ObservableObject {
 struct PopupView: View {
     static let singleWidth: CGFloat = 440
     static let parallelWidth: CGFloat = 680
+    /// The sheet's corners. The panel has no frame of its own: the sheet is its shape.
+    static let corner: CGFloat = 12
 
     @ObservedObject var model: PopupModel
 
@@ -69,7 +71,7 @@ struct PopupView: View {
                 Button(action: { model.close() }) {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(MS.muted)
+                        .foregroundColor(MS.ink2)
                         .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
@@ -79,7 +81,7 @@ struct PopupView: View {
             }
             if let original = model.original, !original.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    MSLabel(text: "Bạn viết")
+                    MSLabel(text: "Bạn viết", color: MS.ink2)
                     Text(original)
                         .font(.system(size: 13))
                         .foregroundColor(MS.ink2)
@@ -111,7 +113,7 @@ struct PopupView: View {
                 } else {
                     Text(model.status)
                         .font(.system(size: 12))
-                        .foregroundColor(MS.muted)
+                        .foregroundColor(MS.ink2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -129,7 +131,16 @@ struct PopupView: View {
         .padding(EdgeInsets(top: 12, leading: 16, bottom: 14, trailing: 12))
         .frame(width: model.width, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-        .background(MS.surface)
+        // A sheer nude sheet with a hairline: the chat under the popup still shows through it.
+        .background(
+            RoundedRectangle(cornerRadius: PopupView.corner, style: .continuous)
+                .fill(MS.popup.opacity(MS.popupOpacity))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: PopupView.corner, style: .continuous)
+                .strokeBorder(MS.popupLine.opacity(0.55), lineWidth: 1)
+                .allowsHitTesting(false)
+        )
         .onHover { model.hovering = $0 }
     }
 
@@ -148,13 +159,13 @@ struct PopupView: View {
     }
 
     /// The translation and, beside it, what it says back in Vietnamese: two columns of the same width, read
-    /// line against line. The back-translation sits on the quiet surface, so the eye knows which one is sent.
+    /// line against line. The back-translation sits on its own cell, so the eye knows which one is sent.
     private var columns: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                MSLabel(text: model.targetName.isEmpty ? "Bản dịch" : "Bản dịch · \(model.targetName)")
+                MSLabel(text: model.targetName.isEmpty ? "Bản dịch" : "Bản dịch · \(model.targetName)", color: MS.ink2)
                 if model.text.isEmpty {
-                    Text("Đang dịch…").font(.system(size: 13)).foregroundColor(MS.muted)
+                    Text("Đang dịch…").font(.system(size: 13)).foregroundColor(MS.ink2)
                 } else {
                     translation
                 }
@@ -165,7 +176,7 @@ struct PopupView: View {
                 MSLabel(text: "Dịch ngược · Tiếng Việt", color: MS.brandInk)
                 Text(meaningShown)
                     .font(.system(size: 14))
-                    .foregroundColor((model.meaning ?? "").isEmpty ? MS.muted : MS.ink2)
+                    .foregroundColor((model.meaning ?? "").isEmpty ? MS.ink2 : MS.ink)
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -173,7 +184,7 @@ struct PopupView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .topLeading)
-            .background(RoundedRectangle(cornerRadius: MS.radiusMD, style: .continuous).fill(MS.surface2))
+            .background(RoundedRectangle(cornerRadius: MS.radiusSM + 2, style: .continuous).fill(MS.popupCell))
             .accessibilityElement(children: .combine)
         }
     }
@@ -226,14 +237,10 @@ final class Popup {
 
     init() {
         hosting = ClickThroughHostingView(rootView: PopupView(model: model))
+        // No title bar and no frame from the system: PopupView draws the sheet, corners and hairline included.
         panel = PopupPanel(contentRect: NSRect(x: 0, y: 0, width: PopupView.singleWidth, height: 120),
-                           styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
+                           styleMask: [.nonactivatingPanel, .borderless],
                            backing: .buffered, defer: true)
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            panel.standardWindowButton(button)?.isHidden = true
-        }
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.hidesOnDeactivate = false
@@ -241,7 +248,11 @@ final class Popup {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
         panel.contentView = hosting
-        panel.backgroundColor = MS.nsSurface
+        // See-through: only the sheet is painted. No window shadow, which would show grey through the sheet; the
+        // sheet's hairline is its edge.
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
         model.close = { [weak self] in self?.hide() }
     }
 
