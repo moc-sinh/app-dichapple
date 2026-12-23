@@ -99,16 +99,17 @@ sealed class SonioxEvent {
          * uses semantic endpointing for a single speaker. In a room, endpointing is disabled as
          * Soniox recommends for accurate diarization; provisional text still appears immediately.
          * `speakers`: each word says who said it, so the room is cut sentence by sentence, speaker by
-         * speaker. `about`: what the talk is (its setting, topic, who the user is), for Soniox's
-         * `general` context, which guides both the words it hears and its translation.
+         * speaker. `about`: what the talk is (its setting, domain, topic), for Soniox's `general`
+         * context: a few short labels, as its guide asks. `background`: what is too long for a label
+         * (who the user is, a long topic), for its `text` context.
          */
         fun configMessage(
             model: String, target: String, hints: List<String>,
             terms: List<String>, pairs: List<Pair<String, String>>, speakers: Boolean = false,
-            about: List<Pair<String, String>> = emptyList(),
+            about: List<Pair<String, String>> = emptyList(), background: String = "",
         ): String = buildJsonObject {
             put("audio_format", "pcm_s16le")
-            if (about.isNotEmpty() || terms.isNotEmpty() || pairs.isNotEmpty()) {
+            if (about.isNotEmpty() || background.isNotEmpty() || terms.isNotEmpty() || pairs.isNotEmpty()) {
                 putJsonObject("context") {
                     if (about.isNotEmpty()) put("general", buildJsonArray {
                         for ((key, value) in about) add(buildJsonObject {
@@ -116,6 +117,7 @@ sealed class SonioxEvent {
                             put("value", value)
                         })
                     })
+                    if (background.isNotEmpty()) put("text", background)
                     if (terms.isNotEmpty()) put("terms", buildJsonArray { terms.forEach { add(JsonPrimitive(it)) } })
                     if (pairs.isNotEmpty()) put("translation_terms", buildJsonArray {
                         for ((source, targetTerm) in pairs) add(buildJsonObject {
@@ -151,6 +153,53 @@ sealed class SonioxEvent {
         /** Lao and Khmer are not among the languages Soniox hears and translates. */
         fun hears(language: Language): Boolean = language.code !in listOf("lo", "km")
 
+        /** A topic up to this long is a label of the `general` context; a longer one is background (`text`). */
+        const val TOPIC_LABEL = 80
+
+        /**
+         * What Soniox is told about the talk (docs.soniox.com, "Context"): in `general`, two to eight short
+         * labels, the domain and the topic first of all; in `text`, the longer background, in the user's own
+         * words: a topic too long for a label, and who the user is (Cài đặt › Về bạn), which names their
+         * company and goods. The labels first, the background second.
+         */
+        fun about(trade: Boolean, topic: String, profile: String): Pair<List<Pair<String, String>>, String> {
+            fun oneLine(text: String) = text.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+            val general = arrayListOf("setting" to "Business meeting or talk between a Vietnamese professional and foreign partners")
+            if (trade) general.add(Trade.about)
+            val background = ArrayList<String>()
+            val subject = oneLine(topic)
+            if (subject.length > TOPIC_LABEL) background.add("Chủ đề cuộc họp: " + subject.take(500))
+            else if (subject.isNotEmpty()) general.add("topic" to subject)
+            val user = oneLine(profile)
+            if (user.isNotEmpty()) background.add("Người dùng: " + user.take(300))
+            return general to background.joinToString("\n")
+        }
+
+        /**
+         * A glossary term as people say it. "cấp đông rời (IQF)" is said "cấp đông rời" or "IQF", never with
+         * its brackets: listed whole, Soniox waits for words that never come, and a translation told for them
+         * is never used. The name before the brackets, then what is inside when it is another name for it
+         * (one or two words: "IQF", "chanh dây"), not a remark ("đối diện Tân Thanh"). A bare syllable or
+         * pair of letters ("na", "PD") is left out: too common a sound to listen for.
+         */
+        fun spokenForms(term: String): List<String> {
+            val text = term.replace('（', '(').replace('）', ')')
+            var names = listOf(text)
+            val open = text.indexOf('(')
+            val close = if (open >= 0) text.indexOf(')', open) else -1
+            if (close >= 0) names = listOf(text.substring(0, open) + " " + text.substring(close + 1), text.substring(open + 1, close))
+            val forms = ArrayList<String>()
+            names.forEachIndexed { index, name ->
+                val words = name.split(' ').filter { it.isNotEmpty() }
+                val form = words.joinToString(" ")
+                if (form.isEmpty() || (index > 0 && words.size > 2) || form in forms) return@forEachIndexed
+                // Latin letters only: two of them are no word to listen for. Two Chinese characters are.
+                if (form.length < 3 && form.all { it.code < 0x2E80 }) return@forEachIndexed
+                forms.add(form)
+            }
+            return forms
+        }
+
         /**
          * How much of Soniox's context the glossary takes at most (characters, with the JSON around each): Soniox
          * refuses a context over about 10,000 (8,000 tokens), and the setting, the topic and who the user is go in it too.
@@ -171,18 +220,25 @@ sealed class SonioxEvent {
             val pairs = ArrayList<Pair<String, String>>()
             var termsLeft = TERMS_ROOM
             var pairsLeft = PAIRS_ROOM
-            fun term(word: String) {
-                val cost = word.length + 3
-                if (word.isEmpty() || word.length > 40 || cost > termsLeft || word in terms) return
-                terms.add(word)
-                termsLeft -= cost
+            // A word to hear: as it is said, and with a letter in it (Soniox's guide: no numbers, codes or prices).
+            fun term(written: String) {
+                for (word in spokenForms(written)) {
+                    val cost = word.length + 3
+                    if (word.length > 40 || cost > termsLeft || word in terms || word.none { it.isLetter() }) continue
+                    terms.add(word)
+                    termsLeft -= cost
+                }
             }
+            // Each way the source is said gets the translation. The partners read theirs without brackets; the
+            // user's Vietnamese keeps them ("Pò Chài (đối diện Tân Thanh)" says where it is).
             fun pair(vietnamese: String, other: String) {
-                val pair = if (intoVietnamese) other to vietnamese else vietnamese to other
-                val cost = vietnamese.length + other.length + 25
-                if (cost > pairsLeft || pairs.any { it.first == pair.first }) return
-                pairs.add(pair)
-                pairsLeft -= cost
+                val target = if (intoVietnamese) vietnamese else spokenForms(other).firstOrNull() ?: other
+                for (source in spokenForms(if (intoVietnamese) other else vietnamese)) {
+                    val cost = source.length + target.length + 25
+                    if (cost > pairsLeft || pairs.any { it.first == source }) continue
+                    pairs.add(source to target)
+                    pairsLeft -= cost
+                }
             }
             for (line in text.lines()) {
                 if (line.isBlank()) continue
@@ -871,6 +927,8 @@ class SonioxSession(
     private val speakers: Boolean = false,
     /** What the talk is about, for Soniox's `general` context. */
     private val about: List<Pair<String, String>> = emptyList(),
+    /** What is too long for a label (who the user is, a long topic), for Soniox's `text` context. */
+    private val background: String = "",
     private val url: String = URL,
     /** The trade's terms, after the glossary's (see `SonioxEvent.glossary`). */
     extra: List<Pair<String, String>> = emptyList(),
@@ -901,7 +959,7 @@ class SonioxSession(
         isOpen = true
         val ws = Http.sockets.newWebSocket(request, Listener())
         socket = ws
-        sendText(SonioxEvent.configMessage(models.first(), target, hints, terms.first, terms.second, speakers, about))
+        sendText(SonioxEvent.configMessage(models.first(), target, hints, terms.first, terms.second, speakers, about, background))
         // Soniox ends a session that hears nothing for a while: a session not spoken to is kept open.
         keepalive?.cancel()
         keepalive = scope.launch {

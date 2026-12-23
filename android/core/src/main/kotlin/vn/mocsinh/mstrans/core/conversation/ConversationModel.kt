@@ -1927,7 +1927,8 @@ class ConversationModel(
         val partner = SonioxEvent.code(partnerLanguage)
         val hints = if (room) listOf(partner, "vi", "en", "zh").distinct() else listOf(Language.vietnamese.code)
         // The trade's terms in the partners' language: theirs to hear in the room, the user's Vietnamese in theirs.
-        val session = SonioxSession(key, target, hints, settings.glossary, scope, speakers = room, about = sonioxAbout, url = sonioxUrl,
+        val about = sonioxAbout
+        val session = SonioxSession(key, target, hints, settings.glossary, scope, speakers = room, about = about.first, background = about.second, url = sonioxUrl,
             extra = if (trade) Trade.pairs(if (room) partner else target) else emptyList())
         session.onEvent = { soniox(it, session) }
         sonioxSent[room] = 0.0
@@ -1963,15 +1964,8 @@ class ConversationModel(
      * What Soniox is told about the talk, so it hears and translates its words right: the setting, the
      * meeting's topic and who the user is (Cài đặt › Về bạn).
      */
-    private val sonioxAbout: List<Pair<String, String>>
-        get() {
-            val about = arrayListOf("setting" to "Business meeting or talk between a Vietnamese professional and foreign partners")
-            if (trade) about.add(Trade.about)
-            if (topic.isNotEmpty()) about.add("topic" to topic)
-            val profile = settings.profile.trim()
-            if (profile.isNotEmpty()) about.add("user" to profile.take(300))
-            return about
-        }
+    private val sonioxAbout: Pair<List<Pair<String, String>>, String>
+        get() = SonioxEvent.about(trade, topic, settings.profile)
 
     /** The session for the user's words, opened again when the partners' language changes. */
     private fun openSonioxPartner() {

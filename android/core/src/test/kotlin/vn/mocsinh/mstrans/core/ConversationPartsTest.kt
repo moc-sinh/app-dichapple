@@ -536,6 +536,43 @@ class ConversationPartsTest {
         c.check("榴莲" in roomTerms.first && "sầu riêng" !in roomTerms.first, "the partners' words to hear in the room")
         val mineTerms = SonioxEvent.glossary(glossary, intoVietnamese = false, extra = Trade.pairs("zh"))
         c.check(("sầu riêng" to "榴莲") in mineTerms.second && "sầu riêng" in mineTerms.first, "the user's session: their Vietnamese to hear, and into Chinese")
+        // A term is listened for, and translated, the way it is said: never with its brackets.
+        c.check(SonioxEvent.spokenForms("cấp đông rời (IQF)") == listOf("cấp đông rời", "IQF") &&
+            SonioxEvent.spokenForms("chanh leo (chanh dây)") == listOf("chanh leo", "chanh dây") &&
+            SonioxEvent.spokenForms("Pò Chài (đối diện Tân Thanh)") == listOf("Pò Chài") &&
+            SonioxEvent.spokenForms("na (mãng cầu)") == listOf("mãng cầu") && SonioxEvent.spokenForms("tôm nõn (PD)") == listOf("tôm nõn") &&
+            SonioxEvent.spokenForms("报价（quotation）") == listOf("报价", "quotation") && SonioxEvent.spokenForms("冻品") == listOf("冻品") &&
+            SonioxEvent.spokenForms("sầu riêng") == listOf("sầu riêng"), "a term as it is said: the name, and another name in its brackets")
+        c.check(("cấp đông rời" to "单冻") in mineTerms.second && ("IQF" to "单冻") in mineTerms.second &&
+            mineTerms.second.none { "(" in it.first } && mineTerms.first.none { "(" in it } &&
+            "cấp đông rời" in mineTerms.first && "IQF" in mineTerms.first,
+            "the user's session: a bracketed term is heard and translated either way it is said")
+        c.check(("单冻" to "cấp đông rời (IQF)") in roomTerms.second && ("浦寨" to "Pò Chài (đối diện Tân Thanh)") in roomTerms.second,
+            "the room's session: the user reads the Vietnamese term whole")
+        val bracketed = SonioxEvent.glossary("báo giá (quotation) = 报价 (bao jia)\n12/2026 = 2026年12月\n500 = 500", intoVietnamese = false)
+        c.check(bracketed.second.map { "${it.first}>${it.second}" } == listOf("báo giá>报价", "quotation>报价") &&
+            "500" !in bracketed.first && "12/2026" !in bracketed.first && "2026年12月" in bracketed.first,
+            "the user's own glossary: the partners read no brackets, and a bare number is no word to listen for: $bracketed")
+        // What Soniox is told about the talk: short labels in `general`, the longer background in `text`.
+        run {
+            val short = SonioxEvent.about(trade = true, topic = " báo giá\nmáy CNC ", profile = "")
+            c.check(short.first.map { it.first } == listOf("setting", "domain", "topic") && short.first.last().second == "báo giá máy CNC" &&
+                short.second.isEmpty(), "a short topic is a label: $short")
+            val long = SonioxEvent.about(trade = false, topic = "đàm phán giá sầu riêng ".repeat(6),
+                profile = " Tôi là Minh, công ty Mộc Sinh,\nxuất khẩu sầu riêng. ")
+            c.check(long.first.map { it.first } == listOf("setting") && long.second.startsWith("Chủ đề cuộc họp: đàm phán giá sầu riêng") &&
+                long.second.endsWith("\nNgười dùng: Tôi là Minh, công ty Mộc Sinh, xuất khẩu sầu riêng."),
+                "a long topic and who the user is are background: $long")
+            val told = Json.parseToJsonElement(SonioxEvent.configMessage(SonioxSession.models.first(), "vi", listOf("zh", "vi"), emptyList(), emptyList(),
+                speakers = true, about = long.first, background = long.second)).jsonObject["context"]!!.jsonObject
+            c.check(told["text"]!!.jsonPrimitive.content == long.second && told["general"].toString().count { it == '{' } == 1,
+                "the background goes to Soniox's text context")
+            val none = SonioxEvent.configMessage(SonioxSession.models.first(), "vi", listOf("zh", "vi"), emptyList(), emptyList(),
+                speakers = true, about = short.first)
+            c.check(!none.contains("\"text\""), "no background, no text context")
+            val most = SonioxEvent.about(trade = true, topic = "x".repeat(600), profile = "u".repeat(900))
+            c.check(most.second.length <= 500 + 300 + 40, "the background is bounded: ${most.second.length}")
+        }
         // Soniox refuses a context over about 10,000 characters: however long the user's glossary, it stays well under.
         val about = listOf("setting" to "x".repeat(90), Trade.about, "topic" to "chủ đề ".repeat(28), "user" to "u".repeat(300))
         for (extra in listOf(Trade.pairs("zh"), Trade.pairs("en"))) {
@@ -543,7 +580,8 @@ class ConversationPartsTest {
                 val full = SonioxEvent.glossary(glossary, intoVietnamese, extra)
                 val config = SonioxEvent.configMessage(SonioxSession.models.first(), "vi", listOf("zh", "vi"), full.first, full.second, true, about)
                 val sources = full.second.map { it.first }.toSet()
-                c.check(config.length < 8_000 && extra.all { (if (intoVietnamese) it.second else it.first) in sources },
+                // Each term in every way it is said ("cấp đông rời (IQF)": "cấp đông rời" and "IQF").
+                c.check(config.length < 8_000 && extra.all { SonioxEvent.spokenForms(if (intoVietnamese) it.second else it.first).all { form -> form in sources } },
                     "the whole trade fits: ${config.length} characters")
             }
         }
