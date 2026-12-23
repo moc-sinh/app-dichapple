@@ -94,7 +94,9 @@ class TranslatorTest {
     fun promptsForVietnameseChatLaoAndKhmer() {
         val english = Prompt.outgoing(Language.named("en")!!, settings())
         for (rule in listOf("thứ Sáu (thứ 6, T6) = Friday", "\"2tr5\" = 2,500,000", "chưa is \"not yet\"", "Anh gửi em báo giá nhé",
-                "15/12 = 15 December", "lít or xị = 100,000", "Meaning takes priority over elegance")) {
+                "15/12 = 15 December", "lít or xị = 100,000", "\"chưa chốt\" is not a refusal",
+                "Stay as close as possible to what the user typed", "IELTS band 9", "never a calque",
+                "Work only from your translation", "must show that difference as it is")) {
             assertTrue(english.contains(rule), "outgoing prompt has: $rule")
         }
         val lao = Prompt.outgoing(Language.named("lo")!!, settings())
@@ -102,7 +104,12 @@ class TranslatorTest {
         val khmer = Prompt.outgoing(Language.named("km")!!, settings())
         assertTrue(khmer.contains("into Khmer (Cambodian).") && khmer.contains("បង") && khmer.contains("ចាស"), "Khmer guidance")
         assertTrue(Prompt.outgoing(Language.named("th")!!, settings()).contains("not Thai, Lao or Khmer digits"), "Thai digits")
+        assertTrue(!english.contains("Never translate word for word") && !english.contains("naturally write"),
+            "close to the user's words, not a free rewrite")
         val incoming = Prompt.incoming(settings())
+        assertTrue(incoming.contains("Stay as close as possible to what the partner wrote") && incoming.contains("opaque text"),
+            "the partner's message: close, precise, and checked the same way")
+        assertTrue(Prompt.meeting(settings()).contains("Stay as close as possible to what the speaker said"), "speech as well")
         assertTrue(incoming.contains("kíp") && incoming.contains("Phnôm Pênh"), "Lao and Khmer money and places into Vietnamese")
         assertTrue(Prompt.meeting(settings()).contains("riel"), "and in meetings")
     }

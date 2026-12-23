@@ -105,6 +105,8 @@ struct ConversationView: View {
                         ConversationBlockRow(entries: block,
                                              size: model.textSize,
                                              showsOriginal: model.showsOriginal,
+                                             speakerNames: model.meeting.speakerNames ?? [:],
+                                             nameSpeaker: { model.nameSpeaker($0, as: $1) },
                                              retry: { model.retry($0) },
                                              repeatAloud: { model.repeatAloud($0) },
                                              enlarge: { enlarged = $0 })
@@ -473,18 +475,23 @@ struct ConversationBlockRow: View {
     let entries: [ConversationModel.Entry]
     var size: ConversationModel.TextSize = .medium
     var showsOriginal = true
+    /// The names the user gave the room's voices, by their number.
+    var speakerNames: [String: String] = [:]
+    /// A voice's number and the name the user gives it (empty: none); nil where names cannot be given.
+    var nameSpeaker: ((String, String) -> Void)?
     var retry: (UUID) -> Void
     var repeatAloud: (UUID) -> Void
     var enlarge: (ConversationModel.Entry) -> Void
+
+    @State private var naming = false
+    @State private var nameDraft = ""
 
     private var first: ConversationModel.Entry { entries[0] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Label(who, systemImage: first.mine ? "person.wave.2.fill" : "person.2.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(accent)
+                header
                 Spacer()
                 Text(first.at, style: .time)
                     .font(.caption2)
@@ -505,6 +512,52 @@ struct ConversationBlockRow: View {
                 .padding(.leading, 7)
                 .accessibilityHidden(true)
         }
+        .alert("Người \(first.speaker) là ai?", isPresented: $naming) {
+            TextField("Tên, ví dụ: Anh Vương", text: $nameDraft)
+            Button("Lưu") { nameSpeaker?(first.speaker, nameDraft) }
+            Button("Huỷ", role: .cancel) {}
+        } message: {
+            Text("Tên hiện thay cho “Người \(first.speaker)” trên màn hình, trong biên bản và giúp bản dịch xưng hô đúng.")
+        }
+    }
+
+    /// Who spoke. A voice Soniox told apart has its own colour and number, and a tap on it names it
+    /// (or says it is someone already named: the same person heard again under a new number).
+    @ViewBuilder private var header: some View {
+        let label = Label(who, systemImage: icon)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(accent)
+        if let nameSpeaker, !first.mine, !first.speaker.isEmpty {
+            Menu {
+                Button {
+                    nameDraft = speakerNames[first.speaker] ?? ""
+                    naming = true
+                } label: { Label("Đặt tên…", systemImage: "pencil") }
+                let others = Set(speakerNames.values).subtracting([speakerNames[first.speaker] ?? ""]).sorted()
+                if !others.isEmpty {
+                    Section("Là người đã có tên") {
+                        ForEach(others, id: \.self) { name in
+                            Button(name) { nameSpeaker(first.speaker, name) }
+                        }
+                    }
+                }
+                if speakerNames[first.speaker] != nil {
+                    Button(role: .destructive) { nameSpeaker(first.speaker, "") } label: { Label("Bỏ tên", systemImage: "xmark") }
+                }
+            } label: {
+                label
+            }
+            .accessibilityHint("Chạm để đặt tên cho người nói này")
+        } else {
+            label
+        }
+    }
+
+    private var icon: String {
+        if first.mine { return "person.wave.2.fill" }
+        // SF Symbols has the numbers up to 50 in a circle.
+        if let number = Int(first.speaker), (1...50).contains(number) { return "\(number).circle.fill" }
+        return "person.2.fill"
     }
 
     private func sentence(_ entry: ConversationModel.Entry) -> some View {
@@ -597,14 +650,36 @@ struct ConversationBlockRow: View {
 
     private var who: String {
         if first.mine { return "Tôi → \(Meeting.languageName(first.target))" }
-        let speaker = first.speaker.isEmpty ? "" : "Người \(first.speaker) · "
+        let speaker = first.speaker.isEmpty ? "" : (speakerNames[first.speaker] ?? "Người \(first.speaker)") + " · "
         return speaker + (language.isEmpty ? "Đang nghe" : Meeting.languageName(language))
     }
 
-    /// Green: the user. Orange: a partner. Grey: someone speaking Vietnamese.
+    /// Green: the user. A voice told apart: its own colour, the same wherever it speaks. Otherwise
+    /// orange for a partner and grey for someone speaking Vietnamese.
     private var accent: Color {
         if first.mine { return .brandGreen }
+        if let color = SpeakerPalette.color(of: first.speaker, names: speakerNames) { return color }
         return language == Language.vietnamese.code ? .secondary : .brandOrange
+    }
+}
+
+/// A colour for each of the room's voices, so who is speaking shows at a glance in a meeting of
+/// four people and more. Never the user's green or the red of a failure; one name, one colour.
+enum SpeakerPalette {
+    static let colors: [Color] = [.brandOrange, .blue, .purple, .teal, .pink, .indigo, .brown, .cyan]
+
+    /// Which of the colours a voice has: by its number, or by the first number that has its name
+    /// (a person heard again under a new number keeps their colour once named the same).
+    static func index(of speaker: String, names: [String: String] = [:]) -> Int? {
+        guard var number = Int(speaker), number > 0 else { return nil }
+        if let name = names[speaker] {
+            number = names.filter { $0.value == name }.compactMap { Int($0.key) }.min() ?? number
+        }
+        return (number - 1) % colors.count
+    }
+
+    static func color(of speaker: String, names: [String: String] = [:]) -> Color? {
+        index(of: speaker, names: names).map { colors[$0] }
     }
 }
 
@@ -760,9 +835,10 @@ struct MeetingDetailView: View {
                 ForEach(Array(meeting.lines.enumerated()), id: \.offset) { _, line in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text(line.who)
+                            Text(meeting.who(line))
                                 .font(.footnote.weight(.semibold))
-                                .foregroundStyle(line.mine ? Color.brandGreen : Color.brandOrange)
+                                .foregroundStyle(line.mine ? Color.brandGreen
+                                                 : SpeakerPalette.color(of: line.speaker ?? "", names: meeting.speakerNames ?? [:]) ?? .brandOrange)
                             Spacer()
                             Text(line.at, style: .time).font(.caption).foregroundStyle(.secondary)
                         }

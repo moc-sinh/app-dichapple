@@ -32,6 +32,27 @@ struct Meeting: Codable, Identifiable, Equatable {
     var topic: String?
     /// What it cost with OpenAI, estimated (meetings saved before 1.8.0 have none).
     var cost: CostMeter?
+    /// The names the user gave the people Soniox told apart, by their number ("2": "Anh Vương").
+    /// Two numbers with one name are one person (heard again after a pause under a new number).
+    var speakerNames: [String: String]?
+
+    /// The name given to a speaker's number, or nil.
+    func name(ofSpeaker number: String?) -> String? {
+        guard let number, let name = speakerNames?[number], !name.isEmpty else { return nil }
+        return name
+    }
+
+    /// "Tôi", or who spoke which language ("Anh Vương · Tiếng Trung", "Người 2 · Tiếng Trung").
+    func who(_ line: Line) -> String {
+        guard !line.mine, let name = name(ofSpeaker: line.speaker) else { return line.who }
+        return "\(name) · \(Meeting.languageName(line.language))"
+    }
+
+    /// A name as it is kept: one line, no characters that would break the tags GPT is given, short.
+    static func cleanName(_ name: String) -> String {
+        let plain = name.unicodeScalars.filter { !CharacterSet.newlines.contains($0) && !"<>\"&:→".unicodeScalars.contains($0) }
+        return String(String(String.UnicodeScalarView(plain)).trimmingCharacters(in: .whitespaces).prefix(24))
+    }
 
     var ended: Date { lines.last?.at ?? started }
 
@@ -50,7 +71,7 @@ struct Meeting: Codable, Identifiable, Equatable {
         var text = "Cuộc họp \(title) (\(length))\n"
         if let topic, !topic.isEmpty { text += "Chủ đề: \(topic)\n" }
         for line in lines {
-            text += "\n[\(Self.timeFormatter.string(from: line.at))] \(line.who): \(line.text)\n"
+            text += "\n[\(Self.timeFormatter.string(from: line.at))] \(who(line)): \(line.text)\n"
             if !line.translation.isEmpty { text += "  → \(line.translation)\n" }
         }
         if let summary, !summary.isEmpty { text += "\nTÓM TẮT\n\(summary)\n" }

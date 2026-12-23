@@ -133,6 +133,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     private var pillTarget: Language?
     private var pillTargetRequest = 0
     private weak var languageButton: UIButton?
+    /// The bar's line while a translation is being written: it shows the translation as it comes.
+    private weak var busyLabel: UILabel?
     /// The shared context and history (JSON in the App Group) are read and written here, in order
     /// and off the main thread: a translation coming back while the user types never holds up a key.
     private static let store = DispatchQueue(label: "MSTrans.store", qos: .utility)
@@ -860,7 +862,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             bar.addArrangedSubview(languageChips())
             bar.addArrangedSubview(pill("Xong") { [weak self] in self?.mode = .normal })
         case .busy:
-            bar.addArrangedSubview(status("Đang dịch sang \(activeTarget?.name ?? "ngôn ngữ đích")…", spinner: true))
+            bar.addArrangedSubview(status("Đang dịch sang \(activeTarget?.name ?? "ngôn ngữ đích")…", spinner: true) { [weak self] in
+                self?.busyLabel = $0
+            })
             bar.addArrangedSubview(pill("Hủy") { [weak self] in
                 self?.task?.cancel()
                 self?.outgoing = nil
@@ -1107,17 +1111,25 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         let b = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
         b.setContentHuggingPriority(.required, for: .horizontal)
         b.setContentCompressionResistancePriority(.required, for: .horizontal)
+        if style == .primary {
+            // The one action of the bar stands a little off it: a soft glow of its own green.
+            b.layer.shadowColor = Brand.greenFill.resolvedColor(with: traitCollection).cgColor
+            b.layer.shadowOpacity = 0.35
+            b.layer.shadowRadius = 5
+            b.layer.shadowOffset = CGSize(width: 0, height: 2)
+        }
         return b
     }
 
     private func status(_ text: String, color: UIColor = .label, spinner: Bool = false,
-                        symbol: String? = nil, tint: UIColor = Brand.green) -> UIView {
+                        symbol: String? = nil, tint: UIColor = Brand.green, label made: ((UILabel) -> Void)? = nil) -> UIView {
         let label = UILabel()
         label.text = text
         label.font = .systemFont(ofSize: 15)
         label.textColor = color
         label.adjustsFontSizeToFitWidth = true
         label.minimumScaleFactor = 0.75
+        made?(label)
         let stack = UIStackView(arrangedSubviews: [label])
         stack.spacing = 6
         stack.alignment = .center
@@ -1522,8 +1534,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             do {
                 let result = try await Translator(apiKey: apiKey)
                     .translate(draft.body, to: target, context: context, checkMeaning: checkMeaning) { [weak self] translation, whole in
-                        guard whole else { return }
-                        DispatchQueue.main.async { [weak self] in self?.translated(job, draft.prefix + translation) }
+                        DispatchQueue.main.async { [weak self] in
+                            if whole { self?.translated(job, draft.prefix + translation) } else { self?.previewed(job, translation) }
+                        }
                     }
                 guard !Task.isCancelled else { return }
                 let displayed = Translation(text: draft.prefix + result.text, meaning: result.meaning, note: result.note,
@@ -1535,6 +1548,17 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             }
         }
         task = job.task
+    }
+
+    /// The translation as far as it is written: on the bar in place of "Đang dịch…", its newest words
+    /// in view, so the wait is spent reading it. It goes into the chat only once it is whole.
+    private func previewed(_ job: Outgoing, _ partial: String) {
+        guard outgoing === job, job.translation == nil, case .busy = mode, let label = busyLabel else { return }
+        let text = partial.split(whereSeparator: \.isNewline).joined(separator: " ")
+        guard !text.isEmpty, label.text != text else { return }
+        label.adjustsFontSizeToFitWidth = false
+        label.lineBreakMode = .byTruncatingHead
+        label.text = text
     }
 
     /// The translation is whole (its meaning check is still being written).
@@ -1917,7 +1941,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     private func received(copied: String, changeCount: Int, automatically: Bool) {
         // Nothing read usually means paste was not allowed; keep offering it so it can be retried.
         guard !copied.isEmpty else {
-            info = .message("Chưa đọc được tin đã sao chép. Khi iOS hỏi, chọn “Cho phép dán”.")
+            // Short enough to read whole on the one line it has.
+            info = .message("Chọn “Cho phép dán” để dịch tin đã sao chép")
             return
         }
         // The app's approval for the keyboard (Cài đặt › Quyền dùng): never sent to be translated.

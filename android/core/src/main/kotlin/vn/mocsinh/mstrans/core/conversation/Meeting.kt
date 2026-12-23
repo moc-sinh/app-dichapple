@@ -35,6 +35,11 @@ data class Meeting(
     var cost: CostMeter? = null,
     /** What it was about, as the user wrote it (Chủ đề cuộc họp); null when not told. */
     var topic: String? = null,
+    /**
+     * The names the user gave the people Soniox told apart, by their number ("2": "Anh Vương"). Two
+     * numbers with one name are one person (heard again after a pause under a new number).
+     */
+    val speakerNames: MutableMap<String, String> = LinkedHashMap(),
 ) {
     data class Line(
         val at: Long,
@@ -58,6 +63,15 @@ data class Meeting(
             }
     }
 
+    /** The name given to a speaker's number, or null. */
+    fun nameOfSpeaker(number: String?): String? = number?.let { speakerNames[it] }?.takeIf { it.isNotEmpty() }
+
+    /** "Tôi", or who spoke which language ("Anh Vương · Tiếng Trung", "Người 2 · Tiếng Trung"). */
+    fun who(line: Line): String {
+        val name = if (line.mine) null else nameOfSpeaker(line.speaker)
+        return if (name == null) line.who else "$name · ${Language.displayName(line.language)}"
+    }
+
     val ended: Long get() = lines.lastOrNull()?.at ?: started
 
     val title: String get() = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.forLanguageTag("vi-VN")).format(Date(started))
@@ -77,7 +91,7 @@ data class Meeting(
             val topic = topic
             if (!topic.isNullOrEmpty()) text.append("Chủ đề: $topic\n")
             for (line in lines) {
-                text.append("\n[${time.format(Date(line.at))}] ${line.who}: ${line.text}\n")
+                text.append("\n[${time.format(Date(line.at))}] ${who(line)}: ${line.text}\n")
                 if (line.translation.isNotEmpty()) text.append("  → ${line.translation}\n")
             }
             val summary = summary
@@ -85,7 +99,7 @@ data class Meeting(
             return text.toString()
         }
 
-    fun copyDeep(): Meeting = copy(lines = ArrayList(lines), cost = cost?.copy())
+    fun copyDeep(): Meeting = copy(lines = ArrayList(lines), cost = cost?.copy(), speakerNames = LinkedHashMap(speakerNames))
 
     fun toJson(): JsonObject = buildJsonObject {
         put("id", id)
@@ -104,6 +118,7 @@ data class Meeting(
         put("summary", summary?.let { JsonPrimitive(it) } ?: JsonNull)
         put("cost", cost?.let { JsonPrimitive(it.dollars) } ?: JsonNull)
         topic?.let { put("topic", it) }
+        if (speakerNames.isNotEmpty()) put("speakerNames", buildJsonObject { for ((number, name) in speakerNames) put(number, name) })
     }
 
     companion object {
@@ -124,8 +139,15 @@ data class Meeting(
                 summary = o["summary"].str(),
                 cost = (o["cost"] as? JsonPrimitive)?.doubleOrNull?.let { CostMeter(it) },
                 topic = o["topic"].str(),
+                speakerNames = LinkedHashMap<String, String>().apply {
+                    for ((number, name) in o["speakerNames"].obj() ?: emptyMap()) name.str()?.let { put(number, it) }
+                },
             )
         }
+
+        /** A name as it is kept: one line, no characters that would break the tags GPT is given, short. */
+        fun cleanName(name: String): String =
+            name.filter { it != '\n' && it != '\r' && it !in "<>\"&:→" }.trim().take(24)
     }
 }
 
