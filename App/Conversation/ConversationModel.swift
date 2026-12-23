@@ -2529,13 +2529,18 @@ final class ConversationModel {
             (false, "zh", "好的，那我们下周一确认订单。", "Được, vậy thứ Hai tuần sau chúng tôi xác nhận đơn hàng.", "vi"),
         ]
         var at = Date().addingTimeInterval(-90)
+        // Two partners told apart, the second one named by the user: each in their own colour.
+        var voice = 0
         for (mine, language, text, translation, target) in lines {
+            if !mine { voice += 1 }
+            let speaker = mine ? "" : String(voice)
             entries.append(Entry(id: UUID(), at: at, mine: mine, language: language, text: text, translation: translation,
-                                 target: target, state: .done))
+                                 target: target, state: .done, speaker: speaker))
             meeting.lines.append(Meeting.Line(at: at, mine: mine, language: language, text: text, translation: translation,
-                                              target: target))
+                                              target: target, speaker: mine ? nil : speaker))
             at.addTimeInterval(25)
         }
+        meeting.speakerNames = ["2": "Chị Lý"]
         entries.append(Entry(id: UUID(), at: at, mine: false, language: "", text: "", translation: "", target: "vi",
                              state: .recognizing))
         detectedPartner = Language.named("zh")

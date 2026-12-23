@@ -1941,7 +1941,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     private func received(copied: String, changeCount: Int, automatically: Bool) {
         // Nothing read usually means paste was not allowed; keep offering it so it can be retried.
         guard !copied.isEmpty else {
-            info = .message("Chưa đọc được tin đã sao chép. Khi iOS hỏi, chọn “Cho phép dán”.")
+            // Short enough to read whole on the one line it has.
+            info = .message("Chọn “Cho phép dán” để dịch tin đã sao chép")
             return
         }
         // The app's approval for the keyboard (Cài đặt › Quyền dùng): never sent to be translated.
