@@ -47,9 +47,16 @@ echo "::endgroup::"
 
 echo "::group::Install and choose the keyboard"
 "$ADB" install -r "$APK" || { echo "::error::The APK did not install"; exit 1; }
+# Android learns of a newly installed keyboard a moment after the install.
+for _ in $(seq 1 20); do
+    "$ADB" shell ime list -a -s | tr -d '\r' | grep -q -x -F "$IME" && break
+    sleep 2
+done
 "$ADB" shell ime enable "$IME"
 "$ADB" shell ime set "$IME"
-"$ADB" shell ime list -s
+"$ADB" shell ime list -a -s
+CURRENT=$("$ADB" shell settings get secure default_input_method | tr -d '\r')
+[ "$CURRENT" = "$IME" ] || { echo "::error::MSTrans is not the keyboard: $CURRENT"; exit 1; }
 echo "::endgroup::"
 
 FAILED=0
