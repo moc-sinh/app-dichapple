@@ -95,7 +95,8 @@ class TranslatorTest {
         val english = Prompt.outgoing(Language.named("en")!!, settings())
         for (rule in listOf("thứ Sáu (thứ 6, T6) = Friday", "\"2tr5\" = 2,500,000", "chưa is \"not yet\"", "Anh gửi em báo giá nhé",
                 "15/12 = 15 December", "lít or xị = 100,000", "\"chưa chốt\" is not a refusal",
-                "Stay as close as possible to what the user typed", "IELTS band 9", "never a calque")) {
+                "Stay as close as possible to what the user typed", "IELTS band 9", "never a calque",
+                "Work only from your translation", "must show that difference as it is")) {
             assertTrue(english.contains(rule), "outgoing prompt has: $rule")
         }
         val lao = Prompt.outgoing(Language.named("lo")!!, settings())

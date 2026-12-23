@@ -76,6 +76,30 @@ do {
     expect((body["text"] as? [String: Any])?["format"] != nil, "JSON format asked")
 }
 
+// 1b. The back-translation is heard as it is written, only after the translation is whole (the Mac's popup
+// shows it beside the translation), and ends as the answer's meaning.
+do {
+    FakeOpenAI.answers = [.init(lines: events(both))]
+    let heard = Heard()
+    let meanings = Heard()
+    let result = try? await Translator(apiKey: "sk-test", model: .sol)
+        .translate("Chào anh, em gửi lại giá tháng này.", to: english, checkMeaning: true,
+                   progress: { text, whole in heard.add(text, whole); if !whole { meanings.add("", false) } },
+                   meaningProgress: { meanings.add($0, true) })
+    let texts = meanings.events.filter { $0.1 }.map(\.0)
+    expect(result?.meaning == "Chào anh, em gửi lại giá tháng này.", "meaning with its stream")
+    expect(texts.count > 3 && texts.last == result?.meaning, "the back-translation streams to its end: \(texts.last ?? "none")")
+    expect(zip(texts, texts.dropFirst()).allSatisfy { $1.hasPrefix($0) }, "the back-translation only grows")
+    let firstMeaning = meanings.events.firstIndex { $0.1 } ?? 0
+    expect(meanings.events[firstMeaning...].allSatisfy { $0.1 }, "no back-translation before the translation is whole")
+
+    FakeOpenAI.answers = [.init(lines: events(json(["translation": "Anh ơi."])))]
+    let none = Heard()
+    _ = try? await Translator(apiKey: "sk-test", model: .sol)
+        .translate("哥。", to: .vietnamese, progress: { _, _ in }, meaningProgress: { none.add($0, true) })
+    expect(none.events.isEmpty, "into Vietnamese: no back-translation to stream")
+}
+
 // 2. The partner's message: the translation as it is written, then whole.
 do {
     let output = json(["translation": "Anh ơi, giá FOB là 3,2 đô một ký."])

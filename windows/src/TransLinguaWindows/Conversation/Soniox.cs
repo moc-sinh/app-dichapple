@@ -94,18 +94,20 @@ public abstract record SonioxEvent
 	/// </summary>
 	public static string ConfigMessage(string apiKey, string model, string target, IReadOnlyList<string> hints,
 		IReadOnlyList<string> terms, IReadOnlyList<(string Source, string Target)> pairs, bool speakers = false,
-		IReadOnlyList<(string Key, string Value)>? about = null)
+		IReadOnlyList<(string Key, string Value)>? about = null, string background = "")
 	{
 		var o = new JsonObject
 		{
 			["audio_format"] = "pcm_s16le",
 		};
 		about ??= Array.Empty<(string, string)>();
-		if (about.Count > 0 || terms.Count > 0 || pairs.Count > 0)
+		if (about.Count > 0 || background.Length > 0 || terms.Count > 0 || pairs.Count > 0)
 		{
 			var context = new JsonObject();
 			if (about.Count > 0)
 				context["general"] = new JsonArray(about.Select(item => (JsonNode)new JsonObject { ["key"] = item.Key, ["value"] = item.Value }).ToArray());
+			// What is too long for a label of `general` (who the user is, a long topic): Soniox's longer background.
+			if (background.Length > 0) context["text"] = background;
 			if (terms.Count > 0) context["terms"] = new JsonArray(terms.Select(term => (JsonNode)JsonValue.Create(term)!).ToArray());
 			if (pairs.Count > 0)
 				context["translation_terms"] = new JsonArray(pairs.Select(pair => (JsonNode)new JsonObject { ["source"] = pair.Source, ["target"] = pair.Target }).ToArray());
@@ -136,6 +138,61 @@ public abstract record SonioxEvent
 	/// <summary>Lao and Khmer are not among the languages Soniox hears and translates.</summary>
 	public static bool Hears(string code) => code is not ("lo" or "km");
 
+	/// <summary>A topic up to this long is a label of the `general` context; a longer one is background (`text`).</summary>
+	public const int TopicLabel = 80;
+
+	/// <summary>
+	/// What Soniox is told about the talk (docs.soniox.com, "Context"): in `general`, two to eight short labels,
+	/// the domain and the topic first of all; in `text`, the longer background, in the user's own words: a topic
+	/// too long for a label, and who the user is (Cài đặt › Về bạn), which names their company and goods.
+	/// </summary>
+	public static (List<(string Key, string Value)> General, string Text) About(bool trade, string? topic, string? profile)
+	{
+		static string OneLine(string? text) => string.Join(" ", (text ?? "").Split('\r', '\n').Select(line => line.Trim()).Where(line => line.Length > 0));
+		var general = new List<(string Key, string Value)>
+		{
+			("setting", "Business meeting or talk between a Vietnamese professional and foreign partners"),
+		};
+		if (trade) general.Add(Trade.About);
+		var background = new List<string>();
+		string subject = OneLine(topic);
+		if (subject.Length > TopicLabel) background.Add("Chủ đề cuộc họp: " + (subject.Length > 500 ? subject[..500] : subject));
+		else if (subject.Length > 0) general.Add(("topic", subject));
+		string user = OneLine(profile);
+		if (user.Length > 0) background.Add("Người dùng: " + (user.Length > 300 ? user[..300] : user));
+		return (general, string.Join("\n", background));
+	}
+
+	/// <summary>
+	/// A glossary term as people say it. "cấp đông rời (IQF)" is said "cấp đông rời" or "IQF", never with its
+	/// brackets: listed whole, Soniox waits for words that never come, and a translation told for them is never
+	/// used. The name before the brackets, then what is inside when it is another name for it (one or two words:
+	/// "IQF", "chanh dây"), not a remark ("đối diện Tân Thanh"). A bare syllable or pair of letters ("na", "PD")
+	/// is left out: too common a sound to listen for.
+	/// </summary>
+	public static List<string> SpokenForms(string term)
+	{
+		string text = term.Replace('（', '(').Replace('）', ')');
+		var names = new List<string> { text };
+		int open = text.IndexOf('(');
+		int close = open < 0 ? -1 : text.IndexOf(')', open);
+		if (close > open)
+		{
+			names = new List<string> { text[..open] + " " + text[(close + 1)..], text[(open + 1)..close] };
+		}
+		var forms = new List<string>();
+		for (int index = 0; index < names.Count; index++)
+		{
+			string[] words = names[index].Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+			string form = string.Join(" ", words);
+			if (form.Length == 0 || (index > 0 && words.Length > 2) || forms.Contains(form)) continue;
+			// Latin letters only: two of them are no word to listen for. Two Chinese characters are.
+			if (new System.Globalization.StringInfo(form).LengthInTextElements < 3 && form.All(c => c < 0x2E80)) continue;
+			forms.Add(form);
+		}
+		return forms;
+	}
+
 	/// <summary>
 	/// The glossary's lines ("báo giá = 报价"): every term is a word to hear right, and each pair with one
 	/// Vietnamese side says how it is translated, from Vietnamese or into it. Then `extra` (the trade's
@@ -149,20 +206,29 @@ public abstract record SonioxEvent
 		var pairs = new List<(string Source, string Target)>();
 		int termsLeft = TermsRoom;
 		int pairsLeft = PairsRoom;
-		void Term(string word)
+		// A word to hear: as it is said, and with a letter in it (Soniox's guide: no numbers, codes or prices).
+		void Term(string written)
 		{
-			int cost = word.Length + 3;
-			if (word.Length == 0 || word.Length > 40 || cost > termsLeft || terms.Contains(word)) return;
-			terms.Add(word);
-			termsLeft -= cost;
+			foreach (string word in SpokenForms(written))
+			{
+				int cost = word.Length + 3;
+				if (word.Length > 40 || cost > termsLeft || terms.Contains(word) || !word.Any(char.IsLetter)) continue;
+				terms.Add(word);
+				termsLeft -= cost;
+			}
 		}
+		// Each way the source is said gets the translation. The partners read theirs without brackets; the
+		// user's Vietnamese keeps them ("Pò Chài (đối diện Tân Thanh)" says where it is).
 		void Pair(string vietnamese, string other)
 		{
-			(string Source, string Target) pair = intoVietnamese ? (other, vietnamese) : (vietnamese, other);
-			int cost = vietnamese.Length + other.Length + 25;
-			if (cost > pairsLeft || pairs.Any(p => p.Source == pair.Source)) return;
-			pairs.Add(pair);
-			pairsLeft -= cost;
+			string target = intoVietnamese ? vietnamese : SpokenForms(other).FirstOrDefault() ?? other;
+			foreach (string source in SpokenForms(intoVietnamese ? other : vietnamese))
+			{
+				int cost = source.Length + target.Length + 25;
+				if (cost > pairsLeft || pairs.Any(p => p.Source == source)) continue;
+				pairs.Add((source, target));
+				pairsLeft -= cost;
+			}
 		}
 		foreach (TranslationGlossaryEntry entry in TranslationGlossary.Parse(text, 1_000))
 		{
@@ -788,6 +854,7 @@ public sealed class SonioxSession
 	private readonly Action<Action> _post;
 	private readonly bool _speakers;
 	private readonly IReadOnlyList<(string Key, string Value)> _about;
+	private readonly string _background;
 	private readonly Uri _url;
 	private readonly SocketLink.Connector _connect;
 	private readonly (List<string> Terms, List<(string Source, string Target)> Pairs) _terms;
@@ -800,7 +867,8 @@ public sealed class SonioxSession
 
 	public SonioxSession(string apiKey, string target, IReadOnlyList<string> hints, string glossary, Action<Action> post,
 		bool speakers = false, IReadOnlyList<(string Key, string Value)>? about = null, string url = Url,
-		IReadOnlyList<(string Vietnamese, string Other)>? extra = null, SocketLink.Connector? connect = null)
+		IReadOnlyList<(string Vietnamese, string Other)>? extra = null, SocketLink.Connector? connect = null,
+		string? background = null)
 	{
 		_apiKey = apiKey;
 		Target = target;
@@ -808,6 +876,7 @@ public sealed class SonioxSession
 		_post = post;
 		_speakers = speakers;
 		_about = about ?? Array.Empty<(string, string)>();
+		_background = background ?? "";
 		_url = new Uri(url);
 		_connect = connect ?? SocketLink.Default;
 		_terms = SonioxEvent.Glossary(glossary, intoVietnamese: target == ConversationLanguage.Vietnamese.Code, extra);
@@ -834,7 +903,7 @@ public sealed class SonioxSession
 		socket.OnText = text => Message(socket, text);
 		socket.OnEnded = (status, message) => Ended(socket, status, message);
 		socket.Open(_url, _apiKey, _connect);
-		SendText(SonioxEvent.ConfigMessage(_apiKey, Models[_model], Target, _hints, _terms.Terms, _terms.Pairs, _speakers, _about));
+		SendText(SonioxEvent.ConfigMessage(_apiKey, Models[_model], Target, _hints, _terms.Terms, _terms.Pairs, _speakers, _about, _background));
 		// Soniox ends a session that hears nothing for a while: a session not spoken to is kept open.
 		_keepalive?.Dispose();
 		_keepalive = new Timer(_ => _post(() =>

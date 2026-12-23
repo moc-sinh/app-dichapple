@@ -1028,7 +1028,7 @@ public partial class MainWindow : Window
 					// The write key with nothing selected read the whole chat box (the chip always has a selection).
 					_quickCapture = draft;
 				});
-			QuickWindow.SetState(_quickTarget, "", "Đang lấy nội dung để dịch…", busy: true, canEdit: false, canApply: false, "", showRetry: false, !read);
+			QuickWindow.SetState(_quickTarget, "", "Đang lấy nội dung để dịch…", busy: true, canEdit: false, canApply: false, "", showRetry: false, !read, ExpectsMeaning(read));
 			QuickWindow.ShowAt(chat, _quickCursor, _quickAnchor);
 			string text3 = await textTask;
 			cancellation.ThrowIfCancellationRequested();
@@ -1044,7 +1044,7 @@ public partial class MainWindow : Window
 			}
 			if (MessageText.Count(text3) > 4000)
 			{
-				QuickWindow.SetState(_quickTarget, "", "Đoạn quá dài để dịch nhanh. Chọn dưới 4.000 ký tự rồi thử lại.", busy: false, canEdit: false, canApply: false, "", showRetry: false, !read);
+				QuickWindow.SetState(_quickTarget, "", "Đoạn quá dài để dịch nhanh. Chọn dưới 4.000 ký tự rồi thử lại.", busy: false, canEdit: false, canApply: false, "", showRetry: false, !read, ExpectsMeaning(read));
 				QuickWindow.ShowAt(chat, _quickCursor, _quickAnchor);
 				return;
 			}
@@ -1062,7 +1062,7 @@ public partial class MainWindow : Window
 			}
 			else
 			{
-				QuickWindow.SetState(_quickTarget, "", "Đang lấy nội dung để dịch…", busy: true, canEdit: false, canApply: false, "", showRetry: false, !read);
+				QuickWindow.SetState(_quickTarget, "", "Đang lấy nội dung để dịch…", busy: true, canEdit: false, canApply: false, "", showRetry: false, !read, ExpectsMeaning(read));
 				QuickWindow.ShowAt(chat, _quickCursor, _quickAnchor);
 				chatContextSnapshot = await _captureContext(chat, text3, _quickSourceBounds, _quickCursor, requestSettings, cancellation, read ? "incoming" : "outgoing");
 			}
@@ -1105,7 +1105,7 @@ public partial class MainWindow : Window
 			else
 			{
 				string waitingStatus = (chatContextSnapshot.HasUsableContext ? "Đang dịch với ngữ cảnh hội thoại…" : "Đang dịch…");
-				QuickWindow.SetState(_quickTarget, "", waitingStatus, busy: true, canEdit: false, canApply: false, _quickContextLabel, showRetry: false, !read);
+				QuickWindow.SetState(_quickTarget, "", waitingStatus, busy: true, canEdit: false, canApply: false, _quickContextLabel, showRetry: false, !read, ExpectsMeaning(read));
 				QuickWindow.ShowAt(chat, _quickCursor, _quickAnchor);
 				if (_sendStreaming != null)
 				{
@@ -1190,10 +1190,12 @@ public partial class MainWindow : Window
 					status = (status.StartsWith("Đã sao chép", StringComparison.Ordinal) ? "Đã sao chép · " : "Đã dịch · ") + (MentionText.HasMention(text3) ? "bấm Thay vào ô chat để giữ nguyên @tag" : "bấm Thay vào ô chat để thay cả ô soạn");
 				}
 			}
-			QuickWindow.SetState(_quickTarget, _quickText, status, busy: false, canEdit: true, showApply, _quickContextLabel, showRetry: false, !read);
+			QuickWindow.SetState(_quickTarget, _quickText, status, busy: false, canEdit: true, showApply, _quickContextLabel, showRetry: false, !read, ExpectsMeaning(read));
 			if (_quickUndo.HasValue)
 			{
 				QuickWindow.ShowUndo(show: true);
+				// The chat box now holds the translation: what the user wrote stays in sight to compare with.
+				QuickWindow.SetOriginal(_quickUndo.Value.Capture.SurfaceText);
 			}
 			ApplyQuickChecks(text3, _quickText, read);
 			ShowQuickMeaning(assistantResult, chat);
@@ -1347,6 +1349,7 @@ public partial class MainWindow : Window
 				if (_quickUndo.HasValue)
 				{
 					QuickWindow.ShowUndo(show: true);
+					QuickWindow.SetOriginal(_quickUndo.Value.Capture.SurfaceText);
 				}
 			}
 			_quickExpires = DateTime.UtcNow.AddSeconds(_quickUndo.HasValue ? 15 : ((quickInsertResult == QuickInsertResult.Replaced) ? 8 : 18));
@@ -1515,6 +1518,7 @@ public partial class MainWindow : Window
 				if (_quickWindow?.IsVisible ?? false)
 				{
 					QuickWindow.ShowUndo(show: false);
+					QuickWindow.SetOriginal(null);
 					QuickWindow.SetApplyStatus((result == QuickInsertResult.Replaced) ? "Đã trả lại tin gốc vào ô chat." : "Đã trả lại tin gốc; xem lại ô chat trước khi gửi.", keepAvailable: true);
 					QuickWindow.ShowApply();
 				}
@@ -1551,13 +1555,41 @@ public partial class MainWindow : Window
 		}
 	}
 
-	// "Nghĩa": shown under the quick translation (and in the window) when it comes, after the translation.
+	// The user's own message is translated with its back-translation beside it ("Dịch ngược"): asked for with the
+	// translation, so the popup keeps its column from the first word.
+	private bool ExpectsMeaning(bool read)
+	{
+		return !read && _settings.MeaningCheckEnabled && _quickTarget != "vi";
+	}
+
+	// "Dịch ngược": shown beside the quick translation (and in the window) as it is written, after the translation.
 	private async void ShowQuickMeaning(AssistantResult result, ChatWindowInfo chat)
 	{
 		Task<string?> meaning = result.Meaning;
+		LiveText? live = result.MeaningLive;
+		Action<string>? onLive = null;
 		if (!meaning.IsCompleted)
 		{
 			_quickWindow?.SetMeaning(null, pending: true);
+			if (live != null)
+			{
+				// Raised on the stream's thread: shown from the window's, and only while this translation is the one shown.
+				onLive = delegate(string partial)
+				{
+					Dispatcher.BeginInvoke(delegate
+					{
+						if (!meaning.IsCompleted && !_exiting && (object)_quickChat == chat && !_quickBusy && string.Equals(_quickText, result.Result, StringComparison.Ordinal))
+						{
+							_quickWindow?.SetMeaningPartial(partial);
+						}
+					});
+				};
+				live.Changed += onLive;
+				if (live.Latest.Length > 0)
+				{
+					_quickWindow?.SetMeaningPartial(live.Latest);
+				}
+			}
 		}
 		string? text = null;
 		try
@@ -1566,6 +1598,13 @@ public partial class MainWindow : Window
 		}
 		catch
 		{
+		}
+		finally
+		{
+			if (live != null && onLive != null)
+			{
+				live.Changed -= onLive;
+			}
 		}
 		if (_exiting || (object)_quickChat != chat || _quickBusy || !string.Equals(_quickText, result.Result, StringComparison.Ordinal))
 		{
@@ -1590,8 +1629,93 @@ public partial class MainWindow : Window
 		{
 			return;
 		}
-		MeaningText.Text = (_shownMeaning.Length == 0) ? "" : ("Nghĩa: " + _shownMeaning);
-		MeaningText.Visibility = (_shownMeaning.Length == 0) ? Visibility.Collapsed : Visibility.Visible;
+		MeaningText.Text = _shownMeaning;
+		ArrangeResult();
+	}
+
+	// The back-translation beside the translation when the window is wide enough to read them line against
+	// line (two columns of 250 and more), under it otherwise. Never taller than the translation's own box
+	// beside it; its words scroll.
+	private const double SideBySideWidth = 512.0;
+
+	private void ArrangeResult()
+	{
+		if (MeaningPane == null || ResultBox == null)
+		{
+			return;
+		}
+		bool has = _shownMeaning.Length > 0;
+		bool side = has && ResultCard.ActualWidth >= SideBySideWidth;
+		MeaningPane.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+		Grid.SetColumnSpan(ResultBox, side ? 1 : 2);
+		Grid.SetRow(MeaningPane, side ? 0 : 1);
+		Grid.SetColumn(MeaningPane, side ? 1 : 0);
+		Grid.SetColumnSpan(MeaningPane, side ? 1 : 2);
+		MeaningPane.Margin = side ? new Thickness(10.0, 0.0, 0.0, 0.0) : new Thickness(0.0, 8.0, 0.0, 0.0);
+		MeaningPane.VerticalAlignment = side ? VerticalAlignment.Stretch : VerticalAlignment.Top;
+		MeaningPane.MaxHeight = side ? ResultBox.Height : 132.0;
+	}
+
+	private void Result_SizeChanged(object sender, SizeChangedEventArgs e)
+	{
+		if (e.WidthChanged)
+		{
+			ArrangeResult();
+		}
+	}
+
+	// The page's own viewport or content changed height (the window was resized, a hint wrapped, the
+	// back-translation came). A ScrollViewer knows its viewport only after layout, which is when it says so here;
+	// the text boxes' own scrolling passes through here too and is not the page's.
+	private void Body_ScrollChanged(object sender, ScrollChangedEventArgs e)
+	{
+		if (e.OriginalSource == BodyScroll && (e.ViewportHeightChange != 0.0 || e.ExtentHeightChange != 0.0))
+		{
+			FitBoxes();
+		}
+	}
+
+	// The two message boxes take the height the window has to spare (the translation a little more than the
+	// message), so a tall window shows long messages whole; a small one gives each a few lines less, down to
+	// three, before the page scrolls.
+	private void FitBoxes()
+	{
+		if (InputBox == null || ResultBox == null || BodyScroll == null || BodyPanel == null)
+		{
+			return;
+		}
+		bool compactMode = _settings.CompactMode;
+		double input = compactMode ? 78.0 : 96.0;
+		double result = compactMode ? 88.0 : 104.0;
+		double viewport = BodyScroll.ViewportHeight;
+		// What the page asks for, not what it was given: a short page is stretched to the viewport.
+		double content = BodyPanel.DesiredSize.Height;
+		if (!_conversationTab && viewport > 0.0 && content > 0.0 && InputBox.ActualHeight > 0.0 && ResultBox.ActualHeight > 0.0)
+		{
+			double rest = content - InputBox.ActualHeight - ResultBox.ActualHeight;
+			double spare = viewport - rest - input - result - 4.0;
+			if (spare >= 0.0)
+			{
+				input += Math.Floor(Math.Min(spare * 0.4, 150.0));
+				result += Math.Floor(Math.Min(spare * 0.6, 240.0));
+			}
+			else
+			{
+				double taken = Math.Min(-spare, input - 66.0 + result - 66.0);
+				double fromInput = Math.Min(input - 66.0, Math.Ceiling(taken * 0.4));
+				input -= fromInput;
+				result -= Math.Min(result - 66.0, Math.Ceiling(taken - fromInput));
+			}
+		}
+		if (double.IsNaN(InputBox.Height) || Math.Abs(InputBox.Height - input) >= 1.0)
+		{
+			InputBox.Height = input;
+		}
+		if (double.IsNaN(ResultBox.Height) || Math.Abs(ResultBox.Height - result) >= 1.0)
+		{
+			ResultBox.Height = result;
+			ArrangeResult();
+		}
 	}
 
 	// The partner language seen most recently: "Tự động theo đối tác" falls back to it when a chat shows none.
@@ -1690,13 +1814,8 @@ public partial class MainWindow : Window
 		ModeHint.ToolTip = ModeHint.Text;
 		ReadTabButton.ToolTip = "Bôi đen hoặc sao chép tin trong app chat rồi gọi thanh dịch / phím tắt.";
 		WriteTabButton.ToolTip = "Viết bản nháp, xem bản dịch rồi sao chép trở lại chat.";
-		Border inputCard = InputCard;
-		Thickness thickness = (ResultCard.Padding = new Thickness(compactMode ? 10 : 14));
-		Thickness padding = thickness;
-		inputCard.Padding = padding;
-		InputCard.Margin = new Thickness(0.0, 0.0, 0.0, compactMode ? 8 : 13);
-		InputBox.Height = (compactMode ? 75 : 95);
-		ResultBox.Height = (compactMode ? 85 : 95);
+		InputCard.Margin = new Thickness(0.0, 0.0, 0.0, compactMode ? 10 : 12);
+		FitBoxes();
 		CompactButton.Content = (compactMode ? "Mở rộng" : "Thu gọn");
 	}
 
@@ -1923,7 +2042,11 @@ public partial class MainWindow : Window
 		}
 	}
 
-	private void InputBox_TextChanged(object sender, TextChangedEventArgs e) => RefreshInputText();
+	private void InputBox_TextChanged(object sender, TextChangedEventArgs e)
+	{
+		TextLanguage.Apply(InputBox, InputBox.Text);
+		RefreshInputText();
+	}
 
 	private void RefreshInputText()
 	{
@@ -1953,6 +2076,10 @@ public partial class MainWindow : Window
 
 	private void ResultBox_TextChanged(object sender, TextChangedEventArgs e)
 	{
+		if (ResultBox != null)
+		{
+			TextLanguage.Apply(ResultBox, ResultBox.Text);
+		}
 		if (!_switchingMode && ResultBox != null)
 		{
 			CurrentSession.Result = ResultBox.Text;

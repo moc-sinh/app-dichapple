@@ -1,3 +1,19 @@
+# Mac 1.4.0 — dịch sát chữ, dịch ngược song song, giao diện "Sương" — 23/12/2026
+
+- Chung đợt với Windows 1.17.0; chi tiết luật dịch và Soniox: `../windows/CHECKPOINT.md`.
+- `Theme.swift`: bỏ nền giấy sữa. Trung tính mát có chút xanh thương hiệu (nền #F6F8F7 / tối #101412), tiêu đề chữ hệ
+  thống đậm vừa (không còn serif), nhãn chữ thường. Mọi cặp chữ/nền trong `SelfCheck.checkLook` ≥ 4,5:1 cả sáng lẫn tối.
+- `Popup.swift`, `Translate.swift`: khung dịch tin gửi đi rộng 680, "Bản dịch · {tiếng}" cạnh "Dịch ngược · Tiếng Việt",
+  có dòng "Bạn viết"; chữ dịch ngược hiện dần (`Translator.translate(meaningProgress:)`). `TranslatorView.swift`: ô kết
+  quả cửa sổ chính cũng hai cột. Cài đặt: "Kiểm tra nghĩa" thành "Dịch ngược để đối chiếu".
+- Popup nude trong suốt (yêu cầu 23/12): `MS.popup` #F0E0D3 / tối #2B2420, đục 82% (`MS.popupOpacity`), viền mảnh, ô dịch
+  ngược `MS.popupCell`. `Popup.swift`: panel đổi sang không khung (`.borderless`), trong suốt, không bóng; PopupView tự vẽ
+  tấm bo góc 12. **Chưa chạy trên Mac thật**: cần thử bấm nút, kéo popup và di chuột trên máy thật. Ảnh `--screens` của
+  popup nay chụp trên nền chat mẫu (sáng, tối) để thấy độ trong.
+- CI macOS của `224f510`: dựng universal, self-check, 30 ảnh `--screens` (đã soát popup, cửa sổ chính, Hội thoại sáng và
+  tối, Cài đặt, Xin quyền). Chưa chạy trên Mac thật, chưa thử với key thật.
+
+---
 # Mac 1.3.0 — nút Kiểm tra key, micrô mở lại khi đổi thiết bị — 08/12/2026
 
 - Chung nhánh với Windows 1.14.0 (`claude/desktop-hoithoai`). Chi tiết và việc còn lại: `../windows/DOC-TRUOC-1.14.0.md`.

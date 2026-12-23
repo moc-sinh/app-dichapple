@@ -109,6 +109,10 @@ struct Translator {
     /// is whole (all that comes after it is the meaning check). Called off the main thread.
     typealias Progress = @Sendable (_ text: String, _ complete: Bool) -> Void
 
+    /// The back-translation as far as it has been written, after the translation is whole (the Mac's popup shows
+    /// it beside the translation as it comes). Called off the main thread.
+    typealias MeaningProgress = @Sendable (_ meaning: String) -> Void
+
     /// Translates `text` into `target`. Into Vietnamese means a message from the partner;
     /// anything else means the user's own message, optionally with a back-translation.
     /// With `progress`, the answer is streamed: the translation can be shown, or put in the chat,
@@ -116,11 +120,12 @@ struct Translator {
     /// Luna uses its native reasoning for written messages. No extra evaluator request or working
     /// notes are needed in the visible response schema.
     func translate(_ text: String, to target: Language, context: [ChatLine] = [], checkMeaning: Bool = false,
-                   progress: Progress? = nil) async throws -> Translation {
+                   progress: Progress? = nil, meaningProgress: MeaningProgress? = nil) async throws -> Translation {
         let outgoing = target.code != Language.vietnamese.code
         let instructions = outgoing ? Prompt.outgoing(target: target) : Prompt.incoming()
         return try await request(instructions: instructions, input: Prompt.input(text: text, context: context), target: target,
-                                 meaning: outgoing && checkMeaning, reasoningEffort: model.textReasoningEffort, progress: progress)
+                                 meaning: outgoing && checkMeaning, reasoningEffort: model.textReasoningEffort, progress: progress,
+                                 meaningProgress: meaningProgress)
     }
 
     /// Speech from a meeting or a talk, recognised automatically (Hội thoại): translated with who
@@ -135,7 +140,8 @@ struct Translator {
     }
 
     private func request(instructions: String, input: String, target: Language, meaning withMeaning: Bool,
-                         reasoningEffort: String? = nil, progress: Progress? = nil) async throws -> Translation {
+                         reasoningEffort: String? = nil, progress: Progress? = nil,
+                         meaningProgress: MeaningProgress? = nil) async throws -> Translation {
         var body: [String: Any] = [
             "model": model.rawValue,
             "instructions": instructions,
@@ -154,7 +160,7 @@ struct Translator {
         ]
         body["text"] = ["format": format] as [String: Any]
         #if !canImport(FoundationNetworking)
-        if let progress { return try await streamed(body, target: target, progress: progress) }
+        if let progress { return try await streamed(body, target: target, progress: progress, meaningProgress: meaningProgress) }
         #endif
 
         let json: [String: Any]
@@ -189,7 +195,8 @@ struct Translator {
     /// As `request`, with the answer streamed: `progress` hears the translation as it is written,
     /// and as soon as it is whole, while the meaning check after it is still being written. Once
     /// the translation is whole, whatever goes wrong after it costs only the meaning check.
-    private func streamed(_ body: [String: Any], target: Language, progress: Progress) async throws -> Translation {
+    private func streamed(_ body: [String: Any], target: Language, progress: Progress,
+                          meaningProgress: MeaningProgress? = nil) async throws -> Translation {
         var body = body
         body["stream"] = true
         // High-effort keyboard requests wait for the API's terminal success before inserting.
@@ -201,7 +208,14 @@ struct Translator {
             let structured = body["text"] != nil
             do {
                 let json = try await streamOnce(body) { output in
-                    guard whole == nil else { return }
+                    guard whole == nil else {
+                        // The translation is whole: what is written now is its back-translation.
+                        if let meaningProgress, structured,
+                           let meaning = Prompt.partialString(Prompt.meaningKey, in: output), !meaning.value.isEmpty {
+                            meaningProgress(meaning.value)
+                        }
+                        return
+                    }
                     guard structured else { return progress(output.trimmingCharacters(in: .whitespacesAndNewlines), false) }
                     guard let partial = Prompt.partialTranslation(output) else { return }
                     if partial.complete { whole = partial.text }
@@ -484,9 +498,13 @@ enum Prompt {
         s += "\n\n" + vietnameseChat
         s += aboutUser
         s += "\n\n" + fidelity
-        s += "\nIn \(meaningKey) (when asked for), translate your translation back into Vietnamese faithfully, so the user can check exactly what the partner will read."
+        s += "\n" + meaningInstruction
         return s
     }
+
+    /// The back-translation is a mirror of the translation, never a tidy copy of the user's message: read side by
+    /// side with what they typed, it must show every place where the partner will read something else.
+    static let meaningInstruction = "In \(meaningKey) (when asked for), translate your translation back into Vietnamese literally and faithfully, phrase by phrase and in the same order, so the user reads exactly what the partner will read. Work only from your translation: never copy, reuse or tidy up the message. If the translation says anything differently from the message (a stronger or weaker word, another subject, a detail lost or added, a changed number), the back-translation must show that difference as it is."
 
     /// The two things asked of every translation: stay with the words as they were typed or said, and
     /// choose each word the way an expert writer of the language would (the owner's "IELTS 9.0":
@@ -624,7 +642,7 @@ enum Prompt {
     private static let guidance: [String: String] = [
         "zh": "Write Simplified Chinese the way mainland Chinese business people chat (for example on WeChat with a supplier or customer): concise and natural; use 您 where respect is natural; avoid stiff, literary or overly formal phrasing. " + chineseAmounts,
         "zh-Hant": "Write Traditional Chinese the way people in Taiwan write business messages. " + chineseAmounts,
-        "en": "Write clear, natural business English, the way a native professional would; avoid stiff or flowery phrasing. Amounts: nghìn = thousand, triệu = million, tỷ = billion (k after a number is thousand); write them the English way (1,000,000; 2.5), not with Vietnamese dots and decimal comma.",
+        "en": "Write clear, exact business English, the way a native professional would: precise word choice and natural collocations, never stiff, flowery or padded phrasing. Amounts: nghìn = thousand, triệu = million, tỷ = billion (k after a number is thousand); write them the English way (1,000,000; 2.5), not with Vietnamese dots and decimal comma.",
         "ja": "Use polite です/ます style by default and appropriate keigo when the tone is formal; avoid stiff textbook phrasing.",
         "ko": "Use polite 해요체 by default and 하십시오체 when the tone is formal; never use 반말.",
         "th": "End sentences with the polite particle that matches the user's gender (ครับ for male, ค่ะ/คะ for female) where natural. " + digitsInSoutheastAsia,
@@ -770,7 +788,7 @@ enum Prompt {
             required.insert(notesKey, at: 0)
         }
         if meaning {
-            properties[meaningKey] = ["type": "string", "description": "The translation translated back into Vietnamese, faithfully."]
+            properties[meaningKey] = ["type": "string", "description": "The translation translated back into Vietnamese literally and faithfully, phrase by phrase."]
             required.append(meaningKey)
         }
         return ["type": "object", "properties": properties, "required": required, "additionalProperties": false]

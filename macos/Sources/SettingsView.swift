@@ -277,7 +277,7 @@ struct SettingsView: View {
                 let result = try await Translator(apiKey: key, model: chosen)
                     .translate("Bên em gửi báo giá trước 4 giờ chiều nay nhé.", to: Language.named("en") ?? Language.all[0], checkMeaning: true)
                 testFailed = false
-                testResult = "Dịch được (\(chosen.label)): \(result.text)" + (result.meaning.map { "\nNghĩa: \($0)" } ?? "")
+                testResult = "Dịch được (\(chosen.label)): \(result.text)" + (result.meaning.map { "\nDịch ngược: \($0)" } ?? "")
             } catch {
                 testFailed = true
                 testResult = MacInfo.onMac(error.localizedDescription)
@@ -309,8 +309,8 @@ struct SettingsView: View {
                         .onChange(of: tone) { _ in SharedStore.clearIncomingCache() }
                 }
                 MSDivider()
-                MSRow(title: "Kiểm tra nghĩa", detail: "Dòng Nghĩa (dịch ngược sang tiếng Việt) dưới bản dịch tin bạn gửi.") {
-                    Toggle("Kiểm tra nghĩa", isOn: $checkMeaning).labelsHidden().toggleStyle(.switch)
+                MSRow(title: "Dịch ngược để đối chiếu", detail: "Bản dịch ngược sang tiếng Việt, đặt song song với bản dịch tin bạn gửi.") {
+                    Toggle("Dịch ngược để đối chiếu", isOn: $checkMeaning).labelsHidden().toggleStyle(.switch)
                 }
                 MSDivider()
                 MSRow(title: "Tự thay vào ô chat", detail: "Không bao giờ tự gửi. Tắt: bản dịch được chép sẵn, bấm Thay vào ô chat hoặc ⌘V.") {
@@ -461,7 +461,7 @@ struct SettingsView: View {
                     KeyCap(text: HotKeys.read.label)
                 }
                 MSDivider()
-                MSRow(title: "Soạn tin", detail: "Gõ tiếng Việt trong ô chat rồi bấm: bản dịch thay vào ô (chưa gửi), kèm Nghĩa và Hoàn tác.") {
+                MSRow(title: "Soạn tin", detail: "Gõ tiếng Việt trong ô chat rồi bấm: bản dịch thay vào ô (chưa gửi), kèm bản dịch ngược và Hoàn tác.") {
                     KeyCap(text: HotKeys.write.label)
                 }
                 if Conversations.available {

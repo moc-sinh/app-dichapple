@@ -407,13 +407,12 @@ public sealed class AccessWindow : Window
 
 	private void Heading(string text)
 	{
-		// Serif, as the access screen of the Mac app and the brand's login screens.
+		// The page title of every MSTrans window (App.xaml's PageTitle).
 		_body.Children.Add(new TextBlock
 		{
 			Text = text,
-			FontFamily = (FontFamily)FindResource("TitleFont"),
-			FontSize = 22.0,
-			FontWeight = FontWeights.Normal,
+			Style = (Style)FindResource("PageTitle"),
+			FontSize = 20.0,
 			Margin = new Thickness(0.0, 0.0, 0.0, 8.0)
 		});
 	}

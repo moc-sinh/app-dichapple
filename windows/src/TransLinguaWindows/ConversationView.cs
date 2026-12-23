@@ -73,6 +73,7 @@ public sealed class ConversationView : UserControl
     private readonly StackPanel _entries = new() { MaxWidth = 930 };
     private readonly Dictionary<string, TranscriptCard> _cards = new();
     private readonly TextBlock _state = new();
+    private Border? _stateChip;
     private readonly TextBlock _title = new();
     private readonly TextBlock _cost = new();
     private readonly TextBlock _notice = new();
@@ -229,15 +230,16 @@ public sealed class ConversationView : UserControl
         meeting.Margin = new Thickness(0, 0, 6, 0);
         DockPanel.SetDock(meeting, Dock.Right);
         top.Children.Add(meeting);
-        _state.Foreground = BrushFor("AccentBrush");
+        _state.Foreground = BrushFor("MutedBrush");
         _state.FontSize = 12;
         _state.FontWeight = FontWeights.SemiBold;
         AutomationProperties.SetLiveSetting(_state, AutomationLiveSetting.Polite);
-        top.Children.Add(new Border
+        _stateChip = new Border
         {
-            Background = BrushFor("AccentSoftBrush"), CornerRadius = new CornerRadius(7), Padding = new Thickness(9, 5, 9, 5),
+            Background = BrushFor("Surface2Brush"), CornerRadius = new CornerRadius(7), Padding = new Thickness(9, 5, 9, 5),
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Child = _state
-        });
+        };
+        top.Children.Add(_stateChip);
         header.Children.Add(top);
 
         // Chosen before a meeting: who is spoken with and how; the voice and the rest are in Tuỳ chọn.
@@ -604,6 +606,13 @@ public sealed class ConversationView : UserControl
             : state.Listening ? (computer ? "Đang nghe máy tính" : "Đang nghe phòng")
             : state.Running ? (computer ? "Đang nghe máy tính" : "Micrô đang bật")
             : state.Settling ? "Đang xử lý" : computer ? "Nghe máy tính đang tắt" : "Micrô đang tắt";
+        // The chip's colour goes with its words: quiet while nothing is heard, the brand's green while the room is
+        // heard or a translation read, red while the user's own turn is recorded.
+        bool live = state.AccessActive && (state.Starting || state.Speaking || state.Listening || state.Running);
+        bool recording = state.AccessActive && !state.Starting && state.Talking;
+        _state.Foreground = BrushFor(recording ? "DangerBrush" : live ? "AccentBrush" : "MutedBrush");
+        if (_stateChip != null)
+            _stateChip.Background = BrushFor(recording ? "DangerSoftBrush" : live ? "AccentSoftBrush" : "Surface2Brush");
         // As on the phones: the partners' language can be changed while listening (a wrong guess of
         // "Tự động" is put right without stopping the meeting). Only the engine stays for a session.
         _partner.IsEnabled = !state.Settling && state.AccessActive;
@@ -736,7 +745,7 @@ public sealed class ConversationView : UserControl
     private Border BuildEmptyState()
     {
         var content = new StackPanel();
-        content.Children.Add(new TextBlock { Text = "Bắt đầu hội thoại", FontFamily = (FontFamily)FindResource("TitleFont"), FontSize = 22 });
+        content.Children.Add(new TextBlock { Text = "Bắt đầu hội thoại", FontFamily = (FontFamily)FindResource("TitleFont"), FontSize = 18, FontWeight = FontWeights.SemiBold });
         content.Children.Add(Step("Nghe", ": bấm rồi để máy gần người nói. Lời đối tác hiện ở đây bằng tiếng Việt."));
         content.Children.Add(Step("Tôi nói", ": giữ nút hoặc phím Space trong lúc nói, thả ra để dịch. Hoặc bấm nhanh một lần, nói xong bấm lại."));
         content.Children.Add(Step("Nguồn nghe", ": Micrô để nghe người ngồi quanh máy. Máy tính để dịch cuộc gọi Zalo, Zoom hay video đang phát, đeo tai nghe vẫn được."));
@@ -771,7 +780,8 @@ public sealed class ConversationView : UserControl
         bool hearing = entry.State == ConversationEntryState.Preview;
         if (hearing)
             who += " · đang nghe";
-        meta.Children.Add(new TextBlock { Text = who, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = BrushFor(entry.Mine ? "AccentBrush" : "Ink2Brush") });
+        // Who speaks, in their colour and in words: the user in the brand's green, the partners in terracotta.
+        meta.Children.Add(new TextBlock { Text = who, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = BrushFor(entry.Mine ? "AccentBrush" : "PartnerBrush") });
         content.Children.Add(meta);
 
         string translation = entry.Translation;
@@ -788,10 +798,13 @@ public sealed class ConversationView : UserControl
             Margin = new Thickness(0, 5, 0, 0),
             Foreground = BrushFor(entry.State == ConversationEntryState.Failed ? "DangerBrush" : hearing ? "Ink2Brush" : "InkBrush")
         };
+        // Each line in its own language: the translation in the one it was made into, the words heard in theirs.
+        TextLanguage.Apply(result, line, translation.Length > 0 ? entry.Target : entry.Language);
         content.Children.Add(result);
         if (entry.Text.Length > 0 && entry.Text != line)
         {
             TextBlock original = Small(entry.Text);
+            TextLanguage.Apply(original, entry.Text, entry.Language);
             original.FontSize = 13;
             original.Margin = new Thickness(0, 4, 0, 0);
             content.Children.Add(original);
@@ -811,9 +824,14 @@ public sealed class ConversationView : UserControl
         if (actions.Children.Count > 0)
             content.Children.Add(actions);
 
-        Border item = Card(content, 11);
-        item.Background = BrushFor(entry.Mine ? "AccentSoftBrush" : "CardBrush");
-        item.Margin = new Thickness(0, 0, 0, 7);
+        // On the transcript's white sheet: the user's own turns on the soft green, the others' with no box of their
+        // own (a card inside a card says nothing more).
+        var item = new Border
+        {
+            Padding = new Thickness(12, 10, 12, 10), CornerRadius = new CornerRadius(10), Child = content,
+            Background = entry.Mine ? BrushFor("AccentSoftBrush") : Brushes.Transparent,
+            Margin = new Thickness(0, 0, 0, 6)
+        };
         if (menu.Items.Count > 0)
             item.ContextMenu = menu;
         return item;
@@ -823,7 +841,7 @@ public sealed class ConversationView : UserControl
     {
         var button = new Button
         {
-            Style = (Style)FindResource("QuietButton"), Content = text, FontSize = 11,
+            Style = (Style)FindResource("QuietButton"), Content = text, FontSize = 12,
             MinHeight = 24, Padding = new Thickness(6, 2, 6, 2), Margin = new Thickness(0, 0, 5, 0)
         };
         button.Click += (_, _) => action();
@@ -849,6 +867,7 @@ public sealed class ConversationView : UserControl
         Tool(actions, new Button(), "Chép bản dịch", () => Copy(entry.Translation));
         Tool(actions, new Button(), "Đọc lại", () => _model.Repeat(entry.Id));
         var text = new TextBlock { Text = entry.Translation, FontSize = 38, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold };
+        TextLanguage.Apply(text, entry.Translation, entry.Target);
         content.Children.Add(new ScrollViewer { Content = text, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         Dialog("Bản dịch", content, 650, 390).ShowDialog();
     }

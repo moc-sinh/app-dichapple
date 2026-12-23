@@ -1924,7 +1924,7 @@ final class ConversationModel {
         // The trade's terms in the partners' language: theirs to hear in the room, the user's Vietnamese in theirs.
         let session = SonioxSession(apiKey: key, target: target, hints: hints, glossary: SharedStore.glossary,
                                     extra: trade ? Trade.pairs(for: room ? partner : target) : [], speakers: room,
-                                    about: sonioxAbout)
+                                    about: sonioxAbout.general, background: sonioxAbout.text)
         let generation = workGeneration
         session.onEvent = { [weak self, weak session] event in
             guard let self, self.valid(generation), let session else { return }
@@ -1961,13 +1961,8 @@ final class ConversationModel {
 
     /// What Soniox is told about the talk, so it hears and translates its words right: the setting,
     /// the meeting's topic and who the user is (Cài đặt › Về bạn).
-    private var sonioxAbout: [(key: String, value: String)] {
-        var about = [(key: "setting", value: "Business meeting or talk between a Vietnamese professional and foreign partners")]
-        if trade { about.append(Trade.about) }
-        if !topic.isEmpty { about.append((key: "topic", value: topic)) }
-        let profile = SharedStore.profile.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !profile.isEmpty { about.append((key: "user", value: String(profile.prefix(300)))) }
-        return about
+    private var sonioxAbout: (general: [(key: String, value: String)], text: String) {
+        SonioxEvent.about(trade: trade, topic: topic, profile: SharedStore.profile)
     }
 
     /// The session for the user's words, opened again when the partners' language changes.

@@ -500,7 +500,7 @@ ${closeAndPrecise("the user typed", lang)}
         s += "\n\n" + VIETNAMESE_CHAT
         s += aboutUser(settings)
         s += "\n\n" + FIDELITY
-        s += "\nIn $MEANING_KEY (when asked for), translate your translation back into Vietnamese faithfully, so the user can check exactly what the partner will read."
+        s += "\nIn $MEANING_KEY (when asked for), translate your translation back into Vietnamese literally and faithfully, phrase by phrase and in the same order, so the user reads exactly what the partner will read. Work only from your translation: never copy, reuse or tidy up the message. If the translation says anything differently from the message (a stronger or weaker word, another subject, a detail lost or added, a changed number), the back-translation must show that difference as it is."
         return s
     }
 
@@ -647,7 +647,7 @@ $INTO_VIETNAMESE
     private val guidance = mapOf(
         "zh" to "Write Simplified Chinese the way mainland Chinese business people chat (for example on WeChat with a supplier or customer): concise and natural; use 您 where respect is natural; avoid stiff, literary or overly formal phrasing. $CHINESE_AMOUNTS",
         "zh-Hant" to "Write Traditional Chinese the way people in Taiwan write business messages. $CHINESE_AMOUNTS",
-        "en" to "Write clear, natural business English, the way a native professional would; avoid stiff or flowery phrasing. Amounts: nghìn = thousand, triệu = million, tỷ = billion (k after a number is thousand); write them the English way (1,000,000; 2.5), not with Vietnamese dots and decimal comma.",
+        "en" to "Write clear, exact business English, the way a native professional would: precise word choice and natural collocations, never stiff, flowery or padded phrasing. Amounts: nghìn = thousand, triệu = million, tỷ = billion (k after a number is thousand); write them the English way (1,000,000; 2.5), not with Vietnamese dots and decimal comma.",
         "ja" to "Use polite です/ます style by default and appropriate keigo when the tone is formal; avoid stiff textbook phrasing.",
         "ko" to "Use polite 해요체 by default and 하십시오체 when the tone is formal; never use 반말.",
         "th" to "End sentences with the polite particle that matches the user's gender (ครับ for male, ค่ะ/คะ for female) where natural. $DIGITS_IN_SOUTHEAST_ASIA",
@@ -808,7 +808,7 @@ $INTO_VIETNAMESE
             }
             if (meaning) {
                 putJsonObject(MEANING_KEY) {
-                    put("description", "The translation translated back into Vietnamese, faithfully.")
+                    put("description", "The translation translated back into Vietnamese literally and faithfully, phrase by phrase.")
                     put("type", "string")
                 }
             }

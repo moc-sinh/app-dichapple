@@ -81,7 +81,30 @@ static class Preview
         System.Windows.Threading.Dispatcher.CurrentDispatcher.Hooks.OperationPosted -= skipStartup;
         app.InitializeComponent();
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-        void Shot(Window w, string name)
+        // What the popup floats over: a chat (light, or a dark-mode one), so its see-through sheet is judged as used.
+        void Chat(DrawingContext dc, double width, double height, bool dark)
+        {
+            Brush B(byte r, byte g, byte b) => new SolidColorBrush(Color.FromRgb(r, g, b));
+            dc.DrawRectangle(dark ? B(0x1E, 0x1F, 0x22) : Brushes.White, null, new Rect(0, 0, width, height));
+            Brush theirs = dark ? B(0x2C, 0x2E, 0x33) : B(0xEE, 0xF0, 0xF3), own = dark ? B(0x1D, 0x4E, 0x89) : B(0xD9, 0xEC, 0xFF), ink = dark ? B(0xE8, 0xE8, 0xE8) : B(0x1B, 0x1B, 0x1B);
+            string[] lines =
+            {
+                "老板，这批榴莲下周三能到凭祥吗？", "价格还是按上次的，每公斤四十二块。",
+                "Thứ Tư bên em giao được, nhưng anh giữ giá 40 tệ giúp em nhé.",
+                "四十块的话，数量要到两个柜。", "船期确认后我们再安排。", "Để em báo lại sếp rồi chốt với anh trong chiều nay."
+            };
+            double y = 8;
+            for (int i = 0; y < height; i++)
+            {
+                bool mine = i % 3 == 2;
+                var text = new FormattedText(lines[i % lines.Length], System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 13, ink, 1.0) { MaxTextWidth = Math.Min(width * 0.6, 380) };
+                double w = text.Width + 22, h = text.Height + 14, x = mine ? width - w - 16 : 16;
+                dc.DrawRoundedRectangle(mine ? own : theirs, null, new Rect(x, y, w, h), 12, 12);
+                dc.DrawText(text, new Point(x + 11, y + 7));
+                y += h + 8;
+            }
+        }
+        void Shot(Window w, string name, bool darkChat = false)
         {
             w.Left = -32000; w.Top = -32000; w.ShowActivated = false;
             w.Show();
@@ -91,7 +114,7 @@ static class Preview
             root.Arrange(new Rect(new Size(w.Width, root.DesiredSize.Height)));
             var bmp = new RenderTargetBitmap((int)Math.Ceiling(w.Width * 1.5), (int)Math.Ceiling(root.DesiredSize.Height * 1.5), 144, 144, PixelFormats.Pbgra32);
             var bg = new DrawingVisual();
-            using (var dc = bg.RenderOpen()) dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0xE9, 0xED, 0xF1)), null, new Rect(0, 0, w.Width, root.DesiredSize.Height));
+            using (var dc = bg.RenderOpen()) Chat(dc, w.Width, root.DesiredSize.Height, darkChat);
             bmp.Render(bg);
             bmp.Render(root);
             var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(bmp));
@@ -99,17 +122,31 @@ static class Preview
             w.Hide();
             Console.WriteLine("saved " + name + " " + w.Width + "x" + root.DesiredSize.Height);
         }
-        QuickResultWindow Q() => new QuickResultWindow(() => { }, () => { }, () => { }, () => { }, () => { }, () => { }) { Width = 520 };
+        // The popup at a panel width (its window is wider by the shadow's room): one column, or two from 500 on.
+        QuickResultWindow Q(double panel = 420)
+        {
+            var w = new QuickResultWindow(() => { }, () => { }, () => { }, () => { }, () => { }, () => { }) { Width = panel + QuickResultWindow.ShadowMargin * 2 };
+            w.ArrangeForWidth(panel);
+            return w;
+        }
         const string vi = "Anh ơi, bên em gửi lại bảng báo giá đã cập nhật trước 4 giờ chiều nay nhé. Giá FOB giữ nguyên 12,5 USD/kg, đơn tối thiểu 2 container.";
         var q = Q(); q.SetState("vi", "", "Đang dịch với ngữ cảnh hội thoại…", busy: true, canEdit: false, canApply: false, "15 tin ngữ cảnh · tin cậy cao · đọc ngầm", showRetry: false, outgoing: false); Shot(q, "popup-1-loading");
         q = Q(); q.SetState("vi", vi, "Đã sao chép · Ctrl+V để dán", busy: false, canEdit: true, canApply: false, "15 tin ngữ cảnh · tin cậy cao · đọc ngầm", false, false); Shot(q, "popup-2-incoming");
-        q = Q(); q.SetState("en", "@Olga Kashparova I'll double-check the quotation and get back to you this afternoon.", "Đã sao chép · bấm Thay vào ô chat để giữ nguyên @tag", false, true, true, "12 tin ngữ cảnh · tin cậy cao", false, true); Shot(q, "popup-3-outgoing");
         q = Q(); q.SetState("vi", "", "OpenAI API key không đúng hoặc đã hết hiệu lực.", false, false, false, "", showRetry: true, outgoing: false); q.ShowSettingsAction(); Shot(q, "popup-4-error-key");
         q = Q(); q.SetState("vi", "", "Không kết nối được. Kiểm tra Internet rồi bấm Thử lại.", false, false, false, "15 tin ngữ cảnh · tin cậy cao", showRetry: true, outgoing: false); Shot(q, "popup-6-error-network");
         q = Q(); q.SetState("vi", vi, "Đã sao chép · Ctrl+V để dán", false, true, false, "15 tin ngữ cảnh · tin cậy cao", false, false); q.SetNote("Số trong bản dịch khác bản gốc: 12,5 → 12.5", true); Shot(q, "popup-5-number-warning");
+        // The user's own message: the translation and, beside it, the same translation back in Vietnamese.
+        const string mine = "Sếp ơi, chiều nay trước 4 giờ bên em gửi anh bảng báo giá đã cập nhật nhé. Giá FOB giữ nguyên 12,5 USD/kg, đơn tối thiểu 2 container.";
         const string zh = "老板，我们今天下午4点前把更新后的报价单发给您。FOB价格保持12.5美元/公斤，最小订单2个集装箱。";
-        q = Q(); q.SetState("zh-Hans", zh, "Đã thay bản dịch vào ô chat · chưa gửi", false, true, false, "12 tin ngữ cảnh · tin cậy cao", false, true); q.SetMeaning(null, pending: true); q.ShowUndo(true); Shot(q, "popup-7-meaning-pending-undo");
-        q = Q(); q.SetState("zh-Hans", zh, "Đã thay bản dịch vào ô chat · chưa gửi", false, true, false, "12 tin ngữ cảnh · tin cậy cao", false, true); q.SetMeaning("Sếp ơi, chiều nay trước 4 giờ bên em gửi anh bảng báo giá đã cập nhật. Giá FOB giữ 12,5 USD/kg, đơn tối thiểu 2 container.", pending: false); q.ShowUndo(true); Shot(q, "popup-8-meaning-undo");
+        const string back = "Sếp ơi, trước 4 giờ chiều nay bên em sẽ gửi anh bảng báo giá đã cập nhật. Giá FOB giữ nguyên 12,5 USD/kg, đơn hàng tối thiểu 2 container.";
+        q = Q(660); q.SetState("zh-Hans", "", "Đang dịch với ngữ cảnh hội thoại…", busy: true, canEdit: false, canApply: false, "12 tin ngữ cảnh · tin cậy cao", showRetry: false, outgoing: true, expectMeaning: true); q.SetPartial("老板，我们今天下午4点前把更新后的报价单", "Đang dịch với ngữ cảnh hội thoại…"); Shot(q, "popup-3-outgoing-streaming");
+        q = Q(660); q.SetState("zh-Hans", zh, "Đã thay bản dịch vào ô chat · chưa gửi", false, true, false, "12 tin ngữ cảnh · tin cậy cao", false, true, true); q.SetMeaningPartial("Sếp ơi, trước 4 giờ chiều nay bên em sẽ gửi anh"); q.ShowUndo(true); q.SetOriginal(mine); Shot(q, "popup-7-back-translation-coming");
+        q = Q(660); q.SetState("zh-Hans", zh, "Đã thay bản dịch vào ô chat · chưa gửi", false, true, false, "12 tin ngữ cảnh · tin cậy cao", false, true, true); q.SetMeaning(back, pending: false); q.ShowUndo(true); q.SetOriginal(mine); Shot(q, "popup-8-side-by-side");
+        q = Q(660); q.SetState("zh-Hans", zh, "Đã thay bản dịch vào ô chat · chưa gửi", false, true, false, "12 tin ngữ cảnh · tin cậy cao", false, true, true); q.SetMeaning(back, pending: false); q.ShowUndo(true); q.SetOriginal(mine); Shot(q, "popup-12-over-dark-chat", darkChat: true);
+        q = Q(660); q.SetState("en", "@Olga Kashparova I'll double-check the quotation and get back to you this afternoon.", "Đã sao chép · bấm Thay vào ô chat để giữ nguyên @tag", false, true, true, "12 tin ngữ cảnh · tin cậy cao", false, true, true); q.SetMeaning("@Olga Kashparova Tôi sẽ kiểm tra lại bảng báo giá và trả lời bạn chiều nay.", pending: false); Shot(q, "popup-9-side-by-side-apply");
+        q = Q(660); q.SetState("zh-Hans", zh.Replace("12.5", "15.2"), "Đã dịch · có thể thay trực tiếp vào ô chat hoặc sao chép.", false, true, true, "12 tin ngữ cảnh · tin cậy cao", false, true, true); q.SetMeaning(back.Replace("12,5", "15,2"), pending: false); q.SetNote("Số trong bản dịch khác bản gốc: 12,5 → 15.2", true); Shot(q, "popup-10-side-by-side-warning");
+        // A narrow chat window: the back-translation goes under the translation.
+        q = Q(400); q.SetState("zh-Hans", zh, "Đã thay bản dịch vào ô chat · chưa gửi", false, true, false, "12 tin ngữ cảnh · tin cậy cao", false, true, true); q.SetMeaning(back, pending: false); q.ShowUndo(true); Shot(q, "popup-11-stacked");
         void ShotWindow(Window w, string name)
         {
             w.Left = -32000; w.Top = -32000; w.ShowActivated = false;
@@ -236,6 +273,25 @@ static class Preview
         ((System.Windows.Controls.Button)LogicalTreeHelper.FindLogicalNode(main, "WriteTabButton")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
         Pump();
         ShotWindow(main, "main-window-write");
+        // Soạn tin đi with its result: the back-translation under the translation in the small window, beside it in
+        // the larger one; the two boxes take the height a tall window has to spare.
+        T Named<T>(string name) where T : class => (T)(object)LogicalTreeHelper.FindLogicalNode(main, name);
+        void ShowMeaning(string? text) => typeof(MainWindow).GetMethod("ShowMeaning", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(main, new object?[] { text });
+        Named<System.Windows.Controls.TextBox>("InputBox").Text = "Sếp ơi, chiều nay trước 4 giờ bên em gửi anh bảng báo giá đã cập nhật nhé. Giá FOB giữ nguyên 12,5 USD/kg, đơn tối thiểu 2 container.";
+        Named<System.Windows.Controls.TextBox>("ResultBox").Text = "老板，我们今天下午4点前把更新后的报价单发给您。FOB价格保持12.5美元/公斤，最小订单2个集装箱。";
+        Named<System.Windows.Controls.TextBlock>("ResultLabel").Text = "Bản dịch · Tiếng Trung (Giản thể)";
+        Named<System.Windows.Controls.TextBlock>("DetectedText").Text = "Nguồn: Tiếng Việt";
+        ShowMeaning("Sếp ơi, trước 4 giờ chiều nay bên em sẽ gửi anh bảng báo giá đã cập nhật. Giá FOB giữ nguyên 12,5 USD/kg, đơn hàng tối thiểu 2 container.");
+        main.UpdateLayout(); Pump();
+        ShotWindow(main, "main-window-write-result");
+        main.Width = 450; main.Height = 500; main.UpdateLayout(); Pump();
+        ShotWindow(main, "main-window-write-result-smallest");
+        ClickButton(main, "Mở rộng");
+        main.Width = 760; main.Height = 720; main.UpdateLayout(); Pump();
+        ShotWindow(main, "main-window-wide-result");
+        ShowMeaning(null);
+        main.UpdateLayout(); Pump();
+        ShotWindow(main, "main-window-wide");
         app.Shutdown();
     }
 }

@@ -540,9 +540,48 @@ do {
             let config = SonioxEvent.configMessage(target: "vi", hints: ["zh", "vi"], terms: full.terms,
                                                    pairs: full.pairs, speakers: true, about: about)
             let sources = Set(full.pairs.map { $0.source })
-            check(config.count < 8_000 && extra.allSatisfy { sources.contains(intoVietnamese ? $0.other : $0.vietnamese) },
+            // Each term in every way it is said ("cấp đông rời (IQF)": "cấp đông rời" and "IQF").
+            check(config.count < 8_000 && extra.allSatisfy { SonioxEvent.spokenForms(intoVietnamese ? $0.other : $0.vietnamese).allSatisfy(sources.contains) },
                   "the whole trade fits: \(config.count) characters")
         }
+    }
+    // A term is listened for, and translated, the way it is said: never with its brackets.
+    check(SonioxEvent.spokenForms("cấp đông rời (IQF)") == ["cấp đông rời", "IQF"]
+          && SonioxEvent.spokenForms("chanh leo (chanh dây)") == ["chanh leo", "chanh dây"]
+          && SonioxEvent.spokenForms("Pò Chài (đối diện Tân Thanh)") == ["Pò Chài"]
+          && SonioxEvent.spokenForms("na (mãng cầu)") == ["mãng cầu"] && SonioxEvent.spokenForms("tôm nõn (PD)") == ["tôm nõn"]
+          && SonioxEvent.spokenForms("报价（quotation）") == ["报价", "quotation"] && SonioxEvent.spokenForms("冻品") == ["冻品"]
+          && SonioxEvent.spokenForms("sầu riêng") == ["sầu riêng"], "a term as it is said: the name, and another name in its brackets")
+    check(mineTerms.pairs.contains { $0.source == "cấp đông rời" && $0.target == "单冻" } && mineTerms.pairs.contains { $0.source == "IQF" && $0.target == "单冻" }
+          && !mineTerms.pairs.contains { $0.source.contains("(") } && !mineTerms.terms.contains { $0.contains("(") }
+          && mineTerms.terms.contains("cấp đông rời") && mineTerms.terms.contains("IQF"),
+          "the user's session: a bracketed term is heard and translated either way it is said")
+    check(roomTerms.pairs.contains { $0.source == "单冻" && $0.target == "cấp đông rời (IQF)" }
+          && roomTerms.pairs.contains { $0.source == "浦寨" && $0.target == "Pò Chài (đối diện Tân Thanh)" },
+          "the room's session: the user reads the Vietnamese term whole")
+    let bracketed = SonioxEvent.glossary("báo giá (quotation) = 报价 (bao jia)\n12/2026 = 2026年12月\n500 = 500", intoVietnamese: false)
+    check(bracketed.pairs.map { "\($0.source)>\($0.target)" } == ["báo giá>报价", "quotation>报价"]
+          && !bracketed.terms.contains("500") && !bracketed.terms.contains("12/2026") && bracketed.terms.contains("2026年12月"),
+          "the user's own glossary: the partners read no brackets, and a bare number is no word to listen for: \(bracketed)")
+    // What Soniox is told about the talk: short labels in `general`, the longer background in `text`.
+    do {
+        let short = SonioxEvent.about(trade: true, topic: " báo giá\nmáy CNC ", profile: "")
+        check(short.general.map(\.key) == ["setting", "domain", "topic"] && short.general.last?.value == "báo giá máy CNC" && short.text.isEmpty,
+              "a short topic is a label: \(short)")
+        let long = SonioxEvent.about(trade: false, topic: String(repeating: "đàm phán giá sầu riêng ", count: 6),
+                                     profile: " Tôi là Minh, công ty Mộc Sinh,\nxuất khẩu sầu riêng. ")
+        check(long.general.map(\.key) == ["setting"] && long.text.hasPrefix("Chủ đề cuộc họp: đàm phán giá sầu riêng")
+              && long.text.hasSuffix("\nNgười dùng: Tôi là Minh, công ty Mộc Sinh, xuất khẩu sầu riêng."),
+              "a long topic and who the user is are background: \(long)")
+        let config = SonioxEvent.configMessage(target: "vi", hints: ["zh", "vi"], terms: [], pairs: [], speakers: true,
+                                               about: long.general, background: long.text)
+        let context = ((try? JSONSerialization.jsonObject(with: Data(config.utf8))) as? [String: Any])?["context"] as? [String: Any]
+        check(context?["text"] as? String == long.text && (context?["general"] as? [[String: String]])?.count == 1,
+              "the background goes to Soniox's text context")
+        let none = SonioxEvent.configMessage(target: "vi", hints: ["zh", "vi"], terms: [], pairs: [], speakers: true, about: short.general)
+        check(!none.contains("\"text\""), "no background, no text context")
+        let most = SonioxEvent.about(trade: true, topic: String(repeating: "x", count: 600), profile: String(repeating: "u", count: 900))
+        check(most.text.count <= 500 + 300 + 40, "the background is bounded: \(most.text.count)")
     }
     let longGlossary = (1...400).map { "thuật ngữ số \($0) = 术语\($0)" }.joined(separator: "\n")
     let crowded = SonioxEvent.glossary(longGlossary, intoVietnamese: true, extra: Trade.pairs(for: "en"))

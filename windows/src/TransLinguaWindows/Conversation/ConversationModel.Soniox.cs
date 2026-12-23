@@ -279,8 +279,10 @@ public sealed partial class ConversationModel
 		string partner = SonioxEvent.LanguageCode(Partner.Code);
 		string[] hints = room ? new[] { partner, Vi } : new[] { Vi };
 		// The trade's terms in the partners' language: theirs to hear in the room, the user's Vietnamese in theirs.
-		var session = new SonioxSession(key, target, hints, _settings.GlossaryText ?? "", Post, speakers: room, about: SonioxAbout,
-			url: _deps.SonioxUrl, extra: TradeOn ? Trade.Pairs(room ? partner : target) : null, connect: _deps.Connect);
+		var about = SonioxEvent.About(TradeOn, Topic, _settings.Profile);
+		var session = new SonioxSession(key, target, hints, _settings.GlossaryText ?? "", Post, speakers: room, about: about.General,
+			url: _deps.SonioxUrl, extra: TradeOn ? Trade.Pairs(room ? partner : target) : null, connect: _deps.Connect,
+			background: about.Text);
 		session.OnEvent = sonioxEvent => Soniox(sonioxEvent, session);
 		_sonioxSent[room] = 0.0;
 		_sonioxSentAt.Remove(room);
@@ -311,26 +313,6 @@ public sealed partial class ConversationModel
 			_origins[room] = trail?.End ?? 0.0;
 		}
 		return session;
-	}
-
-	/// <summary>
-	/// What Soniox is told about the talk, so it hears and translates its words right: the setting, the
-	/// meeting's topic and who the user is (Cài đặt › Về bạn).
-	/// </summary>
-	private List<(string Key, string Value)> SonioxAbout
-	{
-		get
-		{
-			var about = new List<(string Key, string Value)>
-			{
-				("setting", "Business meeting or talk between a Vietnamese professional and foreign partners"),
-			};
-			if (TradeOn) about.Add(Trade.About);
-			if (Topic.Length > 0) about.Add(("topic", Topic));
-			string profile = (_settings.Profile ?? "").Trim();
-			if (profile.Length > 0) about.Add(("user", profile.Length > 300 ? profile[..300] : profile));
-			return about;
-		}
 	}
 
 	/// <summary>The session for the user's words, opened again when the partners' language changes.</summary>

@@ -8,6 +8,10 @@ final class TranslatorModel: ObservableObject {
     @Published var targetCode = SharedStore.targetCode
     @Published var result = ""
     @Published var meaning: String?
+    /// A back-translation is asked for with this translation: its column is shown from the start.
+    @Published var expectsMeaning = false
+    /// The language of the translation shown, as "Tiếng Trung".
+    @Published var targetName = ""
     @Published var note: String?
     @Published var busy = false
     @Published var error = ""
@@ -22,6 +26,7 @@ final class TranslatorModel: ObservableObject {
         busy = false
         result = ""
         meaning = nil
+        expectsMeaning = false
         note = nil
         copied = false
     }
@@ -48,9 +53,13 @@ final class TranslatorModel: ObservableObject {
         let id = job
         let outgoing = outgoing
         let checkMeaning = SharedStore.checkMeaning
+        let context = SharedStore.context()
+        let target = outgoing ? Language.target(code: targetCode, context: context) : Language.vietnamese
         error = ""
         result = ""
         meaning = nil
+        expectsMeaning = outgoing && checkMeaning && target.code != Language.vietnamese.code
+        targetName = MacInfo.title(target.name)
         note = nil
         copied = false
         busy = true
@@ -59,18 +68,18 @@ final class TranslatorModel: ObservableObject {
                 let translator = Translator(apiKey: key)
                 let translation: Translation
                 if outgoing {
-                    let context = SharedStore.context()
-                    let target = Language.target(code: self.targetCode, context: context)
-                    translation = try await translator.translate(text, to: target, context: context, checkMeaning: checkMeaning) { partial, _ in
+                    translation = try await translator.translate(text, to: target, context: context, checkMeaning: checkMeaning, progress: { partial, _ in
                         Task { @MainActor in self.partial(partial, id) }
-                    }
+                    }, meaningProgress: { meaning in
+                        Task { @MainActor in self.partialMeaning(meaning, id) }
+                    })
                     guard id == self.job else { return }
                     SharedStore.remember(ChatLine(side: .me, text: translation.text, date: Date()))
                 } else {
                     if let cached = SharedStore.cachedIncoming(text) {
                         translation = Translation(text: cached, meaning: nil, note: nil, language: .vietnamese)
                     } else {
-                        translation = try await translator.translate(text, to: .vietnamese, context: SharedStore.context()) { partial, _ in
+                        translation = try await translator.translate(text, to: .vietnamese, context: context) { partial, _ in
                             Task { @MainActor in self.partial(partial, id) }
                         }
                         guard id == self.job else { return }
@@ -80,7 +89,8 @@ final class TranslatorModel: ObservableObject {
                 }
                 guard id == self.job else { return }
                 self.result = translation.text
-                self.meaning = outgoing ? translation.meaning : nil
+                self.busy = false
+                self.meaning = outgoing ? translation.meaning.flatMap { $0.isBlank ? nil : $0 } : nil
                 self.note = translation.note
             } catch {
                 guard id == self.job, !(error is CancellationError) else { return }
@@ -93,6 +103,12 @@ final class TranslatorModel: ObservableObject {
     private func partial(_ text: String, _ id: UUID) {
         guard id == job, busy else { return }
         result = text
+    }
+
+    /// The back-translation as it is written, beside the translation.
+    private func partialMeaning(_ text: String, _ id: UUID) {
+        guard id == job, busy else { return }
+        meaning = text
     }
 
     func copy() {
@@ -142,24 +158,34 @@ struct TranslatorPane: View {
             }
             if !model.result.isEmpty {
                 MSCard {
-                    MSLabel(text: "Bản dịch")
-                    ScrollView {
-                        Text(model.result)
-                            .font(.system(size: 15))
-                            .foregroundColor(MS.ink)
-                            .lineSpacing(3)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(minHeight: 40, maxHeight: 220)
-                    if let meaning = model.meaning, !meaning.isEmpty {
-                        MSDivider()
-                        MSLabel(text: "Nghĩa")
-                        Text(meaning)
-                            .font(.system(size: 13))
-                            .foregroundColor(MS.ink2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
+                    if model.expectsMeaning || model.meaning != nil {
+                        // The translation and what it says back in Vietnamese, side by side, line against line.
+                        HStack(alignment: .top, spacing: 14) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                MSLabel(text: model.targetName.isEmpty ? "Bản dịch" : "Bản dịch · \(model.targetName)")
+                                ScrollView { translation }.frame(minHeight: 40, maxHeight: 220)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            VStack(alignment: .leading, spacing: 6) {
+                                MSLabel(text: "Dịch ngược · Tiếng Việt", color: MS.brandInk)
+                                ScrollView {
+                                    Text(meaningShown)
+                                        .font(.system(size: 14))
+                                        .foregroundColor((model.meaning ?? "").isEmpty ? MS.muted : MS.ink2)
+                                        .lineSpacing(3)
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .frame(minHeight: 40, maxHeight: 220)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .background(RoundedRectangle(cornerRadius: MS.radiusMD, style: .continuous).fill(MS.surface2))
+                        }
+                    } else {
+                        MSLabel(text: model.outgoing || model.targetName.isEmpty ? "Bản dịch" : "Bản dịch · \(model.targetName)")
+                        ScrollView { translation }.frame(minHeight: 40, maxHeight: 220)
                     }
                     if let note = model.note, !note.isEmpty {
                         MSNote(text: note, tone: .attention)
@@ -181,5 +207,20 @@ struct TranslatorPane: View {
         .onChange(of: model.source) { _ in model.cancel() }
         .onChange(of: model.outgoing) { _ in model.cancel() }
         .onChange(of: model.targetCode) { _ in model.cancel() }
+    }
+
+    private var translation: some View {
+        Text(model.result)
+            .font(.system(size: 15))
+            .foregroundColor(MS.ink)
+            .lineSpacing(3)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The back-translation, or what is known of it: still being written, or lost with the connection.
+    private var meaningShown: String {
+        if let meaning = model.meaning, !meaning.isEmpty { return meaning }
+        return model.busy ? "Đang dịch ngược…" : "Chưa dịch ngược được lần này."
     }
 }

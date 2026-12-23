@@ -76,6 +76,7 @@ final class SonioxSession {
     let target: String
     let speakers: Bool
     let about: [(key: String, value: String)]
+    let background: String
     var onEvent: ((SonioxEvent) -> Void)?
     private(set) var connected = false
     private(set) var closing = false
@@ -84,10 +85,11 @@ final class SonioxSession {
     var finalized = 0
     let extra: [(vietnamese: String, other: String)]
     init(apiKey: String, target: String, hints: [String], glossary: String, extra: [(vietnamese: String, other: String)] = [],
-         speakers: Bool, about: [(key: String, value: String)] = []) {
+         speakers: Bool, about: [(key: String, value: String)] = [], background: String = "") {
         self.target = target
         self.speakers = speakers
         self.about = about
+        self.background = background
         self.extra = extra
         SonioxSession.all.append(self)
     }

@@ -124,6 +124,9 @@ expect(Prompt.incoming().contains("Stay as close as possible to what the partner
        "the partner's message and speech: close and precise as well")
 expect(TranslationModel.luna.textReasoningEffort == "high" && TranslationModel.luna.reasoningEffort == "none",
        "high effort for text leaves realtime speech effort unchanged")
+// The back-translation mirrors the translation, never the user's own message.
+expect(english.contains("Work only from your translation") && english.contains("must show that difference as it is"),
+       "the back-translation shows what the partner will read")
 let lao = Prompt.outgoing(target: Language.named("lo")!)
 expect(lao.contains("into Lao.") && lao.contains("ອ້າຍ/ເອື້ອຍ/ນ້ອງ") && lao.contains("ordinary digits"), "Lao guidance")
 let khmer = Prompt.outgoing(target: Language.named("km")!)
