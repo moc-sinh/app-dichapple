@@ -353,6 +353,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         ("emoji", "Ok anh 😊👍🏽\nMai em gọi lại."),
         ("thẻ @", "@Anh Vương\u{2005}em gửi báo giá nhé."),
         ("một đoạn, đọc trước", "Mai em gọi lại anh nhé."),
+        // The same draft again: its Dịch was refused once in CI, its read having lost its place.
+        ("dòng trống 2", "Chào anh.\n\nEm gửi báo giá nhé.\n\nCảm ơn anh."),
+        ("dòng trống 3", "Chào anh.\n\nEm gửi báo giá nhé.\n\nCảm ơn anh."),
+        ("dòng trống, đọc trước", "Chào anh.\n\nEm gửi báo giá nhé.\n\nCảm ơn anh."),
     ]
 
     private static func shown<S: StringProtocol>(_ text: S) -> String {
@@ -401,14 +405,16 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
                 self.fieldCheckType(draft, clearing: draft.utf16.count) { shows in
                     self.earlySend = EarlySend(held: name.hasSuffix("đọc trước") ? EarlySend.pause : 0)
                     self.fieldNotes = []
+                    self.fieldTrace = []
                     let tapped = CACurrentMediaTime()
                     self.translateDraft()
                     self.fieldCheckWait(8, until: { self.mode != .busy && self.walking == 0 }) {
                         let failure: String
                         if case let .failed(why) = self.mode { failure = " LỖI “\(why)”" } else { failure = "" }
                         let translates = reads + " · gõ lại, ô cho thấy \(shows) · Dịch \(ms(tapped))ms"
-                            + " (\((self.fieldNotes ?? []).joined(separator: ", ")))" + failure
+                            + " (\((self.fieldNotes ?? []).joined(separator: ", "))) [\((self.fieldTrace ?? []).joined(separator: " "))]" + failure
                         self.fieldNotes = nil
+                        self.fieldTrace = nil
                         if case .panel = self.mode { self.closePanel() }
                         let parts = MentionDraft(draft)
                         let expected = parts.prefix + canned(parts.body)
@@ -1902,13 +1908,14 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     private func readDocument(_ completion: @escaping (String?) -> Void) {
         let proxy = textDocumentProxy
         var walk = FieldWalk()
-        let began = CACurrentMediaTime()
+        var began = CACurrentMediaTime()
+        var again = false
         beginWalk()
 
         func step(_ changed: Bool) {
             let before = proxy.documentContextBeforeInput ?? ""
             let after = proxy.documentContextAfterInput ?? ""
-            fieldTrace?.append("\(Self.shown(before.suffix(5)))|\(Self.shown(after.prefix(5)))\(changed ? "" : "!")")
+            fieldTrace?.append("\(Int((CACurrentMediaTime() - began) * 1000)):\(Self.shown(before.suffix(5)))|\(Self.shown(after.prefix(5)))\(changed ? "" : "!")")
             switch walk.next(before: before, after: after, hasText: proxy.hasText, changed: changed) {
             case let .move(count, wait):
                 proxy.adjustTextPosition(byCharacterOffset: count)
@@ -1918,6 +1925,17 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             case let .done(result, atEnd):
                 TypingLog.add("▤ đọc ô: \(walk.text.count) ký tự, \(walk.windows) bước, \(walk.stalls) lần chờ"
                               + " · \(Int((CACurrentMediaTime() - began) * 1000))ms · \(result == nil ? "chưa đầy đủ" : "đủ")")
+                // A field now and then shows the cursor's move a moment late, and the walk loses its
+                // place (seen in CI's simulator: one read in thirty). What it read is then never
+                // used; the field is read once more before the message is said to be unreadable.
+                if result == nil, !again, proxy.hasText {
+                    again = true
+                    walk = FieldWalk()
+                    began = CACurrentMediaTime()
+                    self.fieldTrace?.append("↻")
+                    self.fieldNotes?.append("đọc lại ô")
+                    return step(true)
+                }
                 self.endWalk(replayKeys: atEnd)
                 completion(result)
             }

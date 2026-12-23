@@ -13,7 +13,8 @@ import os
 import plistlib
 import sys
 
-MUST = ("một đoạn", "đoạn dài", "hai đoạn", "dòng trống", "xuống dòng cuối", "emoji", "thẻ @", "một đoạn, đọc trước")
+MUST = ("một đoạn", "đoạn dài", "hai đoạn", "dòng trống", "xuống dòng cuối", "emoji", "thẻ @", "một đoạn, đọc trước",
+        "dòng trống 2", "dòng trống 3", "dòng trống, đọc trước")
 
 
 def prefs_path(group_dir):
@@ -35,10 +36,14 @@ def setup(group_dir):
     print("field check on")
 
 
-def report(group_dir):
+def report(group_dir, whole_log=None):
     values = load(group_dir)
     result = values.get("fieldCheckResult", "")
     print(result or "no result")
+    if whole_log:
+        # Everything the keyboard logged, each report of the field included ("ô …|…").
+        with open(whole_log, "w", encoding="utf-8") as f:
+            f.write("\n".join(values.get("typingLog", [])) + "\n")
     log = [line for line in values.get("typingLog", []) if "\u25a4" in line or "\u21c4" in line]
     if log:
         print("The keyboard's log of reads and replacements:")
@@ -53,6 +58,10 @@ def report(group_dir):
             failures.append(line)
         else:
             print(f"::warning::Field check: {line}")
+    # A field read twice passes, and is worth a look.
+    for line in result.splitlines():
+        if line.startswith("PASS ") and "đọc lại ô" in line:
+            print(f"::warning::Field check, read twice: {line[5:].split(' (', 1)[0]}")
     for failure in failures:
         print(f"::error::Field check: {failure}")
     return 1 if failures else 0
@@ -62,4 +71,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "setup":
         setup(sys.argv[2])
     else:
-        sys.exit(report(sys.argv[2]))
+        sys.exit(report(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None))

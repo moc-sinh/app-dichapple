@@ -97,8 +97,8 @@ run_phase() {
     # The typing benchmark runs for about 22 s once the keyboard is up. footprint pauses the
     # keyboard to read its memory, and screenshots and the log load the machine: run them after,
     # or they show up as slow keys.
-    # The field check reads and replaces eight drafts, a few seconds each.
-    if [ "$name" = typing ]; then sleep 30; elif [ "$name" = field ]; then sleep 65; else sleep 8; fi
+    # The field check reads and replaces eleven drafts, a few seconds each.
+    if [ "$name" = typing ]; then sleep 30; elif [ "$name" = field ]; then sleep 80; else sleep 8; fi
     pid=$(keyboard_pid)
     if [ -n "$pid" ]; then
         echo "Keyboard process: running (pid $pid)"
@@ -259,7 +259,7 @@ group "Field check"
 sleep 2
 xcrun simctl terminate "$UDID" "$HOST_ID" >/dev/null 2>&1
 limit 120 xcrun simctl shutdown "$UDID"
-python3 ci/field-check.py report "$GROUP_DIR" | tee "$OUT/field-check.txt"
+python3 ci/field-check.py report "$GROUP_DIR" "$OUT/field-typing-log.txt" | tee "$OUT/field-check.txt"
 [ "${PIPESTATUS[0]}" = 0 ] || FAILED=1
 endgroup
 
