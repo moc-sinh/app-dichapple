@@ -167,10 +167,14 @@ struct FieldRead {
 /// shows again, window by window, the text read on the way back: it is checked against it, and a
 /// field that shows something else was not read for certain.
 ///
-/// An empty line shows nothing on either side of the cursor, and so does a field still catching up
-/// with a move: the walk looks again for a moment before it takes nothing for an empty line. (1.19
-/// took nothing shown for a field it could not read: a message with an empty line between its
-/// paragraphs, or ending in a line break, was refused.)
+/// What a field shows differs by app. UIKit's own text view (measured in CI's simulator, see
+/// ci/field-check.py) shows one sentence at a time, the line break itself before the cursor at the
+/// start of a line, and nothing of a line break after the cursor. A field may also show nothing at
+/// all on an empty line (the pretend field of Tests/Field), and so does one still catching up with
+/// a move: the walk looks again for a moment before it takes nothing for an empty line. (1.19 took
+/// nothing shown for a field it could not read, and refused a draft with an empty line in such an
+/// app; in UIKit's text view it read them.) Two empty lines in a row look the same from either, in
+/// every kind of field: such a draft is refused, never read short.
 struct FieldWalk {
     enum Step: Equatable {
         /// Move the cursor by this many UTF-16 units (back when negative), then wait up to
@@ -390,10 +394,11 @@ struct FieldWalk {
 }
 
 /// Dịch sends what the field shows around the cursor the moment it is tapped, while the cursor still
-/// walks the field to read all of it. For a message of one paragraph that is the whole message: the
-/// walk (most of a second, spent waiting to see the field not move at its two ends) then runs beside
-/// the request instead of before it. The translation still goes in only once the walk has read the
-/// very text that was sent.
+/// walks the field to read all of it. A message typed in one go is shown whole (iOS keeps adding
+/// what is typed to what it shows, until the cursor is moved: then it shows one sentence): the walk
+/// (0.7 s in CI's simulator, spent waiting to see the field not move at its two ends) then runs
+/// beside the request instead of before it. The translation still goes in only once the walk has
+/// read the very text that was sent.
 ///
 /// 1.17 sent at the tap whatever the field showed; 1.19 stopped, because a field of several
 /// paragraphs shows only its last one, which cost a second request, and could leave out a mention.

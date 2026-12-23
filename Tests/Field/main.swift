@@ -11,6 +11,9 @@ final class Field {
     let blankWhileBusy: Bool
     /// Most characters shown on each side of the cursor (apps cut long paragraphs).
     let limit: Int
+    /// As UIKit's own text view (CI's simulator): at the start of a line the field shows the line
+    /// break itself before the cursor, not nothing.
+    var showsLineBreak = false
     var protectedPrefix = 0
     var touchedProtected = false
     private var pending = 0
@@ -28,6 +31,7 @@ final class Field {
     private func truth() -> (String, String, Bool) {
         var before = String(text[..<cursor])
         if let nl = before.lastIndex(of: "\n") { before = String(before[before.index(after: nl)...]) }
+        if showsLineBreak, before.isEmpty, cursor > 0 { before = "\n" }
         var after = String(text[cursor...])
         if let nl = after.firstIndex(of: "\n") { after = String(after[..<nl]) }
         return (String(before.suffix(limit)), String(after.prefix(limit)), !text.isEmpty)
@@ -390,9 +394,42 @@ do {
             }
         }
     }
-    print("of \(fields) fields 1.19 refused \(refusedBefore), the new walk \(refusedNow); where 1.19 read, the new walk waits \(savedWaits) × 300 ms less over \(comparable) fields")
+    print("fields that show nothing on an empty line: of \(fields), 1.19 refused \(refusedBefore), the new walk \(refusedNow); where 1.19 read, the new walk waits \(savedWaits) × 300 ms less over \(comparable) fields")
     expect(refusedBefore > fields / 2 && refusedNow < refusedBefore,
-           "1.19 could not read a draft with an empty line or a closing line break (\(refusedBefore)/\(fields), now \(refusedNow))")
+           "in a field that shows nothing on an empty line, 1.19 refused a draft with one (\(refusedBefore)/\(fields), now \(refusedNow))")
+
+    // A field like UIKit's own text view, which shows the line break before the cursor: both read
+    // every draft but one with two empty lines in a row, and the new walk waits less.
+    var uikitFields = 0, uikitSaved = 0
+    for paragraphs in 1...vi.count {
+        for blanks in [false, true] {
+            let source = vi.prefix(paragraphs).joined(separator: blanks ? "\n\n" : "\n")
+            let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+            let twoEmpty = zip(lines, lines.dropFirst()).contains(where: { $0.isEmpty && $1.isEmpty })
+            for lag in [0, 2, 5] {
+                for limit in [100_000, 40] {
+                    let name = "UIKit-like, \(paragraphs) đoạn, dòng trống \(blanks), lag \(lag), limit \(limit)"
+                    let field = Field(source, lag: lag, limit: limit)
+                    field.showsLineBreak = true
+                    let read = readWhole(field)
+                    let oldField = Field(source, lag: lag, limit: limit)
+                    oldField.showsLineBreak = true
+                    let old = readAs119(oldField)
+                    if twoEmpty {
+                        expect(read.text == nil && old.text == nil, "\(name): two empty lines in a row are refused, as before")
+                        expect(!read.atEnd || field.cursor == field.text.count, "\(name): the cursor is not said to be at the end when it is not")
+                        continue
+                    }
+                    uikitFields += 1
+                    uikitSaved += old.stalls - read.stalls
+                    expect(read.text == source && old.text == source, "\(name): read whole, as 1.19 did (\(read.text?.debugDescription ?? "nil"))")
+                    expect(read.atEnd && field.cursor == field.text.count, "\(name): the cursor is back at the end")
+                    expect(read.stalls < old.stalls, "\(name): fewer waits than 1.19 (\(read.stalls) vs \(old.stalls))")
+                }
+            }
+        }
+    }
+    print("UIKit-like fields: the new walk waits \(uikitSaved) × 300 ms less than 1.19 over \(uikitFields) fields")
 
     let one = readWhole(Field("Chào anh, em gửi báo giá nhé."))
     expect(one.text == "Chào anh, em gửi báo giá nhé." && one.stalls == 2, "one paragraph: two waits, not three (\(one.stalls))")

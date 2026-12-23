@@ -385,45 +385,59 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             TypingLog.save(now: true)
             return
         }
-        let proxy = textDocumentProxy
         let ms = { (from: CFTimeInterval) in Int((CACurrentMediaTime() - from) * 1000) }
-        // Out with what the last draft left, in with this one.
+        // 1. The draft, read whole: what the field shows at each step goes into the report.
+        fieldCheckType(draft, clearing: held) { [weak self] shows in
+            guard let self else { return }
+            self.fieldTrace = []
+            let readBegan = CACurrentMediaTime()
+            self.readDocument { read in
+                let outcome = read == draft ? "đúng" : read == nil ? "KHÔNG ĐƯỢC" : "SAI “\(Self.shown(read ?? ""))”"
+                let reads = "\(name) (\(draft.count) ký tự): ô cho thấy \(shows) · đọc \(outcome) \(ms(readBegan))ms"
+                    + " [\((self.fieldTrace ?? []).joined(separator: " "))]"
+                self.fieldTrace = nil
+                // 2. Typed afresh, then Dịch, as someone who types a message and taps: a field
+                // shows less of itself once the cursor has moved, as the read just moved it.
+                self.fieldCheckType(draft, clearing: draft.utf16.count) { shows in
+                    self.earlySend = EarlySend(held: name.hasSuffix("đọc trước") ? EarlySend.pause : 0)
+                    self.fieldNotes = []
+                    let tapped = CACurrentMediaTime()
+                    self.translateDraft()
+                    self.fieldCheckWait(8, until: { self.mode != .busy && self.walking == 0 }) {
+                        let failure: String
+                        if case let .failed(why) = self.mode { failure = " LỖI “\(why)”" } else { failure = "" }
+                        let translates = reads + " · gõ lại, ô cho thấy \(shows) · Dịch \(ms(tapped))ms"
+                            + " (\((self.fieldNotes ?? []).joined(separator: ", ")))" + failure
+                        self.fieldNotes = nil
+                        if case .panel = self.mode { self.closePanel() }
+                        let parts = MentionDraft(draft)
+                        let expected = parts.prefix + canned(parts.body)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                            self.readDocument { found in
+                                let holds = found == expected ? "đúng" : "SAI “\(Self.shown(found ?? "nil"))”"
+                                let passed = read == draft && found == expected
+                                self.fieldCheck(drafts.dropFirst(), held: max(draft.utf16.count, expected.utf16.count, found?.utf16.count ?? 0),
+                                                report: report + [(passed ? "PASS " : "FAIL ") + translates + " · ô sau cùng \(holds)"])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Out with what the field holds (at most `held` UTF-16 units), in with `draft`; then what the
+    /// field shows of it around the cursor.
+    private func fieldCheckType(_ draft: String, clearing held: Int, then: @escaping (String) -> Void) {
+        let proxy = textDocumentProxy
         for _ in 0..<(held + 8) { proxy.deleteBackward() }
         proxy.insertText(draft)
         composer.forget()
         mode = .normal
         info = .idle
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            guard let self else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
             let before = proxy.documentContextBeforeInput ?? "", after = proxy.documentContextAfterInput ?? ""
-            let shows = "\(name) (\(draft.count) ký tự): ô cho thấy \(before.count)|\(after.count) “…\(Self.shown(before.suffix(12)))”"
-            self.fieldTrace = []
-            let readBegan = CACurrentMediaTime()
-            self.readDocument { read in
-                let outcome = read == draft ? "đúng" : read == nil ? "KHÔNG ĐƯỢC" : "SAI “\(Self.shown(read ?? ""))”"
-                let reads = shows + " · đọc \(outcome) \(ms(readBegan))ms [\((self.fieldTrace ?? []).joined(separator: " "))]"
-                self.fieldTrace = nil
-                self.fieldNotes = []
-                let tapped = CACurrentMediaTime()
-                self.translateDraft()
-                self.fieldCheckWait(8, until: { self.mode != .busy && self.walking == 0 }) {
-                    let failure: String
-                    if case let .failed(why) = self.mode { failure = " LỖI “\(why)”" } else { failure = "" }
-                    let translates = reads + " · Dịch \(ms(tapped))ms (\((self.fieldNotes ?? []).joined(separator: ", ")))" + failure
-                    self.fieldNotes = nil
-                    if case .panel = self.mode { self.closePanel() }
-                    let parts = MentionDraft(draft)
-                    let expected = parts.prefix + canned(parts.body)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        self.readDocument { found in
-                            let holds = found == expected ? "đúng" : "SAI “\(Self.shown(found ?? "nil"))”"
-                            let passed = read == draft && found == expected
-                            self.fieldCheck(drafts.dropFirst(), held: max(draft.utf16.count, expected.utf16.count, found?.utf16.count ?? 0),
-                                            report: report + [(passed ? "PASS " : "FAIL ") + translates + " · ô sau cùng \(holds)"])
-                        }
-                    }
-                }
-            }
+            then("\(before.count)|\(after.count) “…\(Self.shown(before.suffix(12)))”")
         }
     }
 

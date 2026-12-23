@@ -24,13 +24,18 @@ sudo udevadm control --reload-rules
 sudo udevadm trigger --name-match=kvm
 yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
 "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/dev/null || { echo "::error::The emulator image did not install"; exit 1; }
+# One place for the device, for avdmanager and the emulator alike: on GitHub's runners avdmanager
+# writes under ~/.config and the emulator looks under ~/.android.
+export ANDROID_AVD_HOME="$HOME/.android/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 echo no | "$AVDMANAGER" create avd -n mstrans -k "$IMAGE" -d pixel_6 --force >/dev/null || exit 1
 "$ANDROID_HOME/emulator/emulator" -avd mstrans -no-window -no-audio -no-boot-anim -no-snapshot \
     -gpu swiftshader_indirect -camera-back none -camera-front none >"$OUT/emulator.log" 2>&1 &
-"$ADB" wait-for-device
+EMULATOR=$!
 booted=
 for _ in $(seq 1 100); do
-    if [ "$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then booted=1; break; fi
+    kill -0 "$EMULATOR" 2>/dev/null || break
+    if [ "$(timeout 10 "$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then booted=1; break; fi
     sleep 3
 done
 [ -n "$booted" ] || { echo "::error::The emulator did not start"; tail -30 "$OUT/emulator.log"; exit 1; }
@@ -52,7 +57,7 @@ shot() {
     local name=$1 text=${2:-}
     "$ADB" shell am force-stop "$APP"
     # One string for the phone's shell, the draft in quotes: it has spaces.
-    "$ADB" shell "am start -W -n $HOST${text:+ --es text '$text'}" >/dev/null
+    timeout 60 "$ADB" shell "am start -W -n $HOST${text:+ --es text '$text'}" >/dev/null
     sleep 6
     "$ADB" exec-out screencap -p > "$OUT/$name.png"
     # The keyboard's window is up when the input method says it is shown.
@@ -78,5 +83,5 @@ if grep -q "$APP" "$OUT/crashes.log"; then
     cat "$OUT/crashes.log"
 fi
 echo "::endgroup::"
-"$ADB" emu kill >/dev/null 2>&1
+timeout 20 "$ADB" emu kill >/dev/null 2>&1
 exit $FAILED

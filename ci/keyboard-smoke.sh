@@ -98,7 +98,7 @@ run_phase() {
     # keyboard to read its memory, and screenshots and the log load the machine: run them after,
     # or they show up as slow keys.
     # The field check reads and replaces eight drafts, a few seconds each.
-    if [ "$name" = typing ]; then sleep 30; elif [ "$name" = field ]; then sleep 55; else sleep 8; fi
+    if [ "$name" = typing ]; then sleep 30; elif [ "$name" = field ]; then sleep 65; else sleep 8; fi
     pid=$(keyboard_pid)
     if [ -n "$pid" ]; then
         echo "Keyboard process: running (pid $pid)"

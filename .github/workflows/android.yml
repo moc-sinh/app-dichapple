@@ -171,7 +171,7 @@ jobs:
   # keyboard-smoke takes them; an emulator that will not start must not hold back the APK.
   keyboard-screens:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     continue-on-error: true
     defaults:
       run:

@@ -5,14 +5,15 @@ report GROUP_DIR   prints what the keyboard found, and its typing log of the rea
 
 The keyboard puts drafts into the host's text view, reads each back in full and runs Dịch on it with
 a canned answer (KeyboardViewController.startFieldCheckIfAsked). A line starts with PASS when the
-draft was read whole and the field held the translation afterwards. The drafts in MUST have to pass;
-the others are reported, as what a keyboard is shown of them differs between versions of iOS.
+draft was read whole and the field held the translation afterwards. All eight passed on the first
+run (iOS simulator, 23 December 2026) and have to pass; a draft added later is only reported until
+it is added to MUST.
 """
 import os
 import plistlib
 import sys
 
-MUST = ("một đoạn", "đoạn dài", "hai đoạn", "một đoạn, đọc trước")
+MUST = ("một đoạn", "đoạn dài", "hai đoạn", "dòng trống", "xuống dòng cuối", "emoji", "thẻ @", "một đoạn, đọc trước")
 
 
 def prefs_path(group_dir):
