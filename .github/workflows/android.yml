@@ -187,6 +187,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build the debug APK
+        env:
+          # The emulator is x86_64 (app/build.gradle.kts: phones are ARM, and only they get the release).
+          MSTRANS_ABIS: x86_64
         run: |
           set -o pipefail
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
