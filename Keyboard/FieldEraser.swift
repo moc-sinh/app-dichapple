@@ -158,6 +158,291 @@ struct FieldRead {
     }
 }
 
+/// Reads the whole field through the little it shows around the cursor, one step at a time: to the
+/// end, back to the start a window at a time, and to the end again.
+///
+/// The way back is by the count: gone forward by as much as was read, and the field showing what it
+/// showed at the end before the walk, the cursor is there. That saves the step past the end and the
+/// wait (300 ms) to see the field not move, which every read used to end with. On that way the field
+/// shows again, window by window, the text read on the way back: it is checked against it, and a
+/// field that shows something else was not read for certain.
+///
+/// An empty line shows nothing on either side of the cursor, and so does a field still catching up
+/// with a move: the walk looks again for a moment before it takes nothing for an empty line. (1.19
+/// took nothing shown for a field it could not read: a message with an empty line between its
+/// paragraphs, or ending in a line break, was refused.)
+struct FieldWalk {
+    enum Step: Equatable {
+        /// Move the cursor by this many UTF-16 units (back when negative), then wait up to
+        /// `wait` × 25 ms for the field to show other text around the cursor.
+        case move(Int, wait: Int)
+        /// Nothing shown: look again once the field shows something, or after `wait` × 25 ms.
+        case settle(wait: Int)
+        /// Over. The field's whole text, or nil when it cannot be told for certain. `atEnd`: the
+        /// cursor is back at the end of the field (keys pressed meanwhile may go in there).
+        case done(String?, atEnd: Bool)
+    }
+
+    private enum Phase { case toEnd, back, forward, search }
+    private enum Last { case nothing, jump(Int), probe, settle }
+
+    private var phase = Phase.toEnd
+    private var last = Last.nothing
+    private var reader = FieldRead()
+    /// What the field showed before the cursor at its end, before the walk back.
+    private var endBefore = ""
+    /// Nothing is shown here and waiting did not change that: an empty line.
+    private var emptyLine = false
+    private var endSteps = 0
+    /// The text read, and how far into it the cursor is on the way forward.
+    private var units: [UInt16] = []
+    private var offset = 0
+    private var forwardSteps = 0
+    /// The field showed other text on the way forward than was read on the way back.
+    private var contradicted = false
+    /// A step back from an empty line showed nothing new: the start of the field, or one more empty
+    /// line (two in a row look the same). Where the cursor is can no longer be told.
+    private var lost = false
+    /// Waits that ran out (the field did not move, or stayed blank), for the log.
+    private(set) var stalls = 0
+
+    var text: String { reader.text }
+    var windows: Int { reader.windows }
+
+    /// `changed`: whether the field showed other text after the last step (true for the first call).
+    mutating func next(before: String, after: String, hasText: Bool, changed: Bool) -> Step {
+        if !changed { stalls += 1 }
+        switch phase {
+        case .toEnd:
+            switch seekEnd(before: before, after: after, hasText: hasText, changed: changed) {
+            case let .step(step): return step
+            case .failed: return .done(nil, atEnd: false)
+            case .atEnd:
+                endBefore = before
+                phase = .back
+                return walkBack(before: before, after: after, hasText: hasText, changed: true)
+            }
+        case .back:
+            return walkBack(before: before, after: after, hasText: hasText, changed: changed)
+        case .forward:
+            return walkForward(before: before, after: after, hasText: hasText, changed: changed)
+        case .search:
+            return searchEnd(before: before, after: after, hasText: hasText, changed: changed)
+        }
+    }
+
+    private enum End { case step(Step), atEnd, failed }
+
+    /// To the end of the field for certain: forward by what is shown, then one step past it to see the
+    /// field not move.
+    private mutating func seekEnd(before: String, after: String, hasText: Bool, changed: Bool) -> End {
+        let blank = before.isEmpty && after.isEmpty && hasText
+        let previous = last
+        last = .nothing
+        switch previous {
+        case .jump:
+            guard changed else { return .failed }
+            emptyLine = false
+        case .probe:
+            // It did not move: the end. On an empty line `emptyLine` stays, for the walk back.
+            guard changed else { return after.isEmpty ? .atEnd : .failed }
+            emptyLine = false
+        case .settle: emptyLine = blank
+        case .nothing: break
+        }
+        guard endSteps < FieldRead.maximumWindows else { return .failed }
+        endSteps += 1
+        if !after.isEmpty {
+            emptyLine = false
+            last = .jump(after.utf16.count)
+            return .step(.move(after.utf16.count, wait: 40))
+        }
+        // An empty field: its end, and its start.
+        guard hasText else { return .atEnd }
+        if blank, !emptyLine {
+            last = .settle
+            return .step(.settle(wait: 12))
+        }
+        last = .probe
+        return .step(.move(1, wait: 12))
+    }
+
+    private mutating func walkBack(before: String, after: String, hasText: Bool, changed: Bool) -> Step {
+        let blank = before.isEmpty && after.isEmpty && hasText
+        switch last {
+        case .jump:
+            emptyLine = false
+            guard reader.moved(changed) else { return turnForward(before: before, after: after, hasText: hasText) }
+        case .probe:
+            guard changed else {
+                // It did not move: the start of the field, when it shows the start of what was read.
+                reader.foundStart(before: before, after: after, hasText: hasText)
+                lost = blank
+                return turnForward(before: before, after: after, hasText: hasText)
+            }
+            emptyLine = false
+            reader.prepend("\n")
+        case .settle:
+            emptyLine = blank
+        case .nothing:
+            break
+        }
+        let settled = { if case .settle = $0 { return true } else { return false } }(last)
+        last = .nothing
+        // Looking again at the same place is not another window.
+        if !settled, !reader.nextWindow() { return turnForward(before: before, after: after, hasText: hasText) }
+        if !before.isEmpty {
+            reader.prepend(before)
+            last = .jump(-before.utf16.count)
+            return .move(-before.utf16.count, wait: 40)
+        }
+        guard hasText else {
+            reader.foundStart(before: before, after: after, hasText: hasText)
+            return turnForward(before: before, after: after, hasText: hasText)
+        }
+        if blank, !emptyLine {
+            last = .settle
+            return .settle(wait: 12)
+        }
+        // Nothing before the cursor: the start of the field, or of a paragraph. One step back tells.
+        last = .probe
+        return .move(-1, wait: 12)
+    }
+
+    private mutating func turnForward(before: String, after: String, hasText: Bool) -> Step {
+        // Not knowing where the cursor is, the count says nothing: the end is looked for.
+        guard !lost else { return turnToSearch(before: before, after: after, hasText: hasText) }
+        phase = .forward
+        last = .nothing
+        emptyLine = false
+        units = Array(reader.text.utf16)
+        offset = 0
+        return walkForward(before: before, after: after, hasText: hasText, changed: true)
+    }
+
+    private mutating func walkForward(before: String, after: String, hasText: Bool, changed: Bool) -> Step {
+        switch last {
+        case let .jump(count):
+            guard changed else { return turnToSearch(before: before, after: after, hasText: hasText) }
+            offset += count
+        case .probe:
+            guard changed else { return turnToSearch(before: before, after: after, hasText: hasText) }
+            offset += 1
+        case .settle, .nothing:
+            break
+        }
+        let settled = { if case .settle = $0 { return true } else { return false } }(last)
+        last = .nothing
+        forwardSteps += 1
+        guard forwardSteps <= FieldRead.maximumWindows * 3 else { return turnToSearch(before: before, after: after, hasText: hasText) }
+        if !after.isEmpty {
+            let shown = Array(after.utf16)
+            guard offset + shown.count <= units.count, units[offset..<offset + shown.count].elementsEqual(shown) else {
+                contradicted = true
+                return turnToSearch(before: before, after: after, hasText: hasText)
+            }
+            last = .jump(shown.count)
+            return .move(shown.count, wait: 40)
+        }
+        if offset == units.count {
+            // As far forward as was read, and the field shows what it showed at its end: there.
+            if before == endBefore { return .done(result(atEnd: true), atEnd: !lost) }
+            if before.isEmpty, hasText, !settled {
+                last = .settle
+                return .settle(wait: 12)
+            }
+            return turnToSearch(before: before, after: after, hasText: hasText)
+        }
+        if units[offset] == 10 {
+            // The end of a paragraph, as read: over its line break.
+            last = .probe
+            return .move(1, wait: 12)
+        }
+        // More of this paragraph was read than the field shows here: still catching up, or other text.
+        if before.isEmpty, hasText, !settled {
+            last = .settle
+            return .settle(wait: 12)
+        }
+        contradicted = true
+        return turnToSearch(before: before, after: after, hasText: hasText)
+    }
+
+    private mutating func turnToSearch(before: String, after: String, hasText: Bool) -> Step {
+        phase = .search
+        last = .nothing
+        emptyLine = false
+        endSteps = 0
+        return searchEnd(before: before, after: after, hasText: hasText, changed: true)
+    }
+
+    private mutating func searchEnd(before: String, after: String, hasText: Bool, changed: Bool) -> Step {
+        switch seekEnd(before: before, after: after, hasText: hasText, changed: changed) {
+        case let .step(step): return step
+        // Looked for from a place not known, on lines that look alike, this may not be the end.
+        case .atEnd: return .done(result(atEnd: true), atEnd: !lost)
+        case .failed: return .done(nil, atEnd: false)
+        }
+    }
+
+    private func result(atEnd: Bool) -> String? {
+        contradicted || lost ? nil : reader.result(returnedToEnd: atEnd)
+    }
+}
+
+/// Dịch sends what the field shows around the cursor the moment it is tapped, while the cursor still
+/// walks the field to read all of it. For a message of one paragraph that is the whole message: the
+/// walk (most of a second, spent waiting to see the field not move at its two ends) then runs beside
+/// the request instead of before it. The translation still goes in only once the walk has read the
+/// very text that was sent.
+///
+/// 1.17 sent at the tap whatever the field showed; 1.19 stopped, because a field of several
+/// paragraphs shows only its last one, which cost a second request, and could leave out a mention.
+/// So: never with a mention in sight, and after one tap that sent less than the field held, the next
+/// `pause` taps read first. At worst one request in `pause` + 1 is stopped a moment after it began.
+struct EarlySend: Equatable {
+    static let pause = 10
+    /// Taps still to read the field before sending.
+    private(set) var held: Int
+
+    init(held: Int = 0) { self.held = max(0, min(held, Self.pause)) }
+
+    /// The text to send at once, or nil: the field is read first.
+    mutating func text(before: String, after: String, selected: String?, observedMention: String?) -> String? {
+        guard after.isEmpty, selected?.isEmpty != false, observedMention?.isEmpty != false,
+              !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              // A tag is an object in the host's editor: only a full read says where it ends.
+              !before.contains("@"), !before.contains("\u{fffc}") else { return nil }
+        guard held == 0 else {
+            held -= 1
+            return nil
+        }
+        return before
+    }
+
+    /// The field held other text than was sent early.
+    mutating func missed() { held = Self.pause }
+}
+
+/// What the field showed, the cursor at its end, when it was last read in full, and how many keys had
+/// been pressed by then. While it shows the same and no key has been pressed, it holds the same text:
+/// a translation can go in without the cursor walking the field a second time. Anything else (a key,
+/// a paste, a tap elsewhere in the text, the app emptying the field) and it is read again.
+struct FieldMark: Equatable {
+    let before: String
+    let keys: Int
+
+    /// Nil when the field does not show the end of `text`: nothing to recognise it by later.
+    init?(text: String, before: String, after: String, keys: Int) {
+        guard after.isEmpty, !before.isEmpty, text.hasSuffix(before) else { return nil }
+        self.before = before
+        self.keys = keys
+    }
+
+    func holds(before: String, after: String, keys: Int) -> Bool {
+        after.isEmpty && before == self.before && keys == self.keys
+    }
+}
+
 /// Works out, one step at a time, how to empty a text field that the keyboard sees only near the
 /// cursor (usually the current paragraph) and that reports its changes a moment late.
 ///

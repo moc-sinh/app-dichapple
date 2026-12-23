@@ -1,0 +1,64 @@
+"""Field check helper for ci/keyboard-smoke.sh.
+
+setup  GROUP_DIR   turns the check on for the next keyboard launch
+report GROUP_DIR   prints what the keyboard found, and its typing log of the reads and replacements
+
+The keyboard puts drafts into the host's text view, reads each back in full and runs Dịch on it with
+a canned answer (KeyboardViewController.startFieldCheckIfAsked). A line starts with PASS when the
+draft was read whole and the field held the translation afterwards. The drafts in MUST have to pass;
+the others are reported, as what a keyboard is shown of them differs between versions of iOS.
+"""
+import os
+import plistlib
+import sys
+
+MUST = ("một đoạn", "đoạn dài", "hai đoạn", "một đoạn, đọc trước")
+
+
+def prefs_path(group_dir):
+    return os.path.join(group_dir, "Library/Preferences/group.com.mocsinh.dichapple.plist")
+
+
+def load(group_dir):
+    with open(prefs_path(group_dir), "rb") as f:
+        return plistlib.load(f)
+
+
+def setup(group_dir):
+    values = load(group_dir)
+    values["fieldCheck"] = True
+    values["autoTranslateCopied"] = False
+    values.pop("fieldCheckResult", None)
+    with open(prefs_path(group_dir), "wb") as f:
+        plistlib.dump(values, f, fmt=plistlib.FMT_BINARY)
+    print("field check on")
+
+
+def report(group_dir):
+    values = load(group_dir)
+    result = values.get("fieldCheckResult", "")
+    print(result or "no result")
+    log = [line for line in values.get("typingLog", []) if "\u25a4" in line or "\u21c4" in line]
+    if log:
+        print("The keyboard's log of reads and replacements:")
+        for line in log[-60:]:
+            print("   ", line)
+    failures = [] if result else ["the keyboard wrote no result"]
+    for line in result.splitlines():
+        if line.startswith("PASS "):
+            continue
+        name = line[5:].split(" (", 1)[0]
+        if name in MUST:
+            failures.append(line)
+        else:
+            print(f"::warning::Field check: {line}")
+    for failure in failures:
+        print(f"::error::Field check: {failure}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "setup":
+        setup(sys.argv[2])
+    else:
+        sys.exit(report(sys.argv[2]))

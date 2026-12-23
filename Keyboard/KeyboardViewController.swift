@@ -119,6 +119,20 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     /// was (often the start of the message), or were wiped with the text being replaced.
     private var walking = 0
     private var heldKeys: [KeyAction] = []
+    /// Keys pressed since the keyboard came up, those held during a walk included (`FieldMark`).
+    private var keyActions = 0
+    /// CI only (`startFieldCheckIfAsked`): an answer in OpenAI's place, what each read saw of the
+    /// field, and which way each Dịch went.
+    private var cannedTranslation: ((String) -> String)?
+    private var fieldTrace: [String]?
+    private var fieldNotes: [String]?
+    /// Whether Dịch may send what the field shows at once (`EarlySend`); kept across the keyboard's restarts.
+    private var earlySend = EarlySend(held: UserDefaults.standard.integer(forKey: "earlySendHeld")) {
+        didSet {
+            guard earlySend != oldValue else { return }
+            UserDefaults.standard.set(earlySend.held, forKey: "earlySendHeld")
+        }
+    }
     /// Each walk belongs to one showing of the keyboard: hidden meanwhile, it stops (it would go on
     /// in whatever field has the keyboard next).
     private var walkGeneration = 0
@@ -306,6 +320,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             configureReturn()
         }
         startBenchmarkIfAsked()
+        startFieldCheckIfAsked()
     }
 
     /// CI only (ci/keyboard-smoke.sh): types through the real keys and records how long each
@@ -320,6 +335,102 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
                 self?.benchmark = nil
             }
             self.benchmark?.start()
+        }
+    }
+
+    // MARK: CI: reading the field and a whole Dịch in a real text view
+
+    static let fieldCheckKey = "fieldCheck"
+    static let fieldCheckResultKey = "fieldCheckResult"
+    private static let fieldCheckDrafts: [(name: String, text: String)] = [
+        ("một đoạn", "Chào anh, em gửi báo giá nhé."),
+        ("đoạn dài", "Anh ơi, em đã kiểm tra lại với xưởng rồi. Mẫu A12 hiện còn 300 cái trong kho, nếu anh lấy 500 cái thì phải chờ thêm"
+            + " khoảng 10 ngày. Giá 500 cái là 48k một cái, chưa gồm VAT và phí vận chuyển. Hàng đóng thùng 50 cái, giao tận kho"
+            + " bên anh ở Bằng Tường. Anh xác nhận sớm giúp em để em giữ hàng nhé, cuối tuần này bên em chốt đơn với xưởng."),
+        ("hai đoạn", "Chào anh.\nEm gửi báo giá nhé."),
+        ("dòng trống", "Chào anh.\n\nEm gửi báo giá nhé.\n\nCảm ơn anh."),
+        ("xuống dòng cuối", "Chào anh.\n"),
+        ("emoji", "Ok anh 😊👍🏽\nMai em gọi lại."),
+        ("thẻ @", "@Anh Vương\u{2005}em gửi báo giá nhé."),
+        ("một đoạn, đọc trước", "Mai em gọi lại anh nhé."),
+    ]
+
+    private static func shown<S: StringProtocol>(_ text: S) -> String {
+        text.replacingOccurrences(of: "\n", with: "⏎").replacingOccurrences(of: "\u{2005}", with: "␣")
+    }
+
+    /// CI only (ci/keyboard-smoke.sh): puts drafts into the host's text view, reads each in full
+    /// (`readDocument`) and runs Dịch on it with a canned answer in OpenAI's place, then records what
+    /// the field showed, what was read, what it held afterwards and how long each part took. The
+    /// simulator's text view is UIKit's own: what it shows a keyboard around the cursor, an empty
+    /// line included, is what an iPhone shows.
+    private func startFieldCheckIfAsked() {
+        guard SharedStore.defaults.bool(forKey: Self.fieldCheckKey) else { return }
+        SharedStore.defaults.removeObject(forKey: Self.fieldCheckKey)
+        cannedTranslation = { body in
+            body.components(separatedBy: "\n").map { $0.isEmpty ? "" : "EN " + $0 }.joined(separator: "\n")
+        }
+        earlySend = EarlySend()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.fieldCheck(Self.fieldCheckDrafts[...], held: 0, report: [])
+        }
+    }
+
+    private func fieldCheck(_ drafts: ArraySlice<(name: String, text: String)>, held: Int, report: [String]) {
+        guard let (name, draft) = drafts.first, let canned = cannedTranslation else {
+            cannedTranslation = nil
+            fieldNotes = nil
+            earlySend = EarlySend()
+            SharedStore.defaults.set(report.joined(separator: "\n"), forKey: Self.fieldCheckResultKey)
+            TypingLog.save(now: true)
+            return
+        }
+        let proxy = textDocumentProxy
+        let ms = { (from: CFTimeInterval) in Int((CACurrentMediaTime() - from) * 1000) }
+        // Out with what the last draft left, in with this one.
+        for _ in 0..<(held + 8) { proxy.deleteBackward() }
+        proxy.insertText(draft)
+        composer.forget()
+        mode = .normal
+        info = .idle
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self else { return }
+            let before = proxy.documentContextBeforeInput ?? "", after = proxy.documentContextAfterInput ?? ""
+            let shows = "\(name) (\(draft.count) ký tự): ô cho thấy \(before.count)|\(after.count) “…\(Self.shown(before.suffix(12)))”"
+            self.fieldTrace = []
+            let readBegan = CACurrentMediaTime()
+            self.readDocument { read in
+                let outcome = read == draft ? "đúng" : read == nil ? "KHÔNG ĐƯỢC" : "SAI “\(Self.shown(read ?? ""))”"
+                let reads = shows + " · đọc \(outcome) \(ms(readBegan))ms [\((self.fieldTrace ?? []).joined(separator: " "))]"
+                self.fieldTrace = nil
+                self.fieldNotes = []
+                let tapped = CACurrentMediaTime()
+                self.translateDraft()
+                self.fieldCheckWait(8, until: { self.mode != .busy && self.walking == 0 }) {
+                    let failure: String
+                    if case let .failed(why) = self.mode { failure = " LỖI “\(why)”" } else { failure = "" }
+                    let translates = reads + " · Dịch \(ms(tapped))ms (\((self.fieldNotes ?? []).joined(separator: ", ")))" + failure
+                    self.fieldNotes = nil
+                    if case .panel = self.mode { self.closePanel() }
+                    let parts = MentionDraft(draft)
+                    let expected = parts.prefix + canned(parts.body)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        self.readDocument { found in
+                            let holds = found == expected ? "đúng" : "SAI “\(Self.shown(found ?? "nil"))”"
+                            let passed = read == draft && found == expected
+                            self.fieldCheck(drafts.dropFirst(), held: max(draft.utf16.count, expected.utf16.count, found?.utf16.count ?? 0),
+                                            report: report + [(passed ? "PASS " : "FAIL ") + translates + " · ô sau cùng \(holds)"])
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func fieldCheckWait(_ seconds: Double, until done: @escaping () -> Bool, then: @escaping () -> Void) {
+        if done() || seconds <= 0 { return then() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.fieldCheckWait(seconds - 0.1, until: done, then: then)
         }
     }
 
@@ -544,6 +655,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
 
     func keyboardLayoutView(_ view: KeyboardLayoutView, perform action: KeyAction) {
         TypingLog.mark("phím")
+        keyActions += 1
         if walking > 0 {
             heldKeys.append(action)
             return
@@ -1465,6 +1577,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         /// The field was read in full, and holds exactly `text`.
         var confirmed = false
         var read: CFTimeInterval = 0
+        /// What the field showed when that read ended, to know it again when the translation comes.
+        var mark: FieldMark?
         /// The translation once whole, and when it came; the meaning check may still be coming.
         var translation: String?
         var answered: CFTimeInterval = 0
@@ -1483,12 +1597,14 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         }
     }
 
-    /// Read the complete draft before making one translation request. A truncated paragraph can
-    /// omit a native mention and used to start a second paid request after the full read arrived.
+    /// Sends what the field shows at once when that can be the whole message (`EarlySend`), and reads
+    /// the complete draft meanwhile; otherwise reads first. Either way the translation goes in only
+    /// after a full read found exactly the text that was sent: a truncated paragraph can omit a
+    /// native mention, so a draft with a tag in sight is always read before anything is sent.
     private func translateDraft() {
         // The cursor is still walking the field for an undo (the panel's Xong brings Dịch back
         // meanwhile): a second walk over the same field would read it half deleted.
-        guard walking == 0, let apiKey = readyKey() else { return }
+        guard walking == 0, let apiKey = (cannedTranslation == nil ? readyKey() : "ci") else { return }
         let context = SharedStore.context()
         // The language the pill shows ("Tự động" is worked out off the main thread as the context
         // changes); only before that is done, here.
@@ -1500,9 +1616,19 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         // Where the time of a Dịch goes (reading the field, OpenAI, replacing the text), for the log.
         let tapped = CACurrentMediaTime()
         let field = currentField
+        let keys = keyActions
+        let proxy = textDocumentProxy
+        if let shown = earlySend.text(before: proxy.documentContextBeforeInput ?? "", after: proxy.documentContextAfterInput ?? "",
+                                      selected: proxy.selectedText, observedMention: mentionPrefix) {
+            startOutgoing(shown, target: target, context: context, apiKey: apiKey, field: field, tapped: tapped)
+        }
+        let early = outgoing
+        fieldNotes?.append(early == nil ? "đọc rồi gửi" : "gửi lúc bấm")
         readDocument { [weak self] text in
             guard let self, self.mode == .busy, self.view.window != nil else { return }
             guard let text else {
+                self.task?.cancel()
+                self.outgoing = nil
                 self.mode = .failed(Self.unreadableField)
                 return
             }
@@ -1512,10 +1638,26 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
                 self.mode = .failed(TranslateError.empty.errorDescription ?? "")
                 return
             }
-            self.startOutgoing(text, target: target, context: context, apiKey: apiKey, field: field, tapped: tapped)
+            if let early, self.outgoing === early, early.text == text {
+                // The field held what it showed: the request has been on its way since the tap.
+            } else {
+                if early != nil {
+                    // More than the field showed (another paragraph, a tag): translated in full, and
+                    // the next few Dịch read before they send.
+                    self.earlySend.missed()
+                    self.task?.cancel()
+                    self.outgoing = nil
+                    self.fieldNotes?.append("gửi lại cả tin")
+                    TypingLog.add("⇄ ô có nhiều hơn phần đã gửi lúc bấm: gửi lại cả tin")
+                }
+                self.startOutgoing(text, target: target, context: context, apiKey: apiKey, field: field, tapped: tapped)
+            }
             guard let job = self.outgoing else { return }
             job.confirmed = true
             job.read = CACurrentMediaTime()
+            let proxy = self.textDocumentProxy
+            job.mark = FieldMark(text: text, before: proxy.documentContextBeforeInput ?? "",
+                                 after: proxy.documentContextAfterInput ?? "", keys: keys)
             self.advance(job)
         }
     }
@@ -1529,6 +1671,18 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         }
         let job = Outgoing(text: text, draft: draft, target: target, field: field, tapped: tapped)
         outgoing = job
+        if let canned = cannedTranslation {
+            // CI: the answer comes after a moment, as a quick one from OpenAI would.
+            job.task = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard !Task.isCancelled else { return }
+                let translation = Translation(text: draft.prefix + canned(draft.body), meaning: nil, note: nil, language: target)
+                self?.translated(job, translation.text)
+                self?.answered(job, translation)
+            }
+            task = job.task
+            return
+        }
         let checkMeaning = SharedStore.checkMeaning
         job.task = Task { [weak self] in
             do {
@@ -1626,8 +1780,20 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
             }
             return
         }
-        // Reasoning may take long enough for a host paste or edit to occur. Read again immediately
-        // before mutating; an old answer must not overwrite a different draft.
+        // Reasoning may take long enough for a host paste or edit to occur: an old answer must not
+        // overwrite a different draft. While no key has been pressed since the tap and the field shows
+        // what it showed when its full read ended, it is the same draft; anything else, and it is read
+        // again immediately before mutating.
+        let proxy = textDocumentProxy
+        if walking == 0, let mark = job.mark,
+           mark.holds(before: proxy.documentContextBeforeInput ?? "", after: proxy.documentContextAfterInput ?? "", keys: keyActions) {
+            let inserted = job.draft.prefix + job.draft.translatedBody(translation)
+            job.translation = inserted
+            fieldNotes?.append("thay ngay")
+            return insertOutgoing(job, inserted, current: job.text)
+        }
+        fieldNotes?.append("đọc lại rồi thay")
+        TypingLog.add("▤ đọc lại ô trước khi thay (có phím hoặc ô đã khác lúc đọc)")
         readDocument { [weak self] found in
             guard let self, self.outgoing === job else { return }
             guard let found, self.currentField == job.field, found == job.text else {
@@ -1650,7 +1816,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
         let item = HistoryItem(side: .me, source: job.text, translation: translation, languageCode: job.target.code,
                                meaning: job.result?.meaning, note: job.result?.note)
         job.history = item
-        Self.store.async { SharedStore.addHistory(item) }
+        let kept = cannedTranslation == nil
+        if kept { Self.store.async { SharedStore.addHistory(item) } }
         let replacing = CACurrentMediaTime()
         let completed: () -> Void = { [weak self] in
             guard let self else { return }
@@ -1660,7 +1827,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
                           + " · OpenAI \(ms(job.answered - job.started))ms\(job.started - job.tapped < 0.05 ? " (gửi ngay lúc bấm)" : "")"
                           + " · thay ô \(ms(CACurrentMediaTime() - replacing))ms · tổng \(ms(CACurrentMediaTime() - job.tapped))ms")
             let line = ChatLine(side: .me, text: translation, date: Date())
-            Self.store.async { SharedStore.remember(line) }
+            if kept { Self.store.async { SharedStore.remember(line) } }
             self.pasteboardAtOutgoing = self.seenPasteboard
             self.refreshPillTarget()
             job.replaced = true
@@ -1716,51 +1883,32 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
 
     /// iOS hands a keyboard only the text near the cursor, usually the current paragraph, and
     /// reports a cursor move only after the current turn of the run loop. So the cursor walks to
-    /// the end of the field, back over it a paragraph at a time, and to the end again.
+    /// the end of the field, back over it a paragraph at a time, and to the end again (`FieldWalk`
+    /// says where to, a step at a time; this moves the cursor and waits for the field).
     private func readDocument(_ completion: @escaping (String?) -> Void) {
         let proxy = textDocumentProxy
-        var reader = FieldRead()
+        var walk = FieldWalk()
+        let began = CACurrentMediaTime()
         beginWalk()
 
-        func finish() {
-            self.moveToEnd { atEnd in
-                let result = reader.result(returnedToEnd: atEnd)
-                TypingLog.add("▤ đọc ô: \(reader.text.count) ký tự, \(reader.windows) bước · \(result == nil ? "chưa đầy đủ" : "đủ")")
+        func step(_ changed: Bool) {
+            let before = proxy.documentContextBeforeInput ?? ""
+            let after = proxy.documentContextAfterInput ?? ""
+            fieldTrace?.append("\(Self.shown(before.suffix(5)))|\(Self.shown(after.prefix(5)))\(changed ? "" : "!")")
+            switch walk.next(before: before, after: after, hasText: proxy.hasText, changed: changed) {
+            case let .move(count, wait):
+                proxy.adjustTextPosition(byCharacterOffset: count)
+                self.afterMove(from: before, after, waitingUpTo: wait, step)
+            case let .settle(wait):
+                self.afterMove(from: before, after, waitingUpTo: wait, step)
+            case let .done(result, atEnd):
+                TypingLog.add("▤ đọc ô: \(walk.text.count) ký tự, \(walk.windows) bước, \(walk.stalls) lần chờ"
+                              + " · \(Int((CACurrentMediaTime() - began) * 1000))ms · \(result == nil ? "chưa đầy đủ" : "đủ")")
                 self.endWalk(replayKeys: atEnd)
                 completion(result)
             }
         }
-
-        func back() {
-            guard reader.nextWindow() else { return finish() }
-            let before = proxy.documentContextBeforeInput ?? ""
-            let after = proxy.documentContextAfterInput ?? ""
-            if !before.isEmpty {
-                reader.prepend(before)
-                proxy.adjustTextPosition(byCharacterOffset: -before.utf16.count)
-                return afterMove(from: before, after, waitingUpTo: 40) { moved in
-                    reader.moved(moved) ? back() : finish()
-                }
-            }
-            guard !proxy.hasText || !after.isEmpty else { return finish() }
-            // Nothing before the cursor means the start of the field, or of a paragraph: step
-            // over one character and see whether the field moved.
-            proxy.adjustTextPosition(byCharacterOffset: -1)
-            afterMove(from: before, after, waitingUpTo: 12) { moved in
-                if moved {
-                    reader.prepend("\n")
-                    return back()
-                }
-                reader.foundStart(before: proxy.documentContextBeforeInput ?? "",
-                                  after: proxy.documentContextAfterInput ?? "", hasText: proxy.hasText)
-                finish()
-            }
-        }
-
-        moveToEnd { atEnd in
-            guard atEnd else { self.endWalk(replayKeys: false); completion(nil); return }
-            back()
-        }
+        step(true)
     }
 
     private func moveToEnd(_ completion: @escaping (Bool) -> Void) {

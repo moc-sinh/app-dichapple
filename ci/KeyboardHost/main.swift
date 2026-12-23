@@ -4,6 +4,9 @@ import UIKit
 /// then prints which keyboard is up. Used by ci/keyboard-smoke.sh.
 final class ViewController: UIViewController {
     private let field = UITextField()
+    /// A message box of several lines, as chat apps have: for the field check (`-fieldCheck YES`).
+    private let box = UITextView()
+    private let multiline = UserDefaults.standard.bool(forKey: "fieldCheck")
     /// Only the globe/dictation strip is on screen until the extension draws its keys.
     private var keyboardHeight: CGFloat = 0
 
@@ -14,6 +17,12 @@ final class ViewController: UIViewController {
         field.borderStyle = .roundedRect
         field.placeholder = "Tin nhắn"
         view.addSubview(field)
+        box.frame = CGRect(x: 20, y: 180, width: 320, height: 150)
+        box.font = .systemFont(ofSize: 16)
+        box.layer.borderWidth = 1
+        box.layer.borderColor = UIColor.separator.cgColor
+        box.layer.cornerRadius = 8
+        view.addSubview(box)
 
         let center = NotificationCenter.default
         center.addObserver(forName: UIResponder.keyboardDidChangeFrameNotification, object: nil, queue: .main) { [weak self] note in
@@ -27,6 +36,10 @@ final class ViewController: UIViewController {
         center.addObserver(forName: UITextInputMode.currentInputModeDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.report("inputModeDidChange")
         }
+        center.addObserver(forName: UITextView.textDidChangeNotification, object: box, queue: .main) { [weak self] _ in
+            print("BOX_TEXT=\((self?.box.text ?? "").replacingOccurrences(of: "\n", with: "⏎"))")
+            fflush(stdout)
+        }
         // Every change, so CI can check what the typing benchmark typed.
         center.addObserver(forName: UITextField.textDidChangeNotification, object: field, queue: .main) { [weak self] _ in
             print("FIELD_TEXT=\(self?.field.text ?? "")")
@@ -37,7 +50,7 @@ final class ViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         report("before focus")
-        field.becomeFirstResponder()
+        if multiline { box.becomeFirstResponder() } else { field.becomeFirstResponder() }
         for delay in [1.0, 3.0, 6.0, 10.0] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.report("t+\(Int(delay))s") }
         }
@@ -56,8 +69,8 @@ final class ViewController: UIViewController {
 
     private func report(_ event: String) {
         let active = UITextInputMode.activeInputModes.map(Self.identifier)
-        let current = field.textInputMode.map(Self.identifier) ?? "nil"
-        print("HOST \(event) | firstResponder=\(field.isFirstResponder) current=\(current) active=\(active)")
+        let current = (multiline ? box.textInputMode : field.textInputMode).map(Self.identifier) ?? "nil"
+        print("HOST \(event) | firstResponder=\(field.isFirstResponder || box.isFirstResponder) current=\(current) active=\(active)")
         fflush(stdout)
     }
 

@@ -52,6 +52,21 @@ final class Field {
     }
     func insert(_ s: String) { text.insert(contentsOf: Array(s), at: cursor); cursor += s.count; changed() }
     func moveToEnd() { cursor = text.count; changed() }
+    /// `adjustTextPosition(byCharacterOffset:)`: in UTF-16 units, stopping at the ends of the field.
+    func move(utf16 offset: Int) {
+        var left = abs(offset)
+        let start = cursor
+        while left > 0 {
+            if offset > 0 {
+                guard cursor < text.count else { break }
+                left -= text[cursor].utf16.count; cursor += 1
+            } else {
+                guard cursor > 0 else { break }
+                left -= text[cursor - 1].utf16.count; cursor -= 1
+            }
+        }
+        if cursor != start { changed() }
+    }
     var whole: String { String(text) }
 }
 
@@ -259,6 +274,229 @@ var opaque = FieldRead()
 _ = opaque.nextWindow()
 opaque.foundStart(before: "", after: "", hasText: true)
 expect(opaque.result(returnedToEnd: true) == nil, "missing proxy context is not a proven empty field")
+
+// A full read of the field, as `readDocument` drives FieldWalk: move, wait for the field to show
+// other text, ask again. Returns the text read, how many waits ran out, and where the cursor ended.
+func readWhole(_ field: Field) -> (text: String?, stalls: Int, atEnd: Bool) {
+    var walk = FieldWalk()
+    func waitMove(_ before: String, _ after: String, _ ticks: Int) -> Bool {
+        for _ in 0..<ticks {
+            let r = field.read()
+            if r.before != before || r.after != after { return true }
+        }
+        return false
+    }
+    var changed = true
+    for _ in 0..<2_000 {
+        let r = field.read()
+        switch walk.next(before: r.before, after: r.after, hasText: r.hasText, changed: changed) {
+        case let .move(count, wait):
+            field.move(utf16: count)
+            changed = waitMove(r.before, r.after, wait)
+        case let .settle(wait):
+            changed = waitMove(r.before, r.after, wait)
+        case let .done(text, atEnd):
+            return (text, walk.stalls, atEnd)
+        }
+    }
+    return (nil, walk.stalls, false)
+}
+
+// The read as 1.19 did it (the keyboard's own closures then, copied here): three waits of 300 ms for
+// one paragraph, and nothing shown around the cursor taken for a field that cannot be read.
+func readAs119(_ field: Field) -> (text: String?, stalls: Int) {
+    var stalls = 0
+    func waitMove(_ before: String, _ after: String, _ ticks: Int) -> Bool {
+        for _ in 0..<ticks {
+            let r = field.read()
+            if r.before != before || r.after != after { return true }
+        }
+        stalls += 1
+        return false
+    }
+    func toEnd() -> Bool {
+        var steps = 0
+        while true {
+            guard steps < FieldRead.maximumWindows else { return false }
+            steps += 1
+            let r = field.read()
+            if !r.after.isEmpty {
+                field.move(utf16: r.after.utf16.count)
+                guard waitMove(r.before, r.after, 40) else { return false }
+                continue
+            }
+            guard !r.hasText || !r.before.isEmpty else { return false }
+            field.move(utf16: 1)
+            if waitMove(r.before, r.after, 12) { continue }
+            return field.read().after.isEmpty
+        }
+    }
+    guard toEnd() else { return (nil, stalls) }
+    var reader = FieldRead()
+    while true {
+        guard reader.nextWindow() else { break }
+        let r = field.read()
+        if !r.before.isEmpty {
+            reader.prepend(r.before)
+            field.move(utf16: -r.before.utf16.count)
+            guard reader.moved(waitMove(r.before, r.after, 40)) else { break }
+            continue
+        }
+        guard !r.hasText || !r.after.isEmpty else { break }
+        field.move(utf16: -1)
+        if waitMove(r.before, r.after, 12) {
+            reader.prepend("\n")
+            continue
+        }
+        let now = field.read()
+        reader.foundStart(before: now.before, after: now.after, hasText: now.hasText)
+        break
+    }
+    return (reader.result(returnedToEnd: toEnd()), stalls)
+}
+
+do {
+    var refusedBefore = 0, refusedNow = 0, fields = 0, savedWaits = 0, comparable = 0
+    for paragraphs in 1...vi.count {
+        for blanks in [false, true] {
+            let source = vi.prefix(paragraphs).joined(separator: blanks ? "\n\n" : "\n")
+            for lag in 0...8 {
+                for blank in [false, true] {
+                    for limit in [100_000, 40] {
+                        let name = "read \(paragraphs) đoạn, dòng trống \(blanks), lag \(lag), blank \(blank), limit \(limit)"
+                        fields += 1
+                        let field = Field(source, lag: lag, blankWhileBusy: blank, limit: limit)
+                        let read = readWhole(field)
+                        // Two empty lines in a row look the same from either: such a draft is refused, never
+                        // read short, and the keyboard does not claim to know where the cursor is.
+                        let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+                        let old = readAs119(Field(source, lag: lag, blankWhileBusy: blank, limit: limit))
+                        if old.text == nil { refusedBefore += 1 }
+                        guard !zip(lines, lines.dropFirst()).contains(where: { $0.isEmpty && $1.isEmpty }) else {
+                            refusedNow += 1
+                            expect(read.text == nil, "\(name): two empty lines in a row are refused, not guessed (\(read.text?.debugDescription ?? "nil"))")
+                            expect(!read.atEnd || field.cursor == field.text.count, "\(name): the cursor is not said to be at the end when it is not")
+                            continue
+                        }
+                        expect(read.text == source, "\(name): the whole text (\(read.text?.debugDescription ?? "nil"))")
+                        expect(read.atEnd && field.cursor == field.text.count, "\(name): the cursor is back at the end")
+                        if old.text != nil, !blank {
+                            comparable += 1
+                            savedWaits += old.stalls - read.stalls
+                            expect(read.stalls < old.stalls, "\(name): fewer waits than 1.19 (\(read.stalls) vs \(old.stalls))")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    print("of \(fields) fields 1.19 refused \(refusedBefore), the new walk \(refusedNow); where 1.19 read, the new walk waits \(savedWaits) × 300 ms less over \(comparable) fields")
+    expect(refusedBefore > fields / 2 && refusedNow < refusedBefore,
+           "1.19 could not read a draft with an empty line or a closing line break (\(refusedBefore)/\(fields), now \(refusedNow))")
+
+    let one = readWhole(Field("Chào anh, em gửi báo giá nhé."))
+    expect(one.text == "Chào anh, em gửi báo giá nhé." && one.stalls == 2, "one paragraph: two waits, not three (\(one.stalls))")
+    let empty = readWhole(Field(""))
+    expect(empty.text == "" && empty.stalls == 0 && empty.atEnd, "an empty field is known empty at once (\(empty.stalls) waits)")
+    let middle = Field("Dòng một.\nDòng hai.\n\nDòng bốn 😊👍🏽", cursor: 4)
+    expect(readWhole(middle).text == middle.whole && middle.cursor == middle.text.count, "a cursor in the middle: read from the end all the same")
+    let closing = Field("Chào anh.\n")
+    expect(readWhole(closing).text == "Chào anh.\n" && closing.cursor == closing.text.count, "a draft ending in a line break is read")
+
+    // Refused, not guessed: the field never shows where it starts or what it holds.
+    final class Opaque { }
+    var opaque = FieldWalk()
+    var step = opaque.next(before: "", after: "", hasText: true, changed: true)
+    var guesses = 0
+    while guesses < 50, step != .done(nil, atEnd: false), step != .done(nil, atEnd: true) {
+        if case .done = step { break }
+        step = opaque.next(before: "", after: "", hasText: true, changed: false)
+        guesses += 1
+    }
+    expect({ if case .done(nil, _) = step { return true } else { return false } }(), "a field that shows nothing is not read (\(step))")
+    let twoEmpty = readWhole(Field("Một.\n\n\nHai."))
+    expect(twoEmpty.text == nil, "known limit: two empty lines in a row look like the start of the field, so the draft is refused, not cut")
+    let leading = readWhole(Field("\nMột."))
+    expect(leading.text == nil, "known limit: a first line that is empty is refused, not dropped")
+
+    // The way forward checks the text read on the way back: a field that changed meanwhile is refused.
+    var walk = FieldWalk()
+    expect(walk.next(before: "abc", after: "", hasText: true, changed: true) == .move(1, wait: 12), "at the end: one step past it")
+    expect(walk.next(before: "abc", after: "", hasText: true, changed: false) == .move(-3, wait: 40), "it did not move: the end; back over what is shown")
+    expect(walk.next(before: "", after: "abc", hasText: true, changed: true) == .move(-1, wait: 12), "nothing before: one step back")
+    expect(walk.next(before: "", after: "abX", hasText: true, changed: false) == .move(3, wait: 40),
+           "the field shows other text than was read: the end is looked for the slow way")
+    expect(walk.next(before: "abX", after: "", hasText: true, changed: true) == .move(1, wait: 12)
+           && walk.next(before: "abX", after: "", hasText: true, changed: false) == .done(nil, atEnd: true),
+           "and the read is refused, the cursor at the end")
+    // The same on the way forward only: the start was right, a later window is not.
+    walk = FieldWalk()
+    _ = walk.next(before: "def", after: "", hasText: true, changed: true)
+    _ = walk.next(before: "def", after: "", hasText: true, changed: false)
+    _ = walk.next(before: "", after: "def", hasText: true, changed: true)
+    expect(walk.next(before: "abc", after: "", hasText: true, changed: true) == .move(-3, wait: 40), "a line above: back over it")
+    _ = walk.next(before: "", after: "abc", hasText: true, changed: true)
+    expect(walk.next(before: "", after: "abc", hasText: true, changed: false) == .move(3, wait: 40), "the start: forward by the count")
+    expect(walk.next(before: "abc", after: "", hasText: true, changed: true) == .move(1, wait: 12), "over the line break read")
+    expect(walk.next(before: "", after: "dXf", hasText: true, changed: true) == .move(3, wait: 40), "a line that changed meanwhile: the end the slow way")
+    _ = walk.next(before: "dXf", after: "", hasText: true, changed: true)
+    expect(walk.next(before: "dXf", after: "", hasText: true, changed: false) == .done(nil, atEnd: true), "and the read is refused")
+}
+
+// Dịch sends at the tap what the field shows, when that can be the whole message (EarlySend), and
+// puts the translation in without a second walk while the field is as it was read (FieldMark).
+do {
+    func shows(_ field: Field) -> (before: String, after: String) { let r = field.read(); return (r.before, r.after) }
+    var send = EarlySend()
+    let one = Field("Chào anh, em gửi báo giá nhé.")
+    expect(send.text(before: shows(one).before, after: shows(one).after, selected: nil, observedMention: nil) == one.whole,
+           "one paragraph, cursor at its end: sent at the tap, and it is the whole field")
+    let two = Field("Chào anh.\nEm gửi báo giá nhé.")
+    let early = send.text(before: shows(two).before, after: shows(two).after, selected: nil, observedMention: nil)
+    expect(early == "Em gửi báo giá nhé." && early != two.whole, "two paragraphs show only the last: the full read finds more")
+    send.missed()
+    expect(send.held == EarlySend.pause, "a tap that sent less than the field held makes the next ones read first")
+    var waited = 0
+    while send.text(before: "Xin chào", after: "", selected: nil, observedMention: nil) == nil, waited < 100 { waited += 1 }
+    expect(waited == EarlySend.pause && send.held == 0, "after \(EarlySend.pause) taps that read first, Dịch sends at the tap again (\(waited))")
+    var tags = EarlySend(held: 3)
+    for (before, after, selected, mention, why) in [
+        ("@Anh Vương\u{2005}em gửi báo giá", "", nil, nil, "a tag in sight"),
+        ("\u{fffc} em gửi báo giá", "", nil, nil, "a native attachment"),
+        ("em gửi báo giá", "", nil, "@Anh Vương ", "a tag the host completed earlier"),
+        ("em gửi", " báo giá", nil, nil, "text after the cursor"),
+        ("em gửi", "", "báo giá", nil, "a selection"),
+        ("  \n ", "", nil, nil, "nothing but blanks"),
+        ("", "", nil, nil, "nothing shown"),
+    ] as [(String, String, String?, String?, String)] {
+        expect(tags.text(before: before, after: after, selected: selected, observedMention: mention) == nil && tags.held == 3,
+               "\(why): read first, and not counted as a tap that waited")
+    }
+    expect(EarlySend(held: 999).held == EarlySend.pause && EarlySend(held: -4).held == 0, "a stored count out of range is brought back in")
+
+    // The mark: taken when the full read ends with the cursor at the end of the field.
+    for lag in [0, 3] {
+        let field = Field("Dòng một.\nDòng hai dài hơn.", lag: lag)
+        let text = field.whole
+        for _ in 0...lag { _ = field.read() }
+        guard let mark = FieldMark(text: text, before: shows(field).before, after: shows(field).after, keys: 7) else {
+            expect(false, "a field read to its end gives a mark (lag \(lag))")
+            continue
+        }
+        expect(mark.holds(before: shows(field).before, after: shows(field).after, keys: 7), "untouched: the translation goes in at once (lag \(lag))")
+        expect(!mark.holds(before: shows(field).before, after: shows(field).after, keys: 8), "a key pressed since: read again (lag \(lag))")
+        field.insert(" Thêm")
+        for _ in 0...lag { _ = field.read() }
+        expect(!mark.holds(before: shows(field).before, after: shows(field).after, keys: 7), "text pasted at the cursor: read again (lag \(lag))")
+        let emptied = Field("", lag: lag)
+        expect(!mark.holds(before: shows(emptied).before, after: shows(emptied).after, keys: 7), "the app sent the message and emptied the field: read again")
+        let moved = Field(text, cursor: 4, lag: lag)
+        expect(!mark.holds(before: shows(moved).before, after: shows(moved).after, keys: 7), "the cursor moved into the text: read again")
+    }
+    expect(FieldMark(text: "Chào anh", before: "", after: "", keys: 0) == nil, "a field showing nothing gives no mark")
+    expect(FieldMark(text: "Chào anh", before: "Chào", after: " anh", keys: 0) == nil, "a cursor not at the end gives no mark")
+    expect(FieldMark(text: "Chào anh", before: "Chào anh nhé", after: "", keys: 0) == nil, "a field that already differs from the text read gives no mark")
+}
 
 print("\(checks - failures)/\(checks) checks passed")
 exit(failures == 0 ? 0 : 1)

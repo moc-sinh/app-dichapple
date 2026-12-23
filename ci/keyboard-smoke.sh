@@ -86,17 +86,19 @@ endgroup
 # Focuses a text field in the host app and checks the keyboard that comes up.
 run_phase() {
     local name=$1 before after new pid
+    shift
     group "Phase: $name"
     before=$(crash_reports)
     xcrun simctl terminate "$UDID" "$HOST_ID" >/dev/null 2>&1
     pkill -f 'MSTransKeyboard.appex/MSTransKeyboard' >/dev/null 2>&1
     sleep 1
     limit 60 xcrun simctl launch --terminate-running-process \
-        --stdout="$PWD/$OUT/$name-host.log" --stderr="$PWD/$OUT/$name-host.err" "$UDID" "$HOST_ID"
+        --stdout="$PWD/$OUT/$name-host.log" --stderr="$PWD/$OUT/$name-host.err" "$UDID" "$HOST_ID" "$@"
     # The typing benchmark runs for about 22 s once the keyboard is up. footprint pauses the
     # keyboard to read its memory, and screenshots and the log load the machine: run them after,
     # or they show up as slow keys.
-    if [ "$name" = typing ]; then sleep 30; else sleep 8; fi
+    # The field check reads and replaces eight drafts, a few seconds each.
+    if [ "$name" = typing ]; then sleep 30; elif [ "$name" = field ]; then sleep 55; else sleep 8; fi
     pid=$(keyboard_pid)
     if [ -n "$pid" ]; then
         echo "Keyboard process: running (pid $pid)"
@@ -239,6 +241,27 @@ for attempt in 1 2; do
     [ "$status" = 0 ] || FAILED=1
     break
 done
+
+# The keyboard reads drafts of one and several paragraphs out of a real text view and runs Dịch on
+# them with a canned answer in OpenAI's place (KeyboardViewController.startFieldCheckIfAsked): what
+# UIKit shows a keyboard of a field, an empty line included, and how long a Dịch spends on the field.
+group "Field check setup"
+xcrun simctl terminate "$UDID" "$HOST_ID" >/dev/null 2>&1
+limit 120 xcrun simctl shutdown "$UDID"
+python3 ci/field-check.py setup "$GROUP_DIR"
+limit 180 xcrun simctl boot "$UDID"
+limit 300 xcrun simctl bootstatus "$UDID" -b >/dev/null
+endgroup
+
+run_phase field -fieldCheck YES
+
+group "Field check"
+sleep 2
+xcrun simctl terminate "$UDID" "$HOST_ID" >/dev/null 2>&1
+limit 120 xcrun simctl shutdown "$UDID"
+python3 ci/field-check.py report "$GROUP_DIR" | tee "$OUT/field-check.txt"
+[ "${PIPESTATUS[0]}" = 0 ] || FAILED=1
+endgroup
 
 # Screenshots of each tab of the app, light and dark, with a few sample translations.
 group "App screens"
