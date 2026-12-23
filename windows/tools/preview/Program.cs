@@ -227,9 +227,35 @@ static class Preview
         var sampleMeeting = new Meeting { Topic = "Báo giá lô hàng tháng 12", Summary = "Đã xác nhận giá FOB 12,5 USD/kg. Bên mua cần kiểm tra lịch tàu trước khi chốt 2 container." };
         sampleMeeting.Lines.Add(new Meeting.Line(sampleMeeting.Started, false, "zh", "这个价格是每公斤12.5美元，最少两柜。船期确认后我们再安排。", "Giá này là 12,5 USD/kg, tối thiểu 2 container. Xác nhận lịch tàu xong thì chúng tôi sắp xếp.", "vi", "1"));
         sampleMeeting.Lines.Add(new Meeting.Line(sampleMeeting.Started + 25000, true, "vi", "Anh gửi giúp em bảng báo giá và lịch tàu trước 4 giờ chiều nay nhé.", "请您今天下午四点前把报价单和船期发给我。", "zh"));
+        // Two partners told apart, the second one named by the user: each in their own colour.
+        sampleMeeting.Lines[0] = sampleMeeting.Lines[0] with { Speaker = "1" };
+        sampleMeeting.Lines.Add(new Meeting.Line(sampleMeeting.Started + 41000, false, "zh", "四十块的话，数量要到两个柜。", "Nếu 40 tệ thì số lượng phải đủ hai container.", "vi", "2"));
+        sampleMeeting.SpeakerNames = new System.Collections.Generic.Dictionary<string, string> { ["2"] = "Chị Lý" };
         conversation.OpenMeeting(sampleMeeting);
         Pump();
         ShotWindow(main, "conversation-1-meeting");
+        // Naming a voice: the form that opens beside its name (a popup of its own, shown here on the page).
+        {
+            ConversationView? Find(DependencyObject d)
+            {
+                if (d is ConversationView view) return view;
+                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(d); i++) { var found = Find(VisualTreeHelper.GetChild(d, i)); if (found != null) return found; }
+                return null;
+            }
+            var build = typeof(ConversationView).GetMethod("BuildNameForm", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            if (Find(main) is { } view && build != null)
+            {
+                var form = (System.Windows.Controls.Border)build.Invoke(view, new object?[] { "1", null, new[] { "Chị Lý" }, new Action<string>(_ => { }) })!;
+                var host = new Window
+                {
+                    Width = 346, SizeToContent = SizeToContent.Height,
+                    Background = (Brush)app.FindResource("PageBrush"), Content = new System.Windows.Controls.Border { Padding = new Thickness(18), Child = form }
+                };
+                ShotWindow(host, "conversation-name-a-voice");
+                host.Close();
+            }
+            else Console.WriteLine("skipped conversation-name-a-voice (view not found)");
+        }
         // The two menus, opened: what moved off the screen is still one click away.
         System.Windows.Controls.ContextMenu? OpenMenu(DependencyObject d)
         {

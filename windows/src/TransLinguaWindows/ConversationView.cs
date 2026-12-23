@@ -16,6 +16,7 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using TransLinguaWindows.Conversation;
@@ -105,6 +106,16 @@ public sealed class ConversationView : UserControl
     private Border? _empty;
     private ConversationEntry[] _rendered = Array.Empty<ConversationEntry>();
     private string _meetingId = "";
+    // The names the user gave the room's voices, by their number, as the transcript now shows them.
+    private IReadOnlyDictionary<string, string> _names = new Dictionary<string, string>();
+    private string _namesShown = "";
+    private Popup? _namePopup;
+    private static readonly Brush[] VoiceBrushes = VoicePalette.Inks.Select(hex =>
+    {
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+        brush.Freeze();
+        return (Brush)brush;
+    }).ToArray();
     private string _localNotice = "";
     private int _dirty = 1;
     private bool _syncing;
@@ -695,8 +706,21 @@ public sealed class ConversationView : UserControl
             _meetingId = state.Meeting.Id;
             _following = true;
             _newLines.Visibility = Visibility.Collapsed;
+            CloseNameForm();
         }
-        if (_empty != null && state.Entries.SequenceEqual(_rendered))
+        // A voice was named (or its name taken back): every sentence of it is written again.
+        string names = state.Meeting.SpeakerNames == null ? "" :
+            string.Join("\n", state.Meeting.SpeakerNames.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Key + "=" + pair.Value));
+        if (names != _namesShown)
+        {
+            _namesShown = names;
+            _names = state.Meeting.SpeakerNames ?? new Dictionary<string, string>();
+            foreach (TranscriptCard card in _cards.Values) _entries.Children.Remove(card.Root);
+            _cards.Clear();
+            _rendered = Array.Empty<ConversationEntry>();
+            if (_empty != null && state.Entries.Count == 0) return;
+        }
+        else if (_empty != null && state.Entries.SequenceEqual(_rendered))
             return;
         _rendered = state.Entries.ToArray();
         ConversationEntry[] visible = _rendered.Where(entry => entry.Mine || entry.State != ConversationEntryState.Recognizing).ToArray();
@@ -775,13 +799,33 @@ public sealed class ConversationView : UserControl
         DockPanel.SetDock(time, Dock.Right);
         meta.Children.Add(time);
         string language = ConversationLanguage.DisplayName(entry.Language);
-        string who = entry.Mine ? "Tôi" : string.IsNullOrEmpty(entry.Speaker) ? language : $"Người {entry.Speaker} · {language}";
+        // A voice Soniox told apart: the name the user gave it, or its number in this meeting.
+        bool told = !entry.Mine && !string.IsNullOrEmpty(entry.Speaker);
+        string? name = told && _names.TryGetValue(entry.Speaker!, out string? given) ? given : null;
+        string who = entry.Mine ? "Tôi" : !told ? language : $"{name ?? "Người " + entry.Speaker} · {language}";
         // Still being said: shown as it is heard, lighter, until the sentence ends and its translation is made.
         bool hearing = entry.State == ConversationEntryState.Preview;
         if (hearing)
             who += " · đang nghe";
-        // Who speaks, in their colour and in words: the user in the brand's green, the partners in terracotta.
-        meta.Children.Add(new TextBlock { Text = who, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = BrushFor(entry.Mine ? "AccentBrush" : "PartnerBrush") });
+        // Who speaks, in their colour and in words: the user in the brand's green; a voice told apart in its own
+        // colour, the same wherever it speaks, and a click on it names it; any other partner in terracotta.
+        Brush ink = entry.Mine ? BrushFor("AccentBrush")
+            : VoicePalette.Index(entry.Speaker, _names) is int voice ? VoiceBrushes[voice] : BrushFor("PartnerBrush");
+        if (told)
+        {
+            string number = entry.Speaker!;
+            var label = new Button
+            {
+                Style = (Style)FindResource("QuietButton"), Content = who, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = ink,
+                MinHeight = 0, Padding = new Thickness(6, 2, 6, 2), Margin = new Thickness(-6, -2, 0, -2),
+                HorizontalAlignment = HorizontalAlignment.Left, ToolTip = "Bấm để đặt tên cho người nói này"
+            };
+            AutomationProperties.SetHelpText(label, "Đặt tên cho người nói này");
+            label.Click += (_, _) => OpenNameForm(label, number);
+            meta.Children.Add(label);
+        }
+        else
+            meta.Children.Add(new TextBlock { Text = who, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = ink });
         content.Children.Add(meta);
 
         string translation = entry.Translation;
@@ -835,6 +879,109 @@ public sealed class ConversationView : UserControl
         if (menu.Items.Count > 0)
             item.ContextMenu = menu;
         return item;
+    }
+
+    // Who a voice is, asked beside its name: typed, or a name already given (the same person heard again under a
+    // new number), or the name taken back. Enter saves, Esc and a click elsewhere leave it as it was.
+    private void OpenNameForm(FrameworkElement anchor, string number)
+    {
+        CloseNameForm();
+        string? current = _names.TryGetValue(number, out string? given) ? given : null;
+        string[] others = _names.Values.Where(name => name != current).Distinct(StringComparer.Ordinal)
+            .OrderBy(name => name, StringComparer.CurrentCulture).ToArray();
+        var popup = new Popup
+        {
+            AllowsTransparency = true, StaysOpen = false, PopupAnimation = PopupAnimation.Fade,
+            // Beside the name, but held by the transcript: the sentence's own card is built again as it changes.
+            PlacementTarget = _transcript, Placement = PlacementMode.Relative
+        };
+        Point at = anchor.TranslatePoint(new Point(-6, anchor.ActualHeight + 2), _transcript);
+        popup.HorizontalOffset = at.X;
+        popup.VerticalOffset = at.Y;
+        Border form = BuildNameForm(number, current, others, name =>
+        {
+            popup.IsOpen = false;
+            _model.NameSpeaker(number, name);
+        });
+        // Room for the shadow around the sheet.
+        form.Margin = new Thickness(10, 4, 10, 14);
+        form.Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 4, Direction = 270, Opacity = 0.16, Color = Colors.Black };
+        popup.Child = form;
+        popup.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key != Key.Escape) return;
+            args.Handled = true;
+            popup.IsOpen = false;
+        };
+        popup.Opened += (_, _) =>
+        {
+            if (form.Tag is TextBox box)
+            {
+                box.Focus();
+                box.SelectAll();
+            }
+        };
+        popup.Closed += (_, _) => { if (ReferenceEquals(_namePopup, popup)) _namePopup = null; };
+        _namePopup = popup;
+        popup.IsOpen = true;
+    }
+
+    private void CloseNameForm()
+    {
+        if (_namePopup != null) _namePopup.IsOpen = false;
+        _namePopup = null;
+    }
+
+    // The form itself (its Tag is the name box, to put the caret in).
+    internal Border BuildNameForm(string number, string? current, IReadOnlyList<string> others, Action<string> save)
+    {
+        var content = new StackPanel { Width = 264 };
+        content.Children.Add(new TextBlock { Text = $"Người {number} là ai?", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = BrushFor("InkBrush") });
+        var box = new TextBox { Text = current ?? "", MaxLength = 24, FontSize = 14, Margin = new Thickness(0, 10, 0, 0) };
+        AutomationProperties.SetName(box, $"Tên của Người {number}");
+        box.KeyDown += (_, args) =>
+        {
+            if (args.Key != Key.Enter) return;
+            args.Handled = true;
+            save(box.Text);
+        };
+        content.Children.Add(box);
+        if (others.Count > 0)
+        {
+            TextBlock again = Small("Hoặc là người đã có tên");
+            again.Margin = new Thickness(0, 10, 0, 4);
+            content.Children.Add(again);
+            var known = new WrapPanel();
+            foreach (string other in others)
+            {
+                var pick = new Button { Content = other, FontSize = 12, MinHeight = 28, Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 6, 6) };
+                pick.Click += (_, _) => save(other);
+                known.Children.Add(pick);
+            }
+            content.Children.Add(known);
+        }
+        var row = new DockPanel { Margin = new Thickness(0, 12, 0, 0), LastChildFill = false };
+        var keep = new Button { Style = (Style)FindResource("AccentButton"), Content = "Lưu", MinWidth = 76, MinHeight = 32, Padding = new Thickness(14, 4, 14, 4) };
+        keep.Click += (_, _) => save(box.Text);
+        DockPanel.SetDock(keep, Dock.Right);
+        row.Children.Add(keep);
+        if (current != null)
+        {
+            var remove = new Button { Style = (Style)FindResource("QuietButton"), Content = "Bỏ tên", MinHeight = 32, Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(-8, 0, 0, 0) };
+            remove.Click += (_, _) => save("");
+            DockPanel.SetDock(remove, Dock.Left);
+            row.Children.Add(remove);
+        }
+        content.Children.Add(row);
+        TextBlock note = Small($"Ví dụ: Anh Vương. Tên hiện thay cho “Người {number}” trên màn hình, trong biên bản và giúp bản dịch xưng hô đúng.");
+        note.TextWrapping = TextWrapping.Wrap;
+        note.Margin = new Thickness(0, 10, 0, 0);
+        content.Children.Add(note);
+        return new Border
+        {
+            Background = BrushFor("CardBrush"), BorderBrush = BrushFor("LineBrush"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10), Padding = new Thickness(14), Child = content, Tag = box
+        };
     }
 
     private void EntryAction(Panel buttons, ContextMenu menu, string text, Action action)

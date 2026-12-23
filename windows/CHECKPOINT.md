@@ -1,3 +1,27 @@
+# Windows 1.18.0 — Hội thoại: mỗi người nói một số, một màu, đặt được tên — 24/12/2026
+
+Cùng tính năng với iPhone/Android (commit `8ca7727`, đã gộp vào nhánh này) và Mac 1.5.0; chỉ áp dụng khi nghe bằng Soniox.
+
+- **Số của cuộc họp** (`Conversation/Soniox.cs` `SpeakerRoster`, dùng trong `ConversationModel.Soniox.cs`): Soniox đánh
+  số giọng lại từ 1 ở mỗi phiên, nên sau khi rớt mạng hoặc bấm Nghe lại, "Người 1" có thể là người khác. Nay cuộc họp
+  giữ số riêng: một giọng giữ số suốt phiên của nó, giọng của phiên mới nhận số kế tiếp chưa ai dùng (một người có thể
+  có hai số, hai người không bao giờ chung một số). Lời của chính người dùng được lọc ra trước rồi mới đánh số. Mở lại
+  cuộc họp cũ thì đếm tiếp từ số lớn nhất đã có.
+- **Tên** (`Meeting.SpeakerNames`, `NameOf`, `Who`, `CleanName`; `ConversationModel.NameSpeaker`): người dùng đặt tên
+  cho một số; tên lưu cùng cuộc họp (khoá JSON `speakerNames`, như bản Swift), hiện trên màn hình và trong biên bản
+  ("Anh Vương · 中文"). Tên được làm sạch (một dòng, bỏ `<>"&:→`, tối đa 24 ký tự) vì nó đi vào prompt. GPT nhận
+  "Người 2 (Anh Vương)" (`SpokenContext.SpeakerOf`) và được dặn "cùng tên là cùng một người"; lệnh tóm tắt cũng vậy.
+- **Màu và ô đặt tên** (`Conversation/VoicePalette.cs`, `ConversationView.cs` `BuildEntry`, `OpenNameForm`,
+  `BuildNameForm`): tám màu mực (cùng bảng với Mac, đều ≥ 4,5:1 trên nền trắng), màu đầu là cam đất của đối tác, không
+  dùng xanh ngọc của "Tôi" hay đỏ báo lỗi. Hai số cùng tên dùng chung màu của số nhỏ hơn. Bấm vào tên ở đầu câu mở một
+  ô nhỏ: gõ tên (Enter lưu, Esc bỏ), chọn lại một tên đã có, hoặc "Bỏ tên". Đổi tên thì các thẻ lời nói được vẽ lại.
+- **Kiểm tra**: core 312 (thêm số người nói, tên, màu), conversation 11 (thêm kịch bản nghe hai lượt: giọng lượt sau
+  nhận số 2, tên giữ nguyên, biên bản ghi tên), streaming 17. Ảnh `tools/preview` dưới Wine: `conversation-1-meeting`,
+  `conversation-2-wide`, `conversation-name-a-voice`. Chưa kiểm: bấm thật trên Windows (ô đặt tên là một Popup, ảnh xem
+  thử chỉ vẽ nội dung của nó), Soniox thật với nhiều người nói.
+
+---
+
 # Windows 1.17.0 + Mac 1.4.0: dịch sát chữ, dịch ngược song song, giao diện "Sương" — 23/12/2026
 
 - **Luật dịch** (`TranslationRules.CloseAndPrecise`, `AssistantClient`, `SpokenTranslator`; bản Swift: `Shared/Translator.swift`

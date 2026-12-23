@@ -20,9 +20,16 @@ public sealed record SpokenContext(string Speaker, IReadOnlyList<SpokenContext.L
 	/// <summary>One of the meeting's sentences before it; `Translation` empty when it has none (yet).</summary>
 	public sealed record Line(string Speaker, string Text, string Translation = "");
 
-	/// <summary>"User" (the app's user), "Người 2" (a participant Soniox told apart by voice), or "Participant".</summary>
-	public static string SpeakerOf(bool mine, string number) =>
-		mine ? "User" : string.IsNullOrEmpty(number) ? "Participant" : "Người " + number;
+	/// <summary>
+	/// "User" (the app's user), "Người 2" (a participant Soniox told apart by voice), or "Participant". `name`:
+	/// what the user calls that participant, when they said ("Người 2 (Anh Vương)").
+	/// </summary>
+	public static string SpeakerOf(bool mine, string? number, string? name = null)
+	{
+		if (mine) return "User";
+		if (string.IsNullOrEmpty(number)) return "Participant";
+		return string.IsNullOrEmpty(name) ? "Người " + number : $"Người {number} ({name})";
+	}
 }
 
 /// <summary>A translation of a spoken sentence, with what the request used (Hội thoại counts what it spends).</summary>
@@ -129,7 +136,8 @@ public static class SpokenPrompt
 			"full: in a negotiation, the repeat is the agreement.\n" +
 			"Several people may take part. <context> holds the meeting's latest sentences, oldest first: who said it " +
 			"(\"User\" is the Vietnamese user of this app; \"Người 1\", \"Người 2\"… are other participants told apart by voice, " +
-			"now and then wrongly; \"Participant\" when not told), what was said and, after \"→\", its translation as already " +
+			"now and then wrongly, with the name the user gave them in brackets when they have one: the same name is the " +
+			"same person; \"Participant\" when not told), what was said and, after \"→\", its translation as already " +
 			"shown. Use it to work out who and what \"he\", \"they\", \"this\", \"that price\" refer to, and translate names and " +
 			"terms the same way as before. The speaker attribute of <message> says who said it. In a meeting people speak " +
 			"to one another, not only to the user: choose forms of address from who speaks to whom.";
@@ -201,7 +209,8 @@ public static class SpokenPrompt
 	public const string SummaryInstructions =
 		"You write the minutes of a business meeting for a Vietnamese professional. The input is its transcript: each " +
 		"sentence with its time, who spoke (\"Tôi\" is the user, otherwise the language spoken, after \"Người 1\", \"Người 2\"… " +
-		"when the speakers were told apart, which may now and then be wrong), what was said (recognised " +
+		"or the name the user gave that person, when the speakers were told apart, which may now and then be wrong), " +
+		"what was said (recognised " +
 		"automatically, so it may hold recognition mistakes) and its translation. Write in Vietnamese, short and plain, " +
 		"under these headings: \"Nội dung chính\" (bullets), \"Đã thống nhất\" (decisions; numbers, prices, quantities and " +
 		"dates exactly as said), \"Việc cần làm\" (who does what, by when, when said), \"Còn bỏ ngỏ\" (open questions). " +

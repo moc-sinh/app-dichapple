@@ -49,6 +49,22 @@ static class ConversationPartsChecks
         meeting.Lines.Add(new Meeting.Line(meeting.Started, false, "zh", "价格十二美元", "Giá 12 đô", "vi", "2"));
         var roundTrip = Meeting.FromJson(meeting.ToJson());
         check(roundTrip != null && roundTrip.Lines.Count == 1 && roundTrip.Topic == meeting.Topic && roundTrip.Summary == meeting.Summary && roundTrip.Transcript.Contains("Người 2"), "conversation meeting: bilingual text, speaker, topic and summary survive JSON");
+        // The names the user gave the room's voices: kept with the meeting, shown in the minutes.
+        var named = new Meeting { SpeakerNames = new Dictionary<string, string> { ["2"] = "Anh Vương" } };
+        named.Lines.Add(new Meeting.Line(named.Started, false, "zh", "价格十二美元", "Giá 12 đô", "vi", "2"));
+        named.Lines.Add(new Meeting.Line(named.Started + 1000, false, "zh", "好的", "Được", "vi", "3"));
+        named.Lines.Add(new Meeting.Line(named.Started + 2000, true, "vi", "Vâng", "好", "zh"));
+        var namedBack = Meeting.FromJson(JsonNode.Parse(named.ToJson().ToJsonString())!.AsObject());
+        check(namedBack?.NameOf("2") == "Anh Vương" && namedBack.NameOf("3") == null && namedBack.NameOf(null) == null
+            && namedBack.Who(namedBack.Lines[0]).StartsWith("Anh Vương · ") && namedBack.Who(namedBack.Lines[1]).StartsWith("Người 3 · ") && namedBack.Who(namedBack.Lines[2]) == "Tôi"
+            && namedBack.Transcript.Contains("] Anh Vương · ") && namedBack.Transcript.Contains("] Người 3 · ") && namedBack.CopyDeep().NameOf("2") == "Anh Vương",
+            "conversation meeting: a voice's name is kept, copied and written in the minutes");
+        check(Meeting.CleanName("  Anh <Vương>\n\"Lý\": →&  ") == "Anh VươngLý" && Meeting.CleanName(new string('a', 40)).Length == 24 && Meeting.CleanName(null) == "",
+            "conversation meeting: a name is one short line without the characters of GPT's tags");
+        var edited = Meeting.FromJson(new JsonObject { ["id"] = "edited", ["started"] = named.Started,
+            ["speakerNames"] = new JsonObject { ["2"] = "Chị <Lý>", ["x"] = "ai đó", ["3"] = "  ", ["4"] = 5 } });
+        check(edited?.SpeakerNames?.Count == 1 && edited.NameOf("2") == "Chị Lý" && !named.CopyDeep().ToJson().ContainsKey("nothing")
+            && !new Meeting().ToJson().ContainsKey("speakerNames"), "conversation meeting: names in an edited file are cleaned, and none are written when there are none");
         string folder = Path.Combine(Path.GetTempPath(), "mstrans-parts-" + Guid.NewGuid().ToString("N"));
         var store = new MeetingStore(Path.Combine(folder, "Meetings"));
         store.Save(meeting); store.Flush();

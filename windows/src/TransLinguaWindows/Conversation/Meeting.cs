@@ -61,6 +61,36 @@ public sealed class Meeting
 	/// <summary>What it was about, as the user wrote it; null when not told.</summary>
 	public string? Topic { get; set; }
 
+	/// <summary>
+	/// The names the user gave the people Soniox told apart, by their number ("2": "Anh Vương"). Two numbers with
+	/// one name are one person (heard again after a pause under a new number).
+	/// </summary>
+	public Dictionary<string, string>? SpeakerNames { get; set; }
+
+	/// <summary>The name given to a speaker's number, or null.</summary>
+	public string? NameOf(string? speaker) =>
+		!string.IsNullOrEmpty(speaker) && SpeakerNames != null && SpeakerNames.TryGetValue(speaker, out string? name) && name.Length > 0 ? name : null;
+
+	/// <summary>"Tôi", or who spoke which language ("Anh Vương · 中文", "Người 2 · 中文").</summary>
+	public string Who(Line line) =>
+		!line.Mine && NameOf(line.Speaker) is string name ? $"{name} · {ConversationLanguage.DisplayName(line.Language)}" : line.Who;
+
+	/// <summary>A name as it is kept: one line, no characters that would break the tags GPT is given, short.</summary>
+	public static string CleanName(string? name)
+	{
+		var plain = new StringBuilder();
+		foreach (Rune rune in (name ?? "").EnumerateRunes())
+		{
+			int value = rune.Value;
+			bool newline = value is >= 0x0A and <= 0x0D or 0x85 or 0x2028 or 0x2029;
+			bool barred = rune.IsBmp && "<>\"&:→".Contains((char)value);
+			if (!newline && !barred) plain.Append(rune.ToString());
+		}
+		string trimmed = plain.ToString().Trim();
+		var info = new StringInfo(trimmed);
+		return info.LengthInTextElements <= 24 ? trimmed : info.SubstringByTextElements(0, 24);
+	}
+
 	public long Ended => Lines.Count > 0 ? Lines[^1].At : Started;
 
 	public static DateTime Local(long millis) => DateTimeOffset.FromUnixTimeMilliseconds(millis).LocalDateTime;
@@ -86,7 +116,7 @@ public sealed class Meeting
 			if (!string.IsNullOrEmpty(Topic)) text.Append($"Chủ đề: {Topic}\n");
 			foreach (Line line in Lines)
 			{
-				text.Append($"\n[{Local(line.At).ToString("HH:mm:ss", CultureInfo.InvariantCulture)}] {line.Who}: {line.Text}\n");
+				text.Append($"\n[{Local(line.At).ToString("HH:mm:ss", CultureInfo.InvariantCulture)}] {Who(line)}: {line.Text}\n");
 				if (line.Translation.Length > 0) text.Append($"  → {line.Translation}\n");
 			}
 			if (!string.IsNullOrEmpty(Summary)) text.Append($"\nTÓM TẮT\n{Summary}\n");
@@ -112,6 +142,7 @@ public sealed class Meeting
 		Summary = Summary,
 		Cost = Cost == null ? null : new CostMeter(Cost.Dollars),
 		Topic = Topic,
+		SpeakerNames = SpeakerNames == null ? null : new Dictionary<string, string>(SpeakerNames, StringComparer.Ordinal),
 	};
 
 	public JsonObject ToJson()
@@ -140,6 +171,12 @@ public sealed class Meeting
 			["cost"] = Cost == null ? null : JsonValue.Create(Cost.Dollars),
 		};
 		if (Topic != null) json["topic"] = Topic;
+		if (SpeakerNames is { Count: > 0 })
+		{
+			var names = new JsonObject();
+			foreach (KeyValuePair<string, string> pair in SpeakerNames.OrderBy(pair => pair.Key, StringComparer.Ordinal)) names[pair.Key] = pair.Value;
+			json["speakerNames"] = names;
+		}
 		return json;
 	}
 
@@ -163,6 +200,17 @@ public sealed class Meeting
 			}
 		}
 		double? cost = o["cost"] is JsonValue c && c.TryGetValue(out double dollars) ? dollars : null;
+		// A saved file can be edited: a name is kept only for a number, and only as CleanName leaves it.
+		Dictionary<string, string>? names = null;
+		if (o["speakerNames"] is JsonObject given)
+		{
+			foreach (KeyValuePair<string, JsonNode?> pair in given)
+			{
+				string name = CleanName(Str(pair.Value));
+				if (name.Length == 0 || pair.Key.Length == 0 || pair.Key.Length > 4 || !pair.Key.All(char.IsAsciiDigit)) continue;
+				(names ??= new Dictionary<string, string>(StringComparer.Ordinal))[pair.Key] = name;
+			}
+		}
 		return new Meeting
 		{
 			Id = id,
@@ -171,6 +219,7 @@ public sealed class Meeting
 			Summary = Str(o["summary"]),
 			Cost = cost == null ? null : new CostMeter(cost.Value),
 			Topic = Str(o["topic"]),
+			SpeakerNames = names,
 		};
 	}
 

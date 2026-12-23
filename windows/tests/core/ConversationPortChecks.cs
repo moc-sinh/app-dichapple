@@ -402,6 +402,38 @@ static class ConversationPortChecks
 		reach.Take(T(Token(" dự kiến thứ Tư tuần sau giao hàng.", translation: true)));
 		c(reach.Previews.FirstOrDefault()?.CoveredMs == 1900, $"reach: its last piece reaches its last word: {reach.Previews.FirstOrDefault()?.CoveredMs}");
 
+		// The meeting's own numbers for the room's voices (the phones' Tests/Conversation).
+		{
+			static SonioxToken Said(string text, string speaker, bool final = true) => new SonioxToken(text, final, false, "zh", speaker);
+			static string Numbers(List<SonioxToken> tokens) => string.Join(",", tokens.Select(token => token.Speaker));
+			var roster = new SpeakerRoster();
+			// The user's own voice was Soniox's "1" and taken out before: the first partner kept is Người 1.
+			c(Numbers(roster.Number(T(Said("你好", "2"), Said("好", "3", final: false)))) == "1,2", "roster: numbered as they are first heard; a guess shows under the number it would get");
+			c(roster.Count == 1, "roster: a guess takes no number");
+			c(Numbers(roster.Number(T(Said("好的", "5"), Said("", "")))) == "2,", "roster: the guess was taken back: no gap");
+			c(Numbers(roster.Number(T(Said("嗯", "3", final: false), Said("对", "4", final: false), Said("是", "2")))) == "3,4,1", "roster: two guessed voices at once are not one; a known voice keeps its number");
+			c(roster.Number(T(new SonioxToken("Vâng", true, true, "vi", "5")))[0].Speaker == "2", "roster: the translation carries its speaker's number");
+			roster.NewSession();
+			c(Numbers(roster.Number(T(Said("我们", "1"), Said("可以", "2"), Said("吗", "1")))) == "3,4,3", "roster: a new session numbers its voices anew: none takes a number someone had");
+			c(new SpeakerRoster(6).Number(T(Said("好", "1")))[0].Speaker == "7", "roster: a meeting taken up again goes on from its last number");
+			c(SpokenContext.SpeakerOf(false, "2", "Anh Vương") == "Người 2 (Anh Vương)" && SpokenContext.SpeakerOf(false, "2") == "Người 2"
+				&& SpokenContext.SpeakerOf(true, "2", "x") == "User" && SpokenContext.SpeakerOf(false, "", "x") == "Participant", "roster: who GPT is told spoke, with the user's name for them");
+			// A colour for each voice told apart; a person named again under a new number keeps theirs.
+			var two = new Dictionary<string, string> { ["2"] = "Chị Lý", ["4"] = "Chị Lý" };
+			c(VoicePalette.Index("1") == 0 && VoicePalette.Index("2") == 1 && VoicePalette.Index("9") == 0 && VoicePalette.Index("") == null
+				&& VoicePalette.Index(null) == null && VoicePalette.Index("x") == null && VoicePalette.Index("0") == null, "voices: a colour for each voice told apart, none for the others");
+			c(VoicePalette.Index("4", two) == 1 && VoicePalette.Index("4", new Dictionary<string, string> { ["2"] = "Chị Lý" }) == 3 && VoicePalette.Index("2", two) == 1,
+				"voices: a person named again under a new number keeps their colour");
+			static double Luminance(string hex)
+			{
+				static double Channel(int value) { double c = value / 255.0; return c <= 0.03928 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4); }
+				int rgb = Convert.ToInt32(hex.TrimStart('#'), 16);
+				return 0.2126 * Channel((rgb >> 16) & 255) + 0.7152 * Channel((rgb >> 8) & 255) + 0.0722 * Channel(rgb & 255);
+			}
+			c(VoicePalette.Inks.Count == 8 && VoicePalette.Inks.Distinct().Count() == 8 && VoicePalette.Inks.All(ink => 1.05 / (Luminance(ink) + 0.05) >= 4.5),
+				"voices: every ink reads at 4.5:1 or better on white");
+			c(SpokenPrompt.Spoken("Vietnamese").Contains("the same name is the same person") && SpokenPrompt.SummaryInstructions.Contains("or the name the user gave that person"), "roster: GPT is told what the names mean");
+		}
 		var voices = new MyVoiceFilter();
 		static SonioxToken Voiced(string text, string speaker, string language, double at) =>
 			new(text, true, false, language, speaker, (int)(at * 1000), (int)(at * 1000) + 300);

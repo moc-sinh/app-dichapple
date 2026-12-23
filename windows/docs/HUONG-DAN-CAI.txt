@@ -57,6 +57,10 @@ Giới hạn của bản Hội thoại thử nghiệm
 ------------------------------------
 - Chữ Dịch liền có thể hiện khi đang nói; để tránh loa vọng vào micrô, máy phát bản dịch sau từng
   lượt nói. Bản này chưa có khử vọng âm thanh để vừa nghe vừa phát đồng thời như cuộc gọi chuyên dụng.
-- Soniox đánh số giọng trong từng lượt nghe. Cùng số ở hai lượt không chứng minh là cùng một người;
-  không dùng nhãn này để xác nhận danh tính hay trách nhiệm trong biên bản.
+- Soniox phân biệt giọng trong từng lượt nghe. Trong một cuộc họp, mỗi giọng có một số và một màu
+  riêng. Bấm vào tên ("Người 2") ở đầu câu để đặt tên cho người đó; tên hiện trên màn hình, trong
+  biên bản và giúp bản dịch xưng hô đúng. Nghe lại sau khi dừng, giọng nghe được nhận số kế tiếp
+  (không dùng lại số cũ), nên một người có thể có hai số: đặt cùng một tên là cùng một người.
+  Việc phân biệt giọng đôi khi nhầm; không dùng nhãn này để xác nhận danh tính hay trách nhiệm
+  trong biên bản.
 - Ước tính chi phí chưa đối chiếu hóa đơn; phụ đề gốc của Dịch liền và giọng Google có thể có phí riêng.

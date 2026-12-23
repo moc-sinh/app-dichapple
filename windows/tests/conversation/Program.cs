@@ -20,6 +20,7 @@ var tests = new (string Name, Func<Task> Run)[]
 	("Soniox: stop before first PCM does not submit an empty recording", Meetings.SonioxEmpty),
 	("Soniox: the room's sentence with its translation; stopping settles the last words", Meetings.SonioxMeeting),
 	("Soniox alone: four speakers over 24 turns, late translations and a complete stop drain", Meetings.SonioxFourSpeakers),
+	("Soniox: a voice keeps the meeting's own number when listening starts again, and the name the user gives it", Meetings.SonioxVoicesKeepNumbers),
 	("Tiếng máy tính: a call is heard while the computer reads; the user's turn is the microphone's, and needs one", Meetings.ComputerSound),
 	("Tiếng máy tính, Dịch liền: the live voice plays as it comes; the user's words wait for the end of the turn", Meetings.ComputerSoundLive),
 };
@@ -192,6 +193,63 @@ static class Meetings
 		room.Feed("""{"tokens":[],"finished":true}""");
 		room.FeedClose();
 		await meeting.Until(s => !s.Settling, "nothing left settling");
+	}
+
+	public static async Task SonioxVoicesKeepNumbers()
+	{
+		using var meeting = new Harness(soniox: true);
+		meeting.Set(o => o with { Engine = ConversationEngine.Soniox, PartnerCode = "zh" });
+		static string Sentence(string text, string speaker, string translation) => System.Text.Json.JsonSerializer.Serialize(new
+		{
+			tokens = new object[]
+			{
+				new { text, is_final = true, language = "zh", speaker, start_ms = 0, end_ms = 900 },
+				new { text = translation, is_final = true, language = "vi", translation_status = "translation" },
+				new { text = "<end>", is_final = true },
+			},
+			final_audio_proc_ms = 1000,
+			total_audio_proc_ms = 1000,
+		});
+		async Task<ScriptSocket> Listen(ScriptSocket? before)
+		{
+			Check(await meeting.Start(), "started: " + meeting.State.Problem);
+			ScriptSocket? room = null;
+			await Until(() => (room = meeting.Sockets.LastOrDefault(s => s != before && s.Sent.Count > 0 && s.Sent[0].Contains("enable_speaker_diarization"))) != null, "the room's session opened");
+			meeting.Audio.Feed(new Sound().Speech(1.0));
+			await Until(() => room!.BinaryCount > 0, "the room's sound sent");
+			return room!;
+		}
+		async Task StopListening(ScriptSocket room)
+		{
+			meeting.Do(m => m.Stop());
+			await Until(() => room.Sent.Contains(""), "the last of the sound settled");
+			room.Feed("""{"tokens":[],"finished":true}""");
+			room.FeedClose();
+			await meeting.Until(s => !s.Settling && !s.Running, "stopped, nothing left settling");
+		}
+
+		ScriptSocket first = await Listen(null);
+		// Soniox's own number is not the meeting's: the first voice kept is Người 1, whatever Soniox called it.
+		first.Feed(Sentence(Question, "2", "Giá này là bao nhiêu?"));
+		var state = await meeting.Until(s => s.Entries.Any(e => e.Text == Question && e.State == ConversationEntryState.Done), "the first voice's sentence done");
+		Check(state.Entries.Single(e => e.Text == Question).Speaker == "1", "the first voice heard is Người 1: " + state.Entries.Single(e => e.Text == Question).Speaker);
+		await StopListening(first);
+
+		meeting.Do(m => m.NameSpeaker("1", "  Anh <Vương>\n"));
+		state = meeting.State;
+		Check(state.Meeting.NameOf("1") == "Anh Vương" && state.Meeting.Transcript.Contains("] Anh Vương · "), "the name the user gave is kept clean and written in the minutes: " + state.Meeting.NameOf("1"));
+
+		// Listening again: Soniox starts from "1" again, for someone else. The meeting does not.
+		ScriptSocket second = await Listen(first);
+		second.Feed(Sentence("可以的。", "1", "Được."));
+		state = await meeting.Until(s => s.Entries.Any(e => e.Text == "可以的。" && e.State == ConversationEntryState.Done), "the second voice's sentence done");
+		Check(state.Entries.Single(e => e.Text == "可以的。").Speaker == "2", "a voice of a new session never takes a number someone had: " + state.Entries.Single(e => e.Text == "可以的。").Speaker);
+		Check(state.Entries.Single(e => e.Text == Question).Speaker == "1" && state.Meeting.NameOf("1") == "Anh Vương", "the first voice keeps its number and its name");
+		await StopListening(second);
+		Check(meeting.State.Meeting.Lines.Any(l => l.Text == "可以的。" && l.Speaker == "2"), "the minutes keep the meeting's own number");
+
+		meeting.Do(m => m.NameSpeaker("1", ""));
+		Check(meeting.State.Meeting.SpeakerNames == null, "an empty name takes it back");
 	}
 
 	public static async Task SonioxFourSpeakers()

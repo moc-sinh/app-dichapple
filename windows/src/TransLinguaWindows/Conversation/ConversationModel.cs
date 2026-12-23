@@ -1023,6 +1023,9 @@ public sealed partial class ConversationModel : IDisposable
 		return detected == null ? "en" : ConversationLanguage.FromChatCode(detected);
 	}
 
+	/// <summary>Who GPT is told said a sentence, with the name the user gave that voice.</summary>
+	private string Who(Entry entry) => SpokenContext.SpeakerOf(entry.Mine, entry.Speaker, _meeting.NameOf(entry.Speaker));
+
 	/// <summary>
 	/// What `entry` is translated with: who said it, the meeting's latest sentences before it (those still
 	/// being translated too: several are at once) with who said them and their translations once done
@@ -1031,10 +1034,9 @@ public sealed partial class ConversationModel : IDisposable
 	private SpokenContext SpokenContextOf(Entry entry)
 	{
 		List<SpokenContext.Line> lines = _entries.Where(it => it.At < entry.At && it.Text.Length > 0).TakeLast(ContextLines)
-			.Select(it => new SpokenContext.Line(SpokenContext.SpeakerOf(it.Mine, it.Speaker), it.Text,
-				it.State == ConversationEntryState.Done ? it.Translation : ""))
+			.Select(it => new SpokenContext.Line(Who(it), it.Text, it.State == ConversationEntryState.Done ? it.Translation : ""))
 			.ToList();
-		return new SpokenContext(SpokenContext.SpeakerOf(entry.Mine, entry.Speaker), lines, Topic, TradeOn ? Trade.Prompt : "");
+		return new SpokenContext(Who(entry), lines, Topic, TradeOn ? Trade.Prompt : "");
 	}
 
 	/// <summary>
@@ -1197,9 +1199,28 @@ public sealed partial class ConversationModel : IDisposable
 		Notify();
 	}
 
+	/// <summary>
+	/// The user says who a voice is ("Người 2" is anh Vương), for the screen, the minutes and GPT's forms of
+	/// address; an empty name takes it back. The same name on two numbers: one person.
+	/// </summary>
+	public void NameSpeaker(string number, string name)
+	{
+		if (_disposed || string.IsNullOrEmpty(number)) return;
+		string clean = Meeting.CleanName(name);
+		Dictionary<string, string> names = _meeting.SpeakerNames ?? new Dictionary<string, string>(StringComparer.Ordinal);
+		if (clean.Length == 0) names.Remove(number);
+		else names[number] = clean;
+		_meeting.SpeakerNames = names.Count == 0 ? null : names;
+		if (_meeting.Lines.Count > 0) _store.Save(_meeting);
+		Log(null, clean.Length == 0 ? $"Bỏ tên Người {number}" : $"Đặt tên cho Người {number}");
+		Notify();
+	}
+
 	private void Load(Meeting meeting)
 	{
 		_meeting = meeting;
+		// Another meeting: its voices are numbered from its own last number (openSoniox counts them).
+		_roster = new SpeakerRoster();
 		_entries.Clear();
 		_heardTimes.Clear();
 		foreach (Ahead state in _ahead.Values.ToList()) state.Job?.Cancel();

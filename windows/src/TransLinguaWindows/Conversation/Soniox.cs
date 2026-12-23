@@ -834,6 +834,68 @@ public sealed class MyVoiceFilter
 }
 
 /// <summary>
+/// Who is who in a meeting, over all of its Soniox sessions (as on the phones). Soniox numbers the voices of each
+/// session from 1 again, so after a dropped connection or a pause its "1" may be someone else, and two people
+/// came out under one number. The meeting keeps numbers of its own instead: a voice keeps its number for as long
+/// as its session lasts, and a voice of a new session gets the next number nobody has had, never one already
+/// given (the same person heard again after a pause may get a second number, which the user can give the first
+/// one's name; two people never share one).
+/// </summary>
+public sealed class SpeakerRoster
+{
+	/// <summary>Soniox's number in the session now open → the meeting's.</summary>
+	private readonly Dictionary<string, string> _session = new(StringComparer.Ordinal);
+
+	/// <summary>`count`: the voices a meeting taken up again already has.</summary>
+	public SpeakerRoster(int count = 0)
+	{
+		Count = Math.Max(0, count);
+	}
+
+	/// <summary>How many voices the meeting has numbered so far.</summary>
+	public int Count { get; private set; }
+
+	/// <summary>The room's session was opened again: Soniox numbers its speakers anew.</summary>
+	public void NewSession() => _session.Clear();
+
+	/// <summary>
+	/// One message's tokens, with the meeting's numbers in place of the session's. Only a settled word gives a
+	/// new voice its number: a guess Soniox takes back (it now and then gives a word to a voice that was never
+	/// there) leaves no gap, and shows under the number it would get.
+	/// </summary>
+	public List<SonioxToken> Number(IReadOnlyList<SonioxToken> tokens)
+	{
+		foreach (SonioxToken token in tokens)
+		{
+			if (!token.IsFinal || token.Speaker.Length == 0 || _session.ContainsKey(token.Speaker)) continue;
+			Count += 1;
+			_session[token.Speaker] = Count.ToString(CultureInfo.InvariantCulture);
+		}
+		Dictionary<string, string>? guessed = null;
+		var numbered = new List<SonioxToken>(tokens.Count);
+		foreach (SonioxToken token in tokens)
+		{
+			if (token.Speaker.Length == 0)
+			{
+				numbered.Add(token);
+				continue;
+			}
+			if (!_session.TryGetValue(token.Speaker, out string? number))
+			{
+				guessed ??= new Dictionary<string, string>(StringComparer.Ordinal);
+				if (!guessed.TryGetValue(token.Speaker, out number))
+				{
+					number = (Count + guessed.Count + 1).ToString(CultureInfo.InvariantCulture);
+					guessed[token.Speaker] = number;
+				}
+			}
+			numbered.Add(number == token.Speaker ? token : token with { Speaker = number });
+		}
+		return numbered;
+	}
+}
+
+/// <summary>
 /// One Soniox session: sound goes in, and what was said comes back as text with its translation into one
 /// language, word by word while the speaker is still talking. Used on the meeting's thread only.
 /// </summary>

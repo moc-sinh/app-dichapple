@@ -32,6 +32,8 @@ public sealed partial class ConversationModel
 	private SonioxSession? _sonioxToPartner;
 	/// <summary>The user's voice taken out of what the room's Soniox session hears in their turns.</summary>
 	private MyVoiceFilter _myVoice = new();
+	/// <summary>The meeting's own numbers for the room's voices, kept over every Soniox session of it.</summary>
+	private SpeakerRoster _roster = new();
 	/// <summary>
 	/// The sound lately sent to each side's Soniox session (true: the others'), and where in it each
 	/// session's sound begins: a session that drops is followed by one sent again what the first had not
@@ -261,6 +263,11 @@ public sealed partial class ConversationModel
 		_origins.Clear();
 		_replayFrom.Clear();
 		_myVoice = new MyVoiceFilter();
+		// Listening again in the same meeting: its people keep their numbers, new voices get the next.
+		int numbered = _meeting.Lines.Select(line => line.Speaker).Concat(_entries.Select(entry => (string?)entry.Speaker))
+			.Select(speaker => int.TryParse(speaker, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int number) ? number : 0)
+			.DefaultIfEmpty(0).Max();
+		_roster = new SpeakerRoster(Math.Max(_roster.Count, numbered));
 		_sonioxLags = new SonioxLags(Now());
 		_sonioxToVietnamese = MakeSoniox(Vi);
 		// Start the other stream only on the first push-to-talk turn.
@@ -286,8 +293,12 @@ public sealed partial class ConversationModel
 		session.OnEvent = sonioxEvent => Soniox(sonioxEvent, session);
 		_sonioxSent[room] = 0.0;
 		_sonioxSentAt.Remove(room);
-		// Soniox numbers a new session's speakers anew.
-		if (room) _myVoice.NewSession();
+		// Soniox numbers a new session's speakers anew: the meeting's own numbers go on from the last.
+		if (room)
+		{
+			_myVoice.NewSession();
+			_roster.NewSession();
+		}
 		session.Open();
 		// Opened again after a drop: sent at once what the one before had not settled, and what was said meanwhile.
 		SoundTrail? trail = Trail(room);
@@ -389,7 +400,8 @@ public sealed partial class ConversationModel
 		// Nothing new, nothing guessed to take back.
 		if (tokens.Count == 0 && known?.ShowsGuess != true) return;
 		SonioxTranscript transcript = known ?? (_transcripts[fromOthers] = NewTranscript(session.Target));
-		IReadOnlyList<SonioxToken> heard = fromOthers ? _myVoice.Filter(tokens, Origin(true)) : tokens;
+		// The user's own words out first, so only the others' voices are numbered.
+		IReadOnlyList<SonioxToken> heard = fromOthers ? _roster.Number(_myVoice.Filter(tokens, Origin(true))) : tokens;
 		List<SonioxTranscript.Sentence> finished = transcript.Take(heard);
 		// How far the words Soniox settled are behind the sound sent to it.
 		double? lag = transcript.SettledEnd is double settled ? Sent(fromOthers) - settled : null;
