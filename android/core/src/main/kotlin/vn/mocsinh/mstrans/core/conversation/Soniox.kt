@@ -704,6 +704,46 @@ class SonioxTranscript(
 }
 
 /**
+ * Who is who in a meeting, over all of its Soniox sessions. Soniox numbers the voices of each session
+ * from 1 again, so after a dropped connection or a pause its "1" may be someone else, and two people
+ * came out under one number. The meeting keeps numbers of its own instead: a voice keeps its number for
+ * as long as its session lasts, and a voice of a new session gets the next number nobody has had, never
+ * one already given (the same person heard again after a pause may get a second number, which the user
+ * can give the first one's name; two people never share one).
+ *
+ * `count`: how many voices the meeting has numbered so far (a meeting taken up again goes on from it).
+ */
+class SpeakerRoster(count: Int = 0) {
+    /** Soniox's number in the session now open → the meeting's. */
+    private val session = HashMap<String, String>()
+    var count = count
+        private set
+
+    /** The room's session was opened again: Soniox numbers its speakers anew. */
+    fun newSession() = session.clear()
+
+    /**
+     * One message's tokens, with the meeting's numbers in place of the session's. Only a settled word
+     * gives a new voice its number: a guess Soniox takes back (it now and then gives a word to a voice
+     * that was never there) leaves no gap, and shows under the number it would get.
+     */
+    fun number(tokens: List<SonioxToken>): List<SonioxToken> {
+        for (token in tokens) {
+            if (token.isFinal && token.speaker.isNotEmpty() && token.speaker !in session) {
+                count += 1
+                session[token.speaker] = count.toString()
+            }
+        }
+        val guessed = LinkedHashMap<String, String>()
+        return tokens.map { token ->
+            if (token.speaker.isEmpty()) return@map token
+            val number = session[token.speaker] ?: guessed.getOrPut(token.speaker) { (count + guessed.size + 1).toString() }
+            if (number == token.speaker) token else token.copy(speaker = number)
+        }
+    }
+}
+
+/**
  * The user's own voice in what the room's Soniox session hears. The room is listened to during the
  * user's turns (Tôi nói) too, so a partner who answers meanwhile, or finishes a sentence as the button
  * goes down, is not lost; the user's words, which their own session translates, are taken out. In a turn

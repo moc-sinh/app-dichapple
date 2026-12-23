@@ -405,6 +405,8 @@ final class ConversationModel {
     @ObservationIgnored private var mineTailUntil = Date.distantPast
     /// The user's voice taken out of what the room's Soniox session hears in their turns.
     @ObservationIgnored private var myVoice = MyVoiceFilter()
+    /// The meeting's own numbers for the room's voices, kept over every Soniox session of it.
+    @ObservationIgnored private var roster = SpeakerRoster()
     @ObservationIgnored private var liveRetries = 0
     @ObservationIgnored private var sonioxToVietnamese: SonioxSession?
     @ObservationIgnored private var sonioxToPartner: SonioxSession?
@@ -539,8 +541,9 @@ final class ConversationModel {
     /// for many seconds): the first answer is taken. Luna answers a sentence in about a second.
     private static let lunaPatience = 2.5
     private static let solPatience = 5.0
-    /// The meeting's latest sentences GPT gets with each one.
-    private static let contextLines = 8
+    /// The meeting's latest sentences GPT gets with each one: enough for a meeting of four people
+    /// and more to still hold each one's last words (who "he" and "that price" are).
+    private static let contextLines = 12
     /// How long the sound after the button goes up is still the user's turn.
     private static let mineTail = 0.35
     /// A Soniox sentence paused without a full stop ends once its speaker has said nothing more for
@@ -856,6 +859,7 @@ final class ConversationModel {
         saveMeeting(meeting)
         meeting = Meeting()
         meeting.topic = topic.isEmpty ? nil : topic
+        roster = SpeakerRoster()
         entries = []
         heardTimes = [:]
         for state in ahead.values { state.task?.cancel() }
@@ -1117,13 +1121,28 @@ final class ConversationModel {
     /// still being translated too: several are at once) with who said them and their translations
     /// once done (names and terms stay the same from one sentence to the next), and the topic.
     private func spokenContext(for entry: Entry) -> SpokenContext {
-        let lines = entries.filter { $0.at < entry.at && !$0.text.isEmpty }.suffix(Self.contextLines).map {
-            SpokenContext.Line(speaker: SpokenContext.speaker(mine: $0.mine, number: $0.speaker), text: $0.text,
-                               translation: $0.state == .done ? $0.translation : "")
+        func who(_ entry: Entry) -> String {
+            SpokenContext.speaker(mine: entry.mine, number: entry.speaker, name: meeting.name(ofSpeaker: entry.speaker) ?? "")
         }
-        return SpokenContext(speaker: SpokenContext.speaker(mine: entry.mine, number: entry.speaker), lines: Array(lines),
-                             topic: topic, domain: trade ? Trade.prompt : "")
+        let lines = entries.filter { $0.at < entry.at && !$0.text.isEmpty }.suffix(Self.contextLines).map {
+            SpokenContext.Line(speaker: who($0), text: $0.text, translation: $0.state == .done ? $0.translation : "")
+        }
+        return SpokenContext(speaker: who(entry), lines: Array(lines), topic: topic, domain: trade ? Trade.prompt : "")
     }
+
+    /// The user says who a voice is ("Người 2" is anh Vương), for the screen, the minutes and GPT's
+    /// forms of address; an empty name takes it back. The same name on two numbers: one person.
+    func nameSpeaker(_ number: String, as name: String) {
+        guard !number.isEmpty else { return }
+        let name = Meeting.cleanName(name)
+        var names = meeting.speakerNames ?? [:]
+        names[number] = name.isEmpty ? nil : name
+        meeting.speakerNames = names.isEmpty ? nil : names
+        if !meeting.lines.isEmpty { saveMeeting(meeting) }
+    }
+
+    /// The names given so far, to pick one again for a voice heard under a new number.
+    var speakerNames: [String] { Array(Set((meeting.speakerNames ?? [:]).values)).sorted() }
 
     private enum GPTAnswer {
         case translated(Translation)
@@ -1885,6 +1904,9 @@ final class ConversationModel {
         origins = [:]
         replayFrom = [:]
         myVoice = MyVoiceFilter()
+        // Listening again in the same meeting: its people keep their numbers, new voices get the next.
+        let numbered = (meeting.lines.compactMap(\.speaker) + entries.map(\.speaker)).compactMap { Int($0) }.max() ?? 0
+        roster = SpeakerRoster(count: max(roster.count, numbered))
         sonioxLags = SonioxLags(since: Self.now)
         roomSpeechAt = .distantPast
         sonioxToVietnamese = makeSoniox(target: Language.vietnamese.code)
@@ -1910,8 +1932,11 @@ final class ConversationModel {
         }
         sonioxSent[room] = 0
         sonioxSentAt[room] = nil
-        // Soniox numbers a new session's speakers anew.
-        if room { myVoice.newSession() }
+        // Soniox numbers a new session's speakers anew: the meeting's own numbers go on from the last.
+        if room {
+            myVoice.newSession()
+            roster.newSession()
+        }
         session.open()
         // Opened again after a drop: sent at once what the one before had not settled, and what was
         // said meanwhile.
@@ -1970,7 +1995,8 @@ final class ConversationModel {
             // Nothing new, nothing guessed to take back.
             if tokens.isEmpty, transcripts[fromOthers]?.showsGuess != true { return }
             var transcript = transcripts[fromOthers] ?? newTranscript(target: session.target)
-            let heard = fromOthers ? myVoice.filter(tokens, origin: origins[true] ?? 0) : tokens
+            // The user's own words out first, so only the others' voices are numbered.
+            let heard = fromOthers ? roster.number(myVoice.filter(tokens, origin: origins[true] ?? 0)) : tokens
             let finished = transcript.take(heard)
             transcripts[fromOthers] = transcript
             // How far the words Soniox settled are behind the sound sent to it.
@@ -2480,7 +2506,8 @@ final class ConversationModel {
     private static let summaryInstructions = """
     You write the minutes of a business meeting for a Vietnamese professional. The input is its transcript: each \
     sentence with its time, who spoke ("Tôi" is the user, otherwise the language spoken, after "Người 1", "Người 2"… \
-    when the speakers were told apart, which may now and then be wrong), what was said (recognised \
+    or the name the user gave that person, when the speakers were told apart, which may now and then be wrong), \
+    what was said (recognised \
     automatically, so it may hold recognition mistakes) and its translation. Write in Vietnamese, short and plain, \
     under these headings: "Nội dung chính" (bullets), "Đã thống nhất" (decisions; numbers, prices, quantities and \
     dates exactly as said), "Việc cần làm" (who does what, by when, when said), "Còn bỏ ngỏ" (open questions). \
@@ -2497,13 +2524,18 @@ final class ConversationModel {
             (false, "zh", "好的，那我们下周一确认订单。", "Được, vậy thứ Hai tuần sau chúng tôi xác nhận đơn hàng.", "vi"),
         ]
         var at = Date().addingTimeInterval(-90)
+        // Two partners told apart, the second one named by the user: each in their own colour.
+        var voice = 0
         for (mine, language, text, translation, target) in lines {
+            if !mine { voice += 1 }
+            let speaker = mine ? "" : String(voice)
             entries.append(Entry(id: UUID(), at: at, mine: mine, language: language, text: text, translation: translation,
-                                 target: target, state: .done))
+                                 target: target, state: .done, speaker: speaker))
             meeting.lines.append(Meeting.Line(at: at, mine: mine, language: language, text: text, translation: translation,
-                                              target: target))
+                                              target: target, speaker: mine ? nil : speaker))
             at.addTimeInterval(25)
         }
+        meeting.speakerNames = ["2": "Chị Lý"]
         entries.append(Entry(id: UUID(), at: at, mine: false, language: "", text: "", translation: "", target: "vi",
                              state: .recognizing))
         detectedPartner = Language.named("zh")

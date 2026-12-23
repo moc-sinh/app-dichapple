@@ -813,6 +813,48 @@ struct MyVoiceFilter {
     }
 }
 
+/// Who is who in a meeting, over all of its Soniox sessions. Soniox numbers the voices of each
+/// session from 1 again, so after a dropped connection or a pause its "1" may be someone else, and
+/// two people came out under one number. The meeting keeps numbers of its own instead: a voice
+/// keeps its number for as long as its session lasts, and a voice of a new session gets the next
+/// number nobody has had, never one already given (the same person heard again after a pause may
+/// get a second number, which the user can give the first one's name; two people never share one).
+struct SpeakerRoster: Equatable {
+    /// Soniox's number in the session now open → the meeting's.
+    private var session: [String: String] = [:]
+    /// How many voices the meeting has numbered so far.
+    private(set) var count: Int
+
+    /// `count`: the voices a meeting taken up again already has.
+    init(count: Int = 0) { self.count = count }
+
+    /// The room's session was opened again: Soniox numbers its speakers anew.
+    mutating func newSession() { session = [:] }
+
+    /// One message's tokens, with the meeting's numbers in place of the session's. Only a settled
+    /// word gives a new voice its number: a guess Soniox takes back (it now and then gives a word to
+    /// a voice that was never there) leaves no gap, and shows under the number it would get.
+    mutating func number(_ tokens: [SonioxToken]) -> [SonioxToken] {
+        for token in tokens where token.isFinal && !token.speaker.isEmpty && session[token.speaker] == nil {
+            count += 1
+            session[token.speaker] = String(count)
+        }
+        var guessed: [String: String] = [:]
+        return tokens.map { token in
+            guard !token.speaker.isEmpty else { return token }
+            var token = token
+            if let known = session[token.speaker] {
+                token.speaker = known
+            } else {
+                let number = guessed[token.speaker] ?? String(count + guessed.count + 1)
+                guessed[token.speaker] = number
+                token.speaker = number
+            }
+            return token
+        }
+    }
+}
+
 /// One Soniox session: sound goes in, and what was said comes back as text with its translation
 /// into one language, word by word while the speaker is still talking. Two-way talk needs one per
 /// direction. Used on the main queue only: what the socket says is handled there too.
