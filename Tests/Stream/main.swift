@@ -110,11 +110,18 @@ expect(Prompt.schema(meaning: false, notes: true)["required"] as? [String] == [P
 
 let english = Prompt.outgoing(target: Language.named("en")!)
 for rule in ["thứ Sáu (thứ 6, T6) = Friday", "\"2tr5\" = 2,500,000", "chưa is \"not yet\"", "Anh gửi em báo giá nhé",
-             "15/12 = 15 December", "lít or xị = 100,000", "\"chưa chốt\" is not a refusal"] {
+             "15/12 = 15 December", "lít or xị = 100,000", "\"chưa chốt\" is not a refusal",
+             "Stay as close as possible to what the user typed", "IELTS band 9", "never a calque"] {
     expect(english.contains(rule), "outgoing prompt has: \(rule)")
 }
 expect(!english.contains("fill it first") && english.contains("no analysis or explanation"),
        "written translation relies on native reasoning without synthetic working notes")
+expect(!english.contains("Never translate word for word") && !english.contains("naturally write"),
+       "close to the user's words, not a free rewrite")
+expect(Prompt.incoming().contains("Stay as close as possible to what the partner wrote")
+       && Prompt.meeting().contains("Stay as close as possible to what the speaker said")
+       && Prompt.spoken(into: "English").contains("as close to their own words as speech allows"),
+       "the partner's message and speech: close and precise as well")
 expect(TranslationModel.luna.textReasoningEffort == "high" && TranslationModel.luna.reasoningEffort == "none",
        "high effort for text leaves realtime speech effort unchanged")
 let lao = Prompt.outgoing(target: Language.named("lo")!)
