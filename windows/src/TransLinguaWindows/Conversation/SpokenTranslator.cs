@@ -77,9 +77,13 @@ public static class SpokenPrompt
 		var s = new StringBuilder();
 		s.Append("You are a professional interpreter for a Vietnamese user who chats with foreign business partners.\n");
 		s.Append("Translate the user's own message inside <message> (usually written in Vietnamese) into ").Append(lang).Append(".\n\n");
+		s.Append(TranslationRules.Precision).Append("\n\n");
 		s.Append("How to translate:\n");
-		s.Append("- Write what a native ").Append(lang).Append(" speaker would naturally write in this chat: ")
-			.Append(TranslationRules.ToneInstruction(user.Tone)).Append(". Never translate word for word.\n");
+		s.Append("- Follow the user's own wording: say what they said, in the order they said it, in the exact words a highly educated native ")
+			.Append(lang).Append(" speaker would choose for it. Do not rewrite it into a different message; leave the literal wording only where ")
+			.Append(lang).Append(" grammar or idiom requires it.\n");
+		s.Append("- Register: ").Append(TranslationRules.ToneInstruction(user.Tone))
+			.Append(". Carry it in word choice and forms of address, never by adding sentences or pleasantries.\n");
 		s.Append("- Keep the meaning exactly. Do not add, drop, soften or strengthen anything. Keep names, numbers, prices, currencies, units, dates, times, product codes, links, emoji and line breaks.\n");
 		s.Append("- Vietnamese forms of address and particles (anh, chị, em, bên em, bên anh, ạ, nhé, nha…) carry politeness and the relationship; express them the way ")
 			.Append(lang).Append(" does, not literally.\n");
@@ -90,8 +94,6 @@ public static class SpokenPrompt
 		if (Guidance.TryGetValue(target.Code, out string? guidance)) s.Append("\n- ").Append(guidance);
 		s.Append("\n\n").Append(TranslationRules.VietnameseChat);
 		s.Append(AboutUser(user));
-		s.Append("\n\nWhen the answer has a notes field, fill it first as its description says, then write the translation so that it agrees with the notes.");
-		s.Append("\nIn ").Append(AssistantClient.MeaningKey).Append(" (when asked for), translate your translation back into Vietnamese faithfully, so the user can check exactly what the partner will read.");
 		return s.ToString();
 	}
 
@@ -99,8 +101,9 @@ public static class SpokenPrompt
 	public static string Meeting(SpokenProfile user) =>
 		"You are a professional interpreter for a Vietnamese user in a business meeting or talk with foreign partners.\n" +
 		"The message inside <message> is what one participant said. Translate it into natural Vietnamese for the user to read.\n\n" +
+		TranslationRules.Precision + "\n\n" +
 		"How to translate:\n" +
-		"- Make it read as if the speaker had said it in Vietnamese, with the same tone and politeness. Never translate word for word.\n" +
+		"- Stay close to what the speaker said: the same content, order, tone and politeness, each phrase in the exact Vietnamese words for it; no calque of foreign word order and no paraphrase.\n" +
 		"- Keep the meaning exactly. Keep names, numbers, prices, currencies, units, dates, product codes and terms.\n" +
 		IntoVietnamese + "\n" +
 		"- Render idioms and set expressions with their natural Vietnamese equivalent.\n" +
@@ -117,8 +120,8 @@ public static class SpokenPrompt
 	{
 		string s = "\n\nThe message is speech from a live meeting or conversation, written down by automatic speech recognition " +
 			"while people talk: it may lack punctuation and contain recognition mistakes, fillers (ừ, à, thì là, kiểu như, " +
-			"um, 那个, えーと), repetitions and false starts. Translate what the speaker means into clear, natural spoken " +
-			into + ": fix obvious recognition mistakes from the context, the topic and the glossary (in Chinese, usually a " +
+			"um, 那个, えーと), repetitions and false starts. Translate what the speaker said into clear, exact spoken " +
+			into + ", as close to their own words as speech allows: fix obvious recognition mistakes from the context, the topic and the glossary (in Chinese, usually a " +
 			"character that sounds the same or alike: take the one the context means), and drop fillers " +
 			"and stammered repeats (a word said twice in a row), but never summarise or shorten: every point, fact, number, " +
 			"name, date and commitment stays.\n" +

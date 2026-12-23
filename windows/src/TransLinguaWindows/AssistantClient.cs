@@ -208,6 +208,13 @@ public static class AssistantClient
 	// The meaning check's field (as on the phones). It comes after result, so a meaning written first checks nothing.
 	public const string MeaningKey = "translation_back_vi";
 
+	// The back-translation is shown beside the translation for the user to compare with what they wrote: it must
+	// be a mirror of the translation, never a copy of the original (a copy would hide every mistake).
+	public static string MeaningInstruction(string translation, string original)
+	{
+		return "In " + MeaningKey + ", translate " + translation + " back into Vietnamese literally and faithfully, phrase by phrase and in the same order, so the user reads exactly what the partner will read. Work only from " + translation + ": never copy, reuse or tidy up " + original + ". If " + translation + " says anything differently from " + original + " (a stronger or weaker word, another subject, a detail lost or added, a changed number), the back-translation must show that difference as it is.";
+	}
+
 	public const string NoKeyMessage = "Nhập OpenAI API key trong Cài đặt.";
 
 	// The owner's key handed out with approved access (AccessStore), used when the user has no key of their own.
@@ -292,7 +299,7 @@ public static class AssistantClient
 			properties[MeaningKey] = new JsonObject
 			{
 				["type"] = "string",
-				["description"] = "result translated back into Vietnamese, faithfully."
+				["description"] = "result translated back into Vietnamese, literally and faithfully: what result says, not what selected_message said."
 			};
 			required.Add(MeaningKey);
 		}
@@ -484,7 +491,7 @@ public static class AssistantClient
 					}
 					response.Dispose();
 				}, TaskScheduler.Default);
-				return new StreamOutcome(reading.Early.Task.Result with { Meaning = reading.Meaning.Task }, reading.FirstDeltaMs, rest);
+				return new StreamOutcome(reading.Early.Task.Result with { Meaning = reading.Meaning.Task, MeaningLive = reading.MeaningLive }, reading.FirstDeltaMs, rest);
 			}
 			AssistantResult result = await whole;
 			return new StreamOutcome(result, reading.FirstDeltaMs, null);
@@ -519,6 +526,11 @@ public static class AssistantClient
 		public TaskCompletionSource<AssistantResult> Early { get; } = new TaskCompletionSource<AssistantResult>(TaskCreationOptions.RunContinuationsAsynchronously);
 
 		public TaskCompletionSource<string?> Meaning { get; } = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+		// The meaning check as it is written, after the translation has been handed over.
+		public LiveText MeaningLive { get; } = new LiveText();
+
+		private string _lastMeaning = "";
 
 		public StreamReading(IProgress<string> partial, Stopwatch timer, bool early)
 		{
@@ -607,8 +619,13 @@ public static class AssistantClient
 
 		private void Progress()
 		{
-			if (_output.Length == 0 || Early.Task.IsCompleted)
+			if (_output.Length == 0)
 			{
+				return;
+			}
+			if (Early.Task.IsCompleted)
+			{
+				ProgressMeaning();
 				return;
 			}
 			if (FirstDeltaMs < 0)
@@ -639,6 +656,23 @@ public static class AssistantClient
 				catch
 				{
 				}
+			}
+		}
+
+		// The back-translation's words so far, a few times a second: shown beside the translation while it is written.
+		private void ProgressMeaning()
+		{
+			long timestamp = Stopwatch.GetTimestamp();
+			if (_lastReportTicks != 0L && Stopwatch.GetElapsedTime(_lastReportTicks, timestamp) < PartialReportInterval)
+			{
+				return;
+			}
+			string? text = StreamingJson.TryReadStringProperty(_output.ToString(), MeaningKey, out bool _);
+			if (!string.IsNullOrEmpty(text) && !string.Equals(text, _lastMeaning, StringComparison.Ordinal))
+			{
+				_lastMeaning = text;
+				_lastReportTicks = timestamp;
+				MeaningLive.Report(text);
 			}
 		}
 	}
@@ -958,11 +992,12 @@ public static class AssistantClient
 		if (!IsOutgoing(input))
 		{
 			string who = (input.Direction == "incoming") ? " The partner wrote it to the user." : "";
-			string like = (input.TargetLanguage == "vi") ? "" : (" Make it read as if it had been written in " + lang + ", with the same tone, politeness and degree of certainty; never word for word. Keep the meaning exactly.");
+			string like = (input.TargetLanguage == "vi") ? "" : (" Stay close to what was written, with the same tone, politeness and degree of certainty, in correct, natural " + lang + ": no calque and no paraphrase. Keep the meaning exactly.");
 			return common + "\n\nTranslate selected_message from " + from + " into " + lang + "." + who + only + like + TranslationRules.For(input.TargetLanguage, fromVietnamese: false) + TranslationRules.AboutUser(settings);
 		}
 		string s = common + "\n\nselected_message is the user's own message to a partner, usually written in Vietnamese. Translate it from " + from + " into " + lang + "." + only + "\nHow to translate:\n"
-			+ "- Write what a native " + lang + " speaker would naturally write in this chat: " + TranslationRules.ToneInstruction(input.Tone) + ". Never translate word for word.\n"
+			+ "- Follow the user's own wording: say what they wrote, in the order they wrote it, in the exact words a highly educated native " + lang + " writer would choose for it. Do not rewrite it into a different message; leave the literal wording only where " + lang + " grammar or idiom requires it.\n"
+			+ "- Register: " + TranslationRules.ToneInstruction(input.Tone) + ". Carry it in word choice and forms of address, never by adding sentences or pleasantries.\n"
 			+ "- Keep the meaning exactly. Do not add, drop, soften or strengthen anything. Keep names, numbers, prices, currencies, units, dates, times, product codes, links, emoji and line breaks.\n"
 			+ "- Vietnamese forms of address and particles (anh, chị, em, bên em, bên anh, ạ, nhé, nha…) carry politeness and the relationship; express them the way " + lang + " does, not literally.\n"
 			+ "- Keep brand names and terms already written in " + lang + " or English, unless " + lang + " has a standard term.\n"
@@ -976,7 +1011,7 @@ public static class AssistantClient
 		}
 		if (WantsMeaning(settings, input))
 		{
-			s += "\nIn " + MeaningKey + ", translate result back into Vietnamese faithfully, so the user can check exactly what the partner will read.";
+			s += "\n" + MeaningInstruction("result", "selected_message");
 		}
 		return s;
 	}

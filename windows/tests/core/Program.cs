@@ -224,6 +224,11 @@ static class P
 		string luna = Instructions(WithKey(s => s.Model = AppSettings.LunaModel), Out());
 		Check(!luna.Contains("notes field comes first") && luna.Contains("negation scope") && luna.Contains("not finalized yet"), "prompt: Luna preserves intent with native reasoning, no artificial notes");
 		Check(!Instructions(WithKey(s => s.MeaningCheckEnabled = false), Out()).Contains("translation_back_vi"), "prompt: no meaning when off");
+		// 12/2026: close to the words as typed, each in the exactly right word (the owner's "IELTS 9.0" standard).
+		Check(incoming.Contains("Translate what was written, not what could have been written") && outgoing.Contains("the standard IELTS calls band 9") && outgoing.Contains("Exact does not mean elaborate") && outgoing.Contains("Follow the user's own wording") && !incoming.Contains("word for word") && !outgoing.Contains("word for word"), "prompt: close to the source wording, exact word choice, both ways");
+		Check(outgoing.Contains("never copy, reuse or tidy up selected_message") && outgoing.Contains("must show that difference"), "prompt: the back-translation mirrors the translation, not the original");
+		string said = TransLinguaWindows.Conversation.SpokenPrompt.Instructions(TransLinguaWindows.Conversation.ConversationLanguage.Vietnamese, new TransLinguaWindows.Conversation.SpokenContext("Người 1", Array.Empty<TransLinguaWindows.Conversation.SpokenContext.Line>()), TransLinguaWindows.Conversation.SpokenProfile.Of(settings));
+		Check(said.Contains("the standard IELTS calls band 9") && said.Contains("Stay close to what the speaker said") && !said.Contains("word for word") && !said.Contains("notes field"), "prompt: speech follows the same standard");
 		JsonObject sol = AssistantClient.DirectBody(settings, Out(), stream: true);
 		Check(sol["model"]!.GetValue<string>() == "gpt-6.1-sol" && sol["reasoning"]!["effort"]!.GetValue<string>() == "low" && sol["max_output_tokens"]!.GetValue<int>() == 16000 && !sol["store"]!.GetValue<bool>() && sol["stream"]!.GetValue<bool>(), "body: Sol, low effort, 16000 tokens, not stored");
 		Check(SchemaKeys(sol).SequenceEqual(new[] { "detected_language", "result", "translation_back_vi" }), "body: outgoing schema order (meaning after result)");

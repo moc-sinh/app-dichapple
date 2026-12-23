@@ -141,16 +141,18 @@ public static class PopupLayout199Patch
         return best;
     }
 
+    // minWidth: what the panel needs at least (two columns need more than one); wideWidth: its width when there is
+    // no message to stand beside. Both in device-independent pixels.
     public static PixelRect Placement(PixelRect area, PixelRect? anchor, (int X, int Y) cursor,
-        double scale, double desiredHeight, double previousHeight, bool growOnly)
+        double scale, double desiredHeight, double previousHeight, bool growOnly, double minWidthDip = 360, double wideWidthDip = 800)
     {
         scale = scale > 0 ? scale : 1;
         int edge = Math.Max(4, (int)Math.Round(8 * scale));
         int gap = Math.Max(4, (int)Math.Round(6 * scale));
         int availableWidth = Math.Max(1, area.Width - edge * 2);
-        int minWidth = Math.Min(availableWidth, (int)Math.Round(360 * scale));
+        int minWidth = Math.Min(availableWidth, (int)Math.Round(minWidthDip * scale));
         int width = anchor.HasValue ? Math.Clamp(anchor.Value.Width, minWidth, availableWidth)
-            : Math.Min(availableWidth, (int)Math.Round(800 * scale));
+            : Math.Min(availableWidth, (int)Math.Round(Math.Max(minWidthDip, wideWidthDip) * scale));
         int left = anchor.HasValue ? anchor.Value.Left : cursor.X - width / 2;
         left = Math.Clamp(left, area.Left + edge, Math.Max(area.Left + edge, area.Right - edge - width));
         int maxHeight = Math.Max(1, area.Height - edge * 2);
@@ -176,19 +178,26 @@ public static class PopupLayout199Patch
         return new PixelRect(left, top, left + width, top + height);
     }
 
-    public static void Layout(Window window, Border root, ChatWindowInfo? chat, (int X, int Y) cursor, PixelRect? anchor, bool growOnly)
+    // shadow: room inside the window, around the panel, for its shadow: the panel itself stands where Placement says
+    // and the window reaches that far beyond it. widthKnown: told the panel's width before it is measured, so the
+    // content can arrange itself for it (two columns or one).
+    public static void Layout(Window window, FrameworkElement root, ChatWindowInfo? chat, (int X, int Y) cursor, PixelRect? anchor, bool growOnly,
+        double shadow = 0, double minWidthDip = 360, double wideWidthDip = 800, Action<double>? widthKnown = null)
     {
         if (chat == null || !window.IsVisible) return;
         double scale = chat.Scale > 0 ? chat.Scale : 1;
         PixelRect area = CompanionPlacement.VisibleArea(chat.Bounds, chat.WorkArea);
-        PixelRect first = Placement(area, anchor, cursor, scale, 160, 0, false);
+        PixelRect first = Placement(area, anchor, cursor, scale, 160, 0, false, minWidthDip, wideWidthDip);
         double width = first.Width / scale;
+        widthKnown?.Invoke(width);
         // Removing the old explicit height before Measure allows the wrapped text to request its full height.
-        root.Measure(new System.Windows.Size(width, double.PositiveInfinity));
-        double naturalHeight = Math.Ceiling(root.DesiredSize.Height);
-        PixelRect placed = Placement(area, anchor, cursor, scale, naturalHeight, window.Height, growOnly);
-        window.Width = placed.Width / scale;
-        window.Height = placed.Height / scale;
-        ChatWindows.Place(new WindowInteropHelper(window).Handle, placed);
+        root.Measure(new System.Windows.Size(width + shadow * 2, double.PositiveInfinity));
+        double naturalHeight = Math.Max(1, Math.Ceiling(root.DesiredSize.Height) - shadow * 2);
+        PixelRect placed = Placement(area, anchor, cursor, scale, naturalHeight, Math.Max(0, window.Height - shadow * 2), growOnly, minWidthDip, wideWidthDip);
+        int pad = (int)Math.Round(shadow * scale);
+        PixelRect outer = new PixelRect(placed.Left - pad, placed.Top - pad, placed.Right + pad, placed.Bottom + pad);
+        window.Width = outer.Width / scale;
+        window.Height = outer.Height / scale;
+        ChatWindows.Place(new WindowInteropHelper(window).Handle, outer);
     }
 }

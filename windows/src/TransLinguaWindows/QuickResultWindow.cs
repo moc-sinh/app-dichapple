@@ -1,29 +1,40 @@
 using System;
-using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Data;
+using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 
 namespace TransLinguaWindows;
 
+// The translation beside the message. An incoming message shows its translation alone; the user's own message
+// shows two columns, the translation that will be sent and, beside it, that translation back in Vietnamese
+// ("Dịch ngược"), so the two can be compared line against line before anything is sent.
 public sealed class QuickResultWindow : PassiveWindow
 {
-	public const double PanelWidth = 388.0;
+	// Room left around the panel, inside the window, for its shadow (device-independent pixels).
+	public const double ShadowMargin = 14.0;
 
-	public const double MinAnchoredWidth = 300.0;
+	// Two columns side by side from this panel width on; narrower, the back-translation goes under the translation.
+	public const double ParallelMinWidth = 500.0;
 
-	// While the pointer is elsewhere the white panel lets a little of the chat show through; 230 keeps even the muted
-	// lines at 4.5:1 over a black chat window (196 left them at 3.3:1).
-	private const byte TranslucentAlpha = 230;
+	// What the panel asks for at least: one column, two columns.
+	public const double SingleWidth = 360.0;
+
+	public const double ParallelWidth = 600.0;
+
+	// Without a message to stand beside (no bounds known): a readable line, not the screen's width.
+	public const double SingleWideWidth = 640.0;
+
+	public const double ParallelWideWidth = 820.0;
+
+	private const string PendingMeaning = "Đang dịch ngược…";
+
+	private readonly Grid _frame;
 
 	private readonly Border _root;
-
-	private readonly Brush _translucent;
-
-	private readonly Brush _solid;
 
 	private ChatWindowInfo? _placeChat;
 
@@ -31,46 +42,88 @@ public sealed class QuickResultWindow : PassiveWindow
 
 	private PixelRect? _placeAnchor;
 
-	// A small upper-case label ("TIN ĐẾN → TIẾNG VIỆT"), as on the Mac: the translation under it is what matters.
+	// "Soạn tin → Tiếng Trung": which way, in words. The translation under it is what matters.
 	private readonly TextBlock _heading = new TextBlock
 	{
 		FontWeight = FontWeights.SemiBold,
-		FontSize = 11.0,
-		Margin = new Thickness(0.0, 2.0, 0.0, 0.0)
+		FontSize = 12.0,
+		TextWrapping = TextWrapping.NoWrap,
+		TextTrimming = TextTrimming.CharacterEllipsis
 	};
 
 	private readonly TextBlock _meta = new TextBlock
 	{
-		FontSize = 10.5,
-		Margin = new Thickness(0.0, 3.0, 0.0, 0.0)
+		FontSize = 11.0,
+		Margin = new Thickness(0.0, 2.0, 0.0, 0.0),
+		TextWrapping = TextWrapping.NoWrap,
+		TextTrimming = TextTrimming.CharacterEllipsis
+	};
+
+	// What the user wrote, once it is no longer in the chat box to compare with (a line or two, never the whole).
+	private readonly TextBlock _original = new TextBlock
+	{
+		FontSize = 12.0,
+		LineHeight = 17.0,
+		MaxHeight = 34.0,
+		TextWrapping = TextWrapping.Wrap,
+		TextTrimming = TextTrimming.CharacterEllipsis,
+		Margin = new Thickness(0.0, 0.0, 0.0, 8.0),
+		Visibility = Visibility.Collapsed
+	};
+
+	private readonly TextBlock _translationLabel = new TextBlock
+	{
+		FontSize = 11.0,
+		FontWeight = FontWeights.SemiBold,
+		Margin = new Thickness(0.0, 0.0, 0.0, 4.0),
+		TextWrapping = TextWrapping.NoWrap,
+		TextTrimming = TextTrimming.CharacterEllipsis,
+		Visibility = Visibility.Collapsed
 	};
 
 	private readonly TextBlock _text = new TextBlock
 	{
 		FontSize = 14.5,
-		LineHeight = 21.0,
-		TextWrapping = TextWrapping.Wrap,
-		Margin = new Thickness(0.0, 9.0, 0.0, 10.0)
+		LineHeight = 21.5,
+		TextWrapping = TextWrapping.Wrap
 	};
 
-	// "Nghĩa": the outgoing translation back in Vietnamese, under it (as on the phones), in a silk box that shows
-	// and hides with it.
+	private readonly TextBlock _meaningLabel = new TextBlock
+	{
+		Text = "Dịch ngược · Tiếng Việt",
+		FontSize = 11.0,
+		FontWeight = FontWeights.SemiBold,
+		Margin = new Thickness(0.0, 0.0, 0.0, 4.0),
+		TextWrapping = TextWrapping.NoWrap,
+		TextTrimming = TextTrimming.CharacterEllipsis
+	};
+
+	// "Dịch ngược": the outgoing translation back in Vietnamese, beside it.
 	private readonly TextBlock _meaning = new TextBlock
 	{
-		FontSize = 12.5,
-		LineHeight = 18.0,
-		TextWrapping = TextWrapping.Wrap,
-		Visibility = Visibility.Collapsed
+		FontSize = 14.0,
+		LineHeight = 21.5,
+		TextWrapping = TextWrapping.Wrap
 	};
+
+	private readonly StackPanel _translationPane;
+
+	private readonly Border _meaningPane;
+
+	private readonly Grid _columns;
+
+	private bool _parallel;
+
+	private bool _sideBySide = true;
 
 	private readonly TextBlock _note = new TextBlock
 	{
-		FontSize = 11.5,
-		TextWrapping = TextWrapping.Wrap,
-		Margin = new Thickness(0.0, 6.0, 0.0, 0.0),
-		Visibility = Visibility.Collapsed
+		FontSize = 12.0,
+		LineHeight = 17.0,
+		TextWrapping = TextWrapping.Wrap
 	};
 
+	private readonly Border _noteBox;
 
 	// When there is no translation (error, nothing selected, cancelled) the explanation is the content,
 	// so it is shown at reading size instead of the small muted status line.
@@ -79,7 +132,7 @@ public sealed class QuickResultWindow : PassiveWindow
 		FontSize = 13.5,
 		LineHeight = 20.0,
 		TextWrapping = TextWrapping.Wrap,
-		Margin = new Thickness(0.0, 10.0, 0.0, 10.0),
+		Margin = new Thickness(0.0, 10.0, 0.0, 4.0),
 		Visibility = Visibility.Collapsed
 	};
 
@@ -87,7 +140,7 @@ public sealed class QuickResultWindow : PassiveWindow
 
 	private readonly TextBlock _status = new TextBlock
 	{
-		FontSize = 10.5,
+		FontSize = 11.0,
 		TextWrapping = TextWrapping.Wrap,
 		Margin = new Thickness(0.0, 8.0, 0.0, 0.0)
 	};
@@ -115,132 +168,130 @@ public sealed class QuickResultWindow : PassiveWindow
 
 	private readonly WrapPanel _actions;
 
+	private readonly DockPanel _actionRow;
+
 	public Action? OpenSettings { get; set; }
 
 	public QuickResultWindow(Action copy, Action apply, Action edit, Action retry, Action cancel, Action dismiss)
 	{
 		base.Title = "Bản dịch nhanh";
-		base.Width = 388.0;
+		base.Width = SingleWidth + ShadowMargin * 2.0;
 		base.Height = 196.0;
 		base.AllowsTransparency = true;
 		base.Background = Brushes.Transparent;
-		Color color = (FindResource("FloatingBrush") as SolidColorBrush)?.Color ?? Colors.White;
-		_solid = new SolidColorBrush(Color.FromArgb(byte.MaxValue, color.R, color.G, color.B));
-		_translucent = new SolidColorBrush(Color.FromArgb(TranslucentAlpha, color.R, color.G, color.B));
-		_solid.Freeze();
-		_translucent.Freeze();
+		Brush floating = (Brush)FindResource("FloatingBrush");
+		// The shadow belongs to a panel of its own behind the content: an effect on the content's panel would
+		// soften every letter in it.
+		Border shadow = new Border
+		{
+			Background = floating,
+			CornerRadius = new CornerRadius(12.0),
+			Margin = new Thickness(ShadowMargin),
+			IsHitTestVisible = false,
+			Effect = new DropShadowEffect
+			{
+				BlurRadius = 22.0,
+				ShadowDepth = 5.0,
+				Direction = 270.0,
+				Opacity = 0.18,
+				Color = Color.FromRgb(0x12, 0x22, 0x1A)
+			}
+		};
 		Border border = new Border
 		{
-			Background = _translucent,
+			Background = floating,
 			BorderBrush = (Brush)FindResource("FloatingLineBrush"),
 			BorderThickness = new Thickness(1.0),
-			CornerRadius = new CornerRadius(14.0),
-			Padding = new Thickness(14.0, 12.0, 14.0, 12.0)
+			CornerRadius = new CornerRadius(12.0),
+			Margin = new Thickness(ShadowMargin),
+			Padding = new Thickness(14.0, 10.0, 14.0, 12.0)
 		};
 		Grid grid = new Grid
 		{
-			RowDefinitions = 
+			RowDefinitions =
 			{
-				new RowDefinition
-				{
-					Height = GridLength.Auto
-				},
-				new RowDefinition
-				{
-					Height = GridLength.Auto
-				},
-				new RowDefinition
-				{
-					Height = new GridLength(1.0, GridUnitType.Star)
-				},
-				new RowDefinition
-				{
-					Height = GridLength.Auto
-				},
-				new RowDefinition
-				{
-					Height = GridLength.Auto
-				}
+				new RowDefinition { Height = GridLength.Auto },
+				new RowDefinition { Height = GridLength.Auto },
+				new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) },
+				new RowDefinition { Height = GridLength.Auto },
+				new RowDefinition { Height = GridLength.Auto },
+				new RowDefinition { Height = GridLength.Auto }
 			}
 		};
-		Grid grid2 = new Grid
+		Grid header = new Grid
 		{
-			ColumnDefinitions = 
+			ColumnDefinitions =
 			{
 				new ColumnDefinition(),
-				new ColumnDefinition
-				{
-					Width = GridLength.Auto
-				},
-				new ColumnDefinition
-				{
-					Width = GridLength.Auto
-				}
+				new ColumnDefinition { Width = GridLength.Auto },
+				new ColumnDefinition { Width = GridLength.Auto }
 			}
 		};
-		_heading.Foreground = (Brush)FindResource("MutedBrush");
-		StackPanel stackPanel = new StackPanel
-		{
-			Children = { (UIElement)_heading }
-		};
+		_heading.Foreground = (Brush)FindResource("Ink2Brush");
 		_meta.Foreground = (Brush)FindResource("MutedBrush");
-		stackPanel.Children.Add(_meta);
-		grid2.Children.Add(stackPanel);
-		Button button = MakeButton("×", dismiss, accent: false, quiet: true);
-		button.Width = 32.0;
-		button.Height = 32.0;
-		button.Padding = new Thickness(0.0);
-		// Centred on the heading's line, its hit area reaching into the panel's corner.
-		button.VerticalAlignment = VerticalAlignment.Top;
-		button.Margin = new Thickness(0.0, -7.0, -6.0, 0.0);
-		button.ToolTip = "Ẩn bản dịch";
-		AutomationProperties.SetName(button, "Ẩn bản dịch nhanh");
-		Grid.SetColumn(button, 2);
-		grid2.Children.Add(button);
-		_edit = MakeButton("✎ Sửa", edit, accent: false, quiet: true);
-		_edit.FontSize = 11.5;
-		_edit.MinHeight = 26.0;
-		_edit.Height = 26.0;
-		_edit.Padding = new Thickness(8.0, 0.0, 8.0, 0.0);
-		_edit.Margin = new Thickness(0.0, -4.0, 2.0, 0.0);
-		_edit.VerticalAlignment = VerticalAlignment.Top;
-		_edit.ToolTip = "Mở để sửa bản dịch";
-		AutomationProperties.SetName(_edit, "Mở để sửa");
+		header.Children.Add(new StackPanel
+		{
+			VerticalAlignment = VerticalAlignment.Center,
+			Margin = new Thickness(0.0, 0.0, 8.0, 0.0),
+			Children = { (UIElement)_heading, (UIElement)_meta }
+		});
+		_edit = MakeIconButton("\uE70F", edit, "Mở để sửa bản dịch", "Mở để sửa");
 		Grid.SetColumn(_edit, 1);
-		grid2.Children.Add(_edit);
-		grid.Children.Add(grid2);
+		header.Children.Add(_edit);
+		Button close = MakeIconButton("\uE8BB", dismiss, "Ẩn bản dịch", "Ẩn bản dịch nhanh");
+		// Its hit area reaches into the panel's corner.
+		close.Margin = new Thickness(2.0, 0.0, -6.0, 0.0);
+		Grid.SetColumn(close, 2);
+		header.Children.Add(close);
+		grid.Children.Add(header);
 		_progress = new ProgressBar
 		{
-			Height = 3.0,
+			Height = 2.0,
 			IsIndeterminate = true,
 			Foreground = (Brush)FindResource("AccentBrush"),
-			Margin = new Thickness(0.0, 10.0, 0.0, 0.0),
+			Margin = new Thickness(0.0, 8.0, 0.0, 2.0),
 			Visibility = Visibility.Collapsed
 		};
 		Grid.SetRow(_progress, 1);
 		grid.Children.Add(_progress);
-		_meaning.Foreground = (Brush)FindResource("Ink2Brush");
-		Border meaningBox = new Border
+
+		_original.Foreground = (Brush)FindResource("MutedBrush");
+		_translationLabel.Foreground = (Brush)FindResource("MutedBrush");
+		_text.Foreground = (Brush)FindResource("InkBrush");
+		_meaningLabel.Foreground = (Brush)FindResource("AccentBrush");
+		_meaning.Foreground = (Brush)FindResource("InkBrush");
+		_translationPane = new StackPanel
+		{
+			Children = { (UIElement)_translationLabel, (UIElement)_text }
+		};
+		// The side to check sits on the second neutral, so the eye knows which column is sent and which is read.
+		_meaningPane = new Border
 		{
 			Background = (Brush)FindResource("Surface2Brush"),
-			CornerRadius = new CornerRadius(6.0),
-			Padding = new Thickness(9.0, 6.0, 9.0, 7.0),
-			Margin = new Thickness(0.0, -2.0, 0.0, 10.0),
-			Child = _meaning
+			CornerRadius = new CornerRadius(8.0),
+			Padding = new Thickness(11.0, 8.0, 11.0, 9.0),
+			Visibility = Visibility.Collapsed,
+			Child = new StackPanel
+			{
+				Children = { (UIElement)_meaningLabel, (UIElement)_meaning }
+			}
 		};
-		meaningBox.SetBinding(UIElement.VisibilityProperty, new Binding(nameof(Visibility))
+		_columns = new Grid
 		{
-			Source = _meaning
-		});
+			ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition() },
+			RowDefinitions =
+			{
+				new RowDefinition { Height = GridLength.Auto },
+				new RowDefinition { Height = GridLength.Auto }
+			},
+			Children = { (UIElement)_translationPane, (UIElement)_meaningPane }
+		};
 		_scroll = new ScrollViewer
 		{
 			Content = new StackPanel
 			{
-				Children =
-				{
-					(UIElement)_text,
-					(UIElement)meaningBox
-				}
+				Margin = new Thickness(0.0, 8.0, 0.0, 10.0),
+				Children = { (UIElement)_original, (UIElement)_columns }
 			},
 			VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
 			HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
@@ -250,10 +301,24 @@ public sealed class QuickResultWindow : PassiveWindow
 		_message.Foreground = (Brush)FindResource("InkBrush");
 		Grid.SetRow(_message, 2);
 		grid.Children.Add(_message);
+
+		// Something to read again before sending (a number that changed): on its soft color, with words.
+		_note.Foreground = (Brush)FindResource("WarningBrush");
+		_noteBox = new Border
+		{
+			Background = (Brush)FindResource("WarningSoftBrush"),
+			CornerRadius = new CornerRadius(6.0),
+			Padding = new Thickness(10.0, 6.0, 10.0, 7.0),
+			Margin = new Thickness(0.0, 0.0, 0.0, 10.0),
+			Visibility = Visibility.Collapsed,
+			Child = _note
+		};
+		Grid.SetRow(_noteBox, 3);
+		grid.Children.Add(_noteBox);
+
 		_actions = new WrapPanel
 		{
-			Orientation = Orientation.Horizontal,
-			Margin = new Thickness(0.0, 2.0, 0.0, 0.0)
+			Orientation = Orientation.Horizontal
 		};
 		_apply = MakeButton("Thay vào ô chat", apply, accent: true);
 		_copy = MakeButton("Sao chép", copy, accent: true);
@@ -272,52 +337,64 @@ public sealed class QuickResultWindow : PassiveWindow
 		_undo.Visibility = Visibility.Collapsed;
 		_undo.ToolTip = "Trả lại tin bạn viết vào ô chat";
 		AutomationProperties.SetName(_undo, "Hoàn tác: trả lại tin gốc vào ô chat");
-		Button resetInput = MakeButton("Reset gõ", () => ResetInputAction?.Invoke());
-		resetInput.ToolTip = "Hủy thao tác dịch đang kẹt và khôi phục phím dịch; giữ nguyên nội dung ô chat";
-		AutomationProperties.SetName(resetInput, "Reset nhập liệu và phím dịch");
-		Button[] array = new Button[7] { _apply, _undo, _copy, _settings, _retry, _cancel, resetInput };
+		Button[] array = new Button[6] { _apply, _undo, _copy, _settings, _retry, _cancel };
 		foreach (Button button2 in array)
 		{
 			button2.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
 			_actions.Children.Add(button2);
 		}
-		Grid.SetRow(_actions, 3);
-		grid.Children.Add(_actions);
+		// A way out when a translation key seems stuck: always there, never in the way of the main actions.
+		Button resetInput = MakeButton("Reset gõ", () => ResetInputAction?.Invoke(), accent: false, quiet: true);
+		resetInput.ToolTip = "Hủy thao tác dịch đang kẹt và khôi phục phím dịch; giữ nguyên nội dung ô chat";
+		AutomationProperties.SetName(resetInput, "Reset nhập liệu và phím dịch");
+		DockPanel.SetDock(resetInput, Dock.Right);
+		resetInput.VerticalAlignment = VerticalAlignment.Top;
+		resetInput.Margin = new Thickness(8.0, 0.0, -6.0, 0.0);
+		_actionRow = new DockPanel
+		{
+			LastChildFill = true,
+			Children = { (UIElement)resetInput, (UIElement)_actions }
+		};
+		Grid.SetRow(_actionRow, 4);
+		grid.Children.Add(_actionRow);
 		_status.Foreground = (Brush)FindResource("MutedBrush");
-		StackPanel element = new StackPanel
-		{
-			Children = 
-			{
-				(UIElement)_note,
-				(UIElement)_status
-			}
-		};
-		Grid.SetRow(element, 4);
-		grid.Children.Add(element);
+		Grid.SetRow(_status, 5);
+		grid.Children.Add(_status);
 		border.Child = grid;
-		border.MouseEnter += delegate
-		{
-			border.Background = _solid;
-		};
-		border.MouseLeave += delegate
-		{
-			border.Background = _translucent;
-		};
 		_root = border;
-		base.Content = border;
+		_frame = new Grid
+		{
+			Children = { (UIElement)shadow, (UIElement)border }
+		};
+		base.Content = _frame;
+		Arrange(sideBySide: true);
 	}
 
-	private static readonly CultureInfo Vietnamese = CultureInfo.GetCultureInfo("vi-VN");
+	private Button MakeIconButton(string glyph, Action action, string tip, string name)
+	{
+		Button button = MakeButton(glyph, action, accent: false, quiet: true);
+		button.Style = (Style)FindResource("IconButton");
+		button.FontSize = 11.0;
+		button.Padding = new Thickness(0.0);
+		button.MinHeight = 30.0;
+		button.VerticalAlignment = VerticalAlignment.Top;
+		button.ToolTip = tip;
+		AutomationProperties.SetName(button, name);
+		return button;
+	}
 
 	private static bool CopiedStatus(string? status)
 	{
 		return status?.Contains("Đã sao chép", StringComparison.Ordinal) ?? false;
 	}
 
-	public void SetState(string target, string text, string status, bool busy, bool canEdit = true, bool canApply = false, string contextLabel = "", bool showRetry = false, bool outgoing = false)
+	// expectMeaning: the back-translation was asked for with this translation, so its column is there from the
+	// first word (waiting) and the panel does not jump when it comes.
+	public void SetState(string target, string text, string status, bool busy, bool canEdit = true, bool canApply = false, string contextLabel = "", bool showRetry = false, bool outgoing = false, bool expectMeaning = false)
 	{
 		string name = LanguageCatalog.TargetName(target);
-		_heading.Text = (outgoing ? ("Ô soạn → " + name) : ("Tin đến → " + name)).ToUpper(Vietnamese);
+		_heading.Text = (outgoing ? "Soạn tin → " : "Tin đến → ") + name;
+		_translationLabel.Text = "Bản dịch · " + name;
 		_meta.Text = contextLabel;
 		_meta.Visibility = (string.IsNullOrWhiteSpace(contextLabel) ? Visibility.Collapsed : Visibility.Visible);
 		_text.Text = text;
@@ -328,12 +405,17 @@ public sealed class QuickResultWindow : PassiveWindow
 		_status.Visibility = string.IsNullOrWhiteSpace(_status.Text) ? Visibility.Collapsed : Visibility.Visible;
 		_settings.Visibility = Visibility.Collapsed;
 		_note.Text = "";
-		_note.Visibility = Visibility.Collapsed;
-		_meaning.Text = "";
-		_meaning.Visibility = Visibility.Collapsed;
+		_noteBox.Visibility = Visibility.Collapsed;
+		_original.Text = "";
+		_original.Visibility = Visibility.Collapsed;
 		_undo.Visibility = Visibility.Collapsed;
 		_progress.Visibility = ((!busy) ? Visibility.Collapsed : Visibility.Visible);
-		_scroll.Visibility = ((busy || string.IsNullOrWhiteSpace(text)) ? Visibility.Collapsed : Visibility.Visible);
+		_scroll.Visibility = (string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible);
+		ShowMeaningPane(expectMeaning && outgoing && !notice);
+		if (_parallel)
+		{
+			SetPending();
+		}
 		_apply.IsEnabled = true;
 		_apply.Visibility = ((!(!busy && canApply) || string.IsNullOrWhiteSpace(text)) ? Visibility.Collapsed : Visibility.Visible);
 		_copy.Visibility = ((busy || string.IsNullOrWhiteSpace(text) || CopiedStatus(status)) ? Visibility.Collapsed : Visibility.Visible);
@@ -341,7 +423,7 @@ public sealed class QuickResultWindow : PassiveWindow
 		_retry.Visibility = ((!(!busy && showRetry)) ? Visibility.Collapsed : Visibility.Visible);
 		_cancel.Visibility = ((!busy) ? Visibility.Collapsed : Visibility.Visible);
 		_copy.Style = (canApply ? ((Style)FindResource(typeof(Button))) : ((Style)FindResource("AccentButton")));
-		_actions.Visibility = ((!_actions.Children.OfType<Button>().Any((Button x) => x.Visibility == Visibility.Visible)) ? Visibility.Collapsed : Visibility.Visible);
+		UpdateActions();
 		_scroll.ScrollToTop();
 		Relayout(growOnly: false);
 	}
@@ -357,7 +439,10 @@ public sealed class QuickResultWindow : PassiveWindow
 		if (flag)
 		{
 			Relayout(growOnly: true);
-			_scroll.ScrollToEnd();
+			if (!_parallel)
+			{
+				_scroll.ScrollToEnd();
+			}
 		}
 	}
 
@@ -366,38 +451,111 @@ public sealed class QuickResultWindow : PassiveWindow
 		if (string.IsNullOrWhiteSpace(note))
 		{
 			_note.Text = "";
-			_note.Visibility = Visibility.Collapsed;
+			_noteBox.Visibility = Visibility.Collapsed;
 		}
 		else
 		{
 			_note.Text = note;
-			_note.Foreground = (Brush)FindResource(warning ? "WarningBrush" : "MutedBrush");
-			_note.Visibility = Visibility.Visible;
+			_note.Foreground = (Brush)FindResource(warning ? "WarningBrush" : "Ink2Brush");
+			_noteBox.Background = (Brush)FindResource(warning ? "WarningSoftBrush" : "Surface2Brush");
+			_noteBox.Visibility = Visibility.Visible;
 		}
 		Relayout(growOnly: false);
 	}
 
-	// pending: the meaning is still on its way. Null or empty text with pending false hides the line.
+	// What the user wrote, shown above the two columns once the chat box no longer holds it (the translation was
+	// put in its place). Null or empty hides the line.
+	public void SetOriginal(string? original)
+	{
+		string text = (original ?? "").Trim();
+		if (text.Length == 0)
+		{
+			_original.Text = "";
+			_original.Visibility = Visibility.Collapsed;
+		}
+		else
+		{
+			_original.Inlines.Clear();
+			_original.Inlines.Add(new Run("Bạn viết  ") { FontWeight = FontWeights.SemiBold });
+			_original.Inlines.Add(new Run(text.Replace("\r\n", "\n").Replace('\n', ' ')));
+			_original.Visibility = Visibility.Visible;
+		}
+		Relayout(growOnly: false);
+	}
+
+	// pending: the back-translation is still on its way. Null or empty text with pending false takes its column away.
 	public void SetMeaning(string? meaning, bool pending)
 	{
 		if (pending)
 		{
-			_meaning.Text = "Nghĩa: đang kiểm tra…";
-			_meaning.FontStyle = FontStyles.Italic;
-			_meaning.Visibility = Visibility.Visible;
+			ShowMeaningPane(true);
+			if (_meaning.Tag as string != "live")
+			{
+				SetPending();
+			}
 		}
 		else if (string.IsNullOrWhiteSpace(meaning))
 		{
 			_meaning.Text = "";
-			_meaning.Visibility = Visibility.Collapsed;
+			_meaning.Tag = null;
+			ShowMeaningPane(false);
 		}
 		else
 		{
-			_meaning.Text = "Nghĩa: " + meaning.Trim();
+			ShowMeaningPane(true);
+			_meaning.Text = meaning.Trim();
+			_meaning.Tag = null;
 			_meaning.FontStyle = FontStyles.Normal;
-			_meaning.Visibility = Visibility.Visible;
+			_meaning.Foreground = (Brush)FindResource("InkBrush");
 		}
 		Relayout(growOnly: false);
+	}
+
+	// The back-translation as it is being written, a few words at a time.
+	public void SetMeaningPartial(string text)
+	{
+		if (string.IsNullOrWhiteSpace(text))
+		{
+			return;
+		}
+		ShowMeaningPane(true);
+		_meaning.Text = text.TrimStart();
+		_meaning.Tag = "live";
+		_meaning.FontStyle = FontStyles.Normal;
+		_meaning.Foreground = (Brush)FindResource("Ink2Brush");
+		Relayout(growOnly: true);
+	}
+
+	private void SetPending()
+	{
+		_meaning.Text = PendingMeaning;
+		_meaning.Tag = null;
+		_meaning.FontStyle = FontStyles.Italic;
+		_meaning.Foreground = (Brush)FindResource("MutedBrush");
+	}
+
+	private void ShowMeaningPane(bool show)
+	{
+		_parallel = show;
+		_meaningPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+		_translationLabel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+		Arrange(_sideBySide);
+	}
+
+	// Side by side when the panel is wide enough, else one under the other; alone, the translation takes the row.
+	private void Arrange(bool sideBySide)
+	{
+		_sideBySide = sideBySide;
+		bool two = _parallel && sideBySide;
+		Grid.SetRow(_translationPane, 0);
+		Grid.SetColumn(_translationPane, 0);
+		Grid.SetColumnSpan(_translationPane, two ? 1 : 2);
+		_translationPane.Margin = two ? new Thickness(0.0, 8.0, 14.0, 0.0) : new Thickness(0.0);
+		Grid.SetRow(_meaningPane, two ? 0 : 1);
+		Grid.SetColumn(_meaningPane, two ? 1 : 0);
+		Grid.SetColumnSpan(_meaningPane, two ? 1 : 2);
+		_meaningPane.Margin = two ? new Thickness(0.0) : new Thickness(0.0, 10.0, 0.0, 0.0);
+		_meaningPane.VerticalAlignment = VerticalAlignment.Top;
 	}
 
 	public void ShowUndo(bool show)
@@ -425,8 +583,8 @@ public sealed class QuickResultWindow : PassiveWindow
 		{
 			_copy.Visibility = Visibility.Collapsed;
 			UpdateActions();
-			Relayout(growOnly: false);
 		}
+		Relayout(growOnly: false);
 	}
 
 	public void ShowSettingsAction()
@@ -439,7 +597,7 @@ public sealed class QuickResultWindow : PassiveWindow
 
 	private void UpdateActions()
 	{
-		_actions.Visibility = ((!_actions.Children.OfType<Button>().Any((Button x) => x.Visibility == Visibility.Visible)) ? Visibility.Collapsed : Visibility.Visible);
+		_actions.Visibility = ((!_actions.Children.OfType<Button>().Any((Button x) => x.Visibility == Visibility.Visible)) ? Visibility.Hidden : Visibility.Visible);
 	}
 
 	public void SetApplyBusy(bool busy, string status = "")
@@ -449,17 +607,21 @@ public sealed class QuickResultWindow : PassiveWindow
 		if (!string.IsNullOrWhiteSpace(status))
 		{
 			_status.Text = status;
+			_status.Visibility = Visibility.Visible;
 		}
 	}
 
 	public void SetApplyStatus(string status, bool keepAvailable)
 	{
 		_status.Text = status;
+		_status.Visibility = string.IsNullOrWhiteSpace(status) ? Visibility.Collapsed : Visibility.Visible;
 		_apply.IsEnabled = true;
 		if (!keepAvailable)
 		{
 			_apply.Visibility = Visibility.Collapsed;
+			UpdateActions();
 		}
+		Relayout(growOnly: false);
 	}
 
 	public void ShowAt(ChatWindowInfo chat, (int X, int Y) cursor, PixelRect? anchor = null)
@@ -476,6 +638,14 @@ public sealed class QuickResultWindow : PassiveWindow
 
 	private void Relayout(bool growOnly)
 	{
-		PopupLayout199Patch.Layout(this, _root, _placeChat, _placeCursor, _placeAnchor, growOnly);
+		PopupLayout199Patch.Layout(this, _frame, _placeChat, _placeCursor, _placeAnchor, growOnly, ShadowMargin,
+			_parallel ? ParallelWidth : SingleWidth, _parallel ? ParallelWideWidth : SingleWideWidth,
+			width => Arrange(width >= ParallelMinWidth));
+	}
+
+	// For pictures of the panel without a chat window to stand beside (tools/preview): the columns follow `width`.
+	public void ArrangeForWidth(double width)
+	{
+		Arrange(width >= ParallelMinWidth);
 	}
 }

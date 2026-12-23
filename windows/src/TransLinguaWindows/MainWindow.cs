@@ -1028,7 +1028,7 @@ public partial class MainWindow : Window
 					// The write key with nothing selected read the whole chat box (the chip always has a selection).
 					_quickCapture = draft;
 				});
-			QuickWindow.SetState(_quickTarget, "", "Đang lấy nội dung để dịch…", busy: true, canEdit: false, canApply: false, "", showRetry: false, !read);
+			QuickWindow.SetState(_quickTarget, "", "Đang lấy nội dung để dịch…", busy: true, canEdit: false, canApply: false, "", showRetry: false, !read, ExpectsMeaning(read));
 			QuickWindow.ShowAt(chat, _quickCursor, _quickAnchor);
 			string text3 = await textTask;
 			cancellation.ThrowIfCancellationRequested();
@@ -1044,7 +1044,7 @@ public partial class MainWindow : Window
 			}
 			if (MessageText.Count(text3) > 4000)
 			{
-				QuickWindow.SetState(_quickTarget, "", "Đoạn quá dài để dịch nhanh. Chọn dưới 4.000 ký tự rồi thử lại.", busy: false, canEdit: false, canApply: false, "", showRetry: false, !read);
+				QuickWindow.SetState(_quickTarget, "", "Đoạn quá dài để dịch nhanh. Chọn dưới 4.000 ký tự rồi thử lại.", busy: false, canEdit: false, canApply: false, "", showRetry: false, !read, ExpectsMeaning(read));
 				QuickWindow.ShowAt(chat, _quickCursor, _quickAnchor);
 				return;
 			}
@@ -1062,7 +1062,7 @@ public partial class MainWindow : Window
 			}
 			else
 			{
-				QuickWindow.SetState(_quickTarget, "", "Đang lấy nội dung để dịch…", busy: true, canEdit: false, canApply: false, "", showRetry: false, !read);
+				QuickWindow.SetState(_quickTarget, "", "Đang lấy nội dung để dịch…", busy: true, canEdit: false, canApply: false, "", showRetry: false, !read, ExpectsMeaning(read));
 				QuickWindow.ShowAt(chat, _quickCursor, _quickAnchor);
 				chatContextSnapshot = await _captureContext(chat, text3, _quickSourceBounds, _quickCursor, requestSettings, cancellation, read ? "incoming" : "outgoing");
 			}
@@ -1105,7 +1105,7 @@ public partial class MainWindow : Window
 			else
 			{
 				string waitingStatus = (chatContextSnapshot.HasUsableContext ? "Đang dịch với ngữ cảnh hội thoại…" : "Đang dịch…");
-				QuickWindow.SetState(_quickTarget, "", waitingStatus, busy: true, canEdit: false, canApply: false, _quickContextLabel, showRetry: false, !read);
+				QuickWindow.SetState(_quickTarget, "", waitingStatus, busy: true, canEdit: false, canApply: false, _quickContextLabel, showRetry: false, !read, ExpectsMeaning(read));
 				QuickWindow.ShowAt(chat, _quickCursor, _quickAnchor);
 				if (_sendStreaming != null)
 				{
@@ -1190,10 +1190,12 @@ public partial class MainWindow : Window
 					status = (status.StartsWith("Đã sao chép", StringComparison.Ordinal) ? "Đã sao chép · " : "Đã dịch · ") + (MentionText.HasMention(text3) ? "bấm Thay vào ô chat để giữ nguyên @tag" : "bấm Thay vào ô chat để thay cả ô soạn");
 				}
 			}
-			QuickWindow.SetState(_quickTarget, _quickText, status, busy: false, canEdit: true, showApply, _quickContextLabel, showRetry: false, !read);
+			QuickWindow.SetState(_quickTarget, _quickText, status, busy: false, canEdit: true, showApply, _quickContextLabel, showRetry: false, !read, ExpectsMeaning(read));
 			if (_quickUndo.HasValue)
 			{
 				QuickWindow.ShowUndo(show: true);
+				// The chat box now holds the translation: what the user wrote stays in sight to compare with.
+				QuickWindow.SetOriginal(_quickUndo.Value.Capture.SurfaceText);
 			}
 			ApplyQuickChecks(text3, _quickText, read);
 			ShowQuickMeaning(assistantResult, chat);
@@ -1347,6 +1349,7 @@ public partial class MainWindow : Window
 				if (_quickUndo.HasValue)
 				{
 					QuickWindow.ShowUndo(show: true);
+					QuickWindow.SetOriginal(_quickUndo.Value.Capture.SurfaceText);
 				}
 			}
 			_quickExpires = DateTime.UtcNow.AddSeconds(_quickUndo.HasValue ? 15 : ((quickInsertResult == QuickInsertResult.Replaced) ? 8 : 18));
@@ -1515,6 +1518,7 @@ public partial class MainWindow : Window
 				if (_quickWindow?.IsVisible ?? false)
 				{
 					QuickWindow.ShowUndo(show: false);
+					QuickWindow.SetOriginal(null);
 					QuickWindow.SetApplyStatus((result == QuickInsertResult.Replaced) ? "Đã trả lại tin gốc vào ô chat." : "Đã trả lại tin gốc; xem lại ô chat trước khi gửi.", keepAvailable: true);
 					QuickWindow.ShowApply();
 				}
@@ -1551,13 +1555,41 @@ public partial class MainWindow : Window
 		}
 	}
 
-	// "Nghĩa": shown under the quick translation (and in the window) when it comes, after the translation.
+	// The user's own message is translated with its back-translation beside it ("Dịch ngược"): asked for with the
+	// translation, so the popup keeps its column from the first word.
+	private bool ExpectsMeaning(bool read)
+	{
+		return !read && _settings.MeaningCheckEnabled && _quickTarget != "vi";
+	}
+
+	// "Dịch ngược": shown beside the quick translation (and in the window) as it is written, after the translation.
 	private async void ShowQuickMeaning(AssistantResult result, ChatWindowInfo chat)
 	{
 		Task<string?> meaning = result.Meaning;
+		LiveText? live = result.MeaningLive;
+		Action<string>? onLive = null;
 		if (!meaning.IsCompleted)
 		{
 			_quickWindow?.SetMeaning(null, pending: true);
+			if (live != null)
+			{
+				// Raised on the stream's thread: shown from the window's, and only while this translation is the one shown.
+				onLive = delegate(string partial)
+				{
+					Dispatcher.BeginInvoke(delegate
+					{
+						if (!meaning.IsCompleted && !_exiting && (object)_quickChat == chat && !_quickBusy && string.Equals(_quickText, result.Result, StringComparison.Ordinal))
+						{
+							_quickWindow?.SetMeaningPartial(partial);
+						}
+					});
+				};
+				live.Changed += onLive;
+				if (live.Latest.Length > 0)
+				{
+					_quickWindow?.SetMeaningPartial(live.Latest);
+				}
+			}
 		}
 		string? text = null;
 		try
@@ -1566,6 +1598,13 @@ public partial class MainWindow : Window
 		}
 		catch
 		{
+		}
+		finally
+		{
+			if (live != null && onLive != null)
+			{
+				live.Changed -= onLive;
+			}
 		}
 		if (_exiting || (object)_quickChat != chat || _quickBusy || !string.Equals(_quickText, result.Result, StringComparison.Ordinal))
 		{
