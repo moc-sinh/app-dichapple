@@ -75,11 +75,12 @@ enum SonioxEvent: Equatable {
     /// speaker history across pauses; explicit single-person turns retain endpoint detection.
     /// `speakers`: each word says who said it, so a room of several people is cut sentence by
     /// sentence, speaker by speaker (one sentence of two people translated together read as nonsense).
-    /// `about`: what the talk is (its setting, topic, who the user is), for Soniox's `general` context,
-    /// which guides both the words it hears and its translation.
+    /// `about`: what the talk is (its setting, domain, topic), for Soniox's `general` context: a few short
+    /// labels, as its guide asks. `background`: what is too long for a label (who the user is, a long topic),
+    /// for its `text` context.
     static func configMessage(target: String, hints: [String],
                               terms: [String], pairs: [(source: String, target: String)], speakers: Bool,
-                              about: [(key: String, value: String)] = []) -> String {
+                              about: [(key: String, value: String)] = [], background: String = "") -> String {
         let expected = (hints + (speakers ? ["vi", "en", "zh", target] : [])).reduce(into: [String]()) {
             if !$1.isEmpty, !$0.contains($1) { $0.append($1) }
         }
@@ -98,6 +99,7 @@ enum SonioxEvent: Equatable {
         else { config["max_endpoint_delay_ms"] = 500 }
         var context: [String: Any] = [:]
         if !about.isEmpty { context["general"] = about.map { ["key": $0.key, "value": $0.value] } }
+        if !background.isEmpty { context["text"] = background }
         if !terms.isEmpty { context["terms"] = terms }
         if !pairs.isEmpty { context["translation_terms"] = pairs.map { ["source": $0.source, "target": $0.target] } }
         if !context.isEmpty { config["context"] = context }
@@ -121,6 +123,54 @@ enum SonioxEvent: Equatable {
         !["lo", "km"].contains(language.code)
     }
 
+    /// A topic up to this long is a label of the `general` context; a longer one is background (`text`).
+    static let topicLabel = 80
+
+    /// What Soniox is told about the talk (docs.soniox.com, "Context"): in `general`, two to eight short labels,
+    /// the domain and the topic first of all; in `text`, the longer background, in the user's own words: a topic
+    /// too long for a label, and who the user is (Cài đặt › Về bạn), which names their company and goods.
+    static func about(trade: Bool, topic: String, profile: String) -> (general: [(key: String, value: String)], text: String) {
+        func oneLine(_ text: String) -> String {
+            text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        var general = [(key: "setting", value: "Business meeting or talk between a Vietnamese professional and foreign partners")]
+        if trade { general.append(Trade.about) }
+        var background: [String] = []
+        let topic = oneLine(topic)
+        if topic.count > topicLabel {
+            background.append("Chủ đề cuộc họp: " + String(topic.prefix(500)))
+        } else if !topic.isEmpty {
+            general.append((key: "topic", value: topic))
+        }
+        let profile = oneLine(profile)
+        if !profile.isEmpty { background.append("Người dùng: " + String(profile.prefix(300))) }
+        return (general, background.joined(separator: "\n"))
+    }
+
+    /// A glossary term as people say it. "cấp đông rời (IQF)" is said "cấp đông rời" or "IQF", never with its
+    /// brackets: listed whole, Soniox waits for words that never come, and a translation told for them is never
+    /// used. The name before the brackets, then what is inside when it is another name for it (one or two
+    /// words: "IQF", "chanh dây"), not a remark ("đối diện Tân Thanh"). A bare syllable or pair of letters
+    /// ("na", "PD") is left out: too common a sound to listen for.
+    static func spokenForms(_ term: String) -> [String] {
+        let text = term.replacingOccurrences(of: "（", with: "(").replacingOccurrences(of: "）", with: ")")
+        var names = [text]
+        if let open = text.firstIndex(of: "("), let close = text[open...].firstIndex(of: ")") {
+            names = [String(text[..<open]) + " " + String(text[text.index(after: close)...]),
+                     String(text[text.index(after: open)..<close])]
+        }
+        var forms: [String] = []
+        for (index, name) in names.enumerated() {
+            let words = name.split(separator: " ")
+            let form = words.joined(separator: " ")
+            guard !form.isEmpty, index == 0 || words.count <= 2, !forms.contains(form) else { continue }
+            // Latin letters only: two of them are no word to listen for. Two Chinese characters are.
+            if form.count < 3, form.unicodeScalars.allSatisfy({ $0.value < 0x2E80 }) { continue }
+            forms.append(form)
+        }
+        return forms
+    }
+
     /// How much of Soniox's context the glossary takes at most (characters, with the JSON around each):
     /// Soniox refuses a context over about 10,000 (8,000 tokens), and the setting, the topic and who
     /// the user is go in it too.
@@ -137,18 +187,26 @@ enum SonioxEvent: Equatable {
         var pairs: [(source: String, target: String)] = []
         var termsLeft = termsRoom
         var pairsLeft = pairsRoom
-        func term(_ word: String) {
-            let cost = word.count + 3
-            guard !word.isEmpty, word.count <= 40, cost <= termsLeft, !terms.contains(word) else { return }
-            terms.append(word)
-            termsLeft -= cost
+        // A word to hear: as it is said, and with a letter in it (Soniox's guide: no numbers, codes or prices).
+        func term(_ written: String) {
+            for word in spokenForms(written) {
+                let cost = word.count + 3
+                guard word.count <= 40, cost <= termsLeft, !terms.contains(word),
+                      word.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) else { continue }
+                terms.append(word)
+                termsLeft -= cost
+            }
         }
+        // Each way the source is said gets the translation. The partners read theirs without brackets; the
+        // user's Vietnamese keeps them ("Pò Chài (đối diện Tân Thanh)" says where it is).
         func pair(vietnamese: String, other: String) {
-            let pair = intoVietnamese ? (source: other, target: vietnamese) : (source: vietnamese, target: other)
-            let cost = vietnamese.count + other.count + 25
-            guard cost <= pairsLeft, !pairs.contains(where: { $0.source == pair.source }) else { return }
-            pairs.append(pair)
-            pairsLeft -= cost
+            let target = intoVietnamese ? vietnamese : spokenForms(other).first ?? other
+            for source in spokenForms(intoVietnamese ? other : vietnamese) {
+                let cost = source.count + target.count + 25
+                guard cost <= pairsLeft, !pairs.contains(where: { $0.source == source }) else { continue }
+                pairs.append((source: source, target: target))
+                pairsLeft -= cost
+            }
         }
         for line in text.split(whereSeparator: \.isNewline) {
             let sides = line.split(separator: "=").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -770,18 +828,20 @@ final class SonioxSession {
     /// Tells who said each word (the room's session; the user's turn is one person).
     private let speakers: Bool
     private let about: [(key: String, value: String)]
+    private let background: String
     private let wire: ConversationSocketSession
     private var keepalive: Timer?
 
     /// `extra`: the trade's terms, after the glossary's (see `SonioxEvent.glossary`).
     init(apiKey: String, target: String, hints: [String], glossary: String, extra: [(vietnamese: String, other: String)] = [],
-         speakers: Bool, about: [(key: String, value: String)] = [],
+         speakers: Bool, about: [(key: String, value: String)] = [], background: String = "",
          makeSocket: @escaping (URLRequest) -> ConversationSocket = ConversationSocketSession.makeSocket) {
         self.apiKey = apiKey
         self.target = target
         self.hints = hints
         self.speakers = speakers
         self.about = about
+        self.background = background
         self.glossary = SonioxEvent.glossary(glossary, intoVietnamese: target == Language.vietnamese.code, extra: extra)
         // ConversationModel can queue up to 15 seconds of already captured PCM on reconnect.
         self.wire = ConversationSocketSession(maxPendingFrames: 192, maxPendingBytes: 1024 * 1024,
@@ -804,7 +864,7 @@ final class SonioxSession {
         guard !wire.isOpen, let url = URL(string: "wss://stt-rt.soniox.com/transcribe-websocket") else { return }
         wire.open(url: url, apiKey: apiKey, configuration: SonioxEvent.configMessage(target: target, hints: hints,
                                                 terms: glossary.terms, pairs: glossary.pairs, speakers: speakers,
-                                                about: about))
+                                                about: about, background: background))
         guard wire.isOpen else { return }
         stopKeepalive()
         // Common run loop modes also keep the stream alive while the user scrolls the transcript.

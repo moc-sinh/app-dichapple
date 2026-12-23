@@ -67,7 +67,7 @@ enum SelfCheck {
         check("a\u{00A0}b\r\n".comparable == "a b" && " \n".isBlank, "chat box text compare")
         check(HotKeys.read.label == "⌃⌥D" && HotKeys.write.label == "⌃⌥S" && HotKeys.conversation.label == "⌃⌥H", "shortcuts")
 
-        // The look (Mộc Sinh v2's tokens): words readable on their backgrounds, light and dark (WCAG AA 4.5:1).
+        // The look: words readable on their backgrounds, light and dark (WCAG AA 4.5:1).
         for (ok, name) in checkLook() { check(ok, name) }
 
         // Hội thoại.
@@ -88,19 +88,23 @@ enum SelfCheck {
         return failed == 0
     }
 
-    /// Text and its background, as `src/web/ui/contrast.test.ts` checks them on the web.
+    /// Text and its background, as `Theme.swift` pairs them.
     private static func checkLook() -> [(Bool, String)] {
         let pairs: [(String, (UInt32, UInt32), (UInt32, UInt32))] = [
-            ("ink on paper", (0x1F1E1B, 0xECE7DD), (0xF7F4EE, 0x121512)),
-            ("muted on paper", (0x6B655B, 0xA09A8F), (0xF7F4EE, 0x121512)),
-            ("muted on white", (0x6B655B, 0xA09A8F), (0xFFFFFF, 0x191D19)),
-            ("muted on silk", (0x6B655B, 0xA09A8F), (0xF3EFE7, 0x1E231E)),
+            ("ink on the page", (0x18201C, 0xE7ECE9), (0xF6F8F7, 0x101412)),
+            ("second ink on the quiet surface", (0x3A4640, 0xC3CBC6), (0xEEF2F0, 0x1D2320)),
+            ("muted on the page", (0x5C6862, 0x96A29B), (0xF6F8F7, 0x101412)),
+            ("muted on white", (0x5C6862, 0x96A29B), (0xFFFFFF, 0x171C19)),
+            ("muted on the quiet surface", (0x5C6862, 0x96A29B), (0xEEF2F0, 0x1D2320)),
             ("white on emerald", (0xFFFFFF, 0xFFFFFF), (0x1F5A43, 0x2F7356)),
             ("white on terracotta (Tôi nói)", (0xFFFFFF, 0xFFFFFF), (0xB4532A, 0xB4532A)),
-            ("emerald words on its chip", (0x1F5A43, 0x93CDB0), (0xE6EEE8, 0x1C3329)),
-            ("red words on their note", (0x9B3426, 0xF29A8A), (0xF6E4DF, 0x3A1F1B)),
-            ("yellow words on their note", (0x7A5513, 0xE5C07A), (0xF4E9D2, 0x332A19)),
-            ("terracotta words on white", (0x97421F, 0xF0A07C), (0xFFFFFF, 0x191D19)),
+            ("emerald words on its chip", (0x1F5A43, 0x8FCDB0), (0xE4EFE9, 0x1A3027)),
+            ("emerald words on the quiet surface (Dịch ngược)", (0x1F5A43, 0x8FCDB0), (0xEEF2F0, 0x1D2320)),
+            ("red words on their note", (0x9B3426, 0xF29A8A), (0xF8E7E3, 0x3A1F1B)),
+            ("yellow words on their note", (0x7A5513, 0xE5C07A), (0xF7EFDC, 0x332A19)),
+            ("indigo words on their note", (0x2D4C75, 0xA3C0E8), (0xE7EDF5, 0x182638)),
+            ("terracotta words on white", (0x97421F, 0xF0A07C), (0xFFFFFF, 0x171C19)),
+            ("terracotta words on its chip", (0x97421F, 0xF0A07C), (0xF8ECE4, 0x3A241A)),
         ]
         var results: [(Bool, String)] = []
         for (name, text, back) in pairs {
@@ -239,39 +243,67 @@ enum Screens {
         NSApplication.shared.finishLaunching()
         try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
 
+        // Soạn tin: the translation and its back-translation side by side, under what the user typed.
         let outgoing = PopupModel()
         outgoing.heading = "Tin của bạn → Tiếng Trung"
+        outgoing.targetName = "Tiếng Trung"
+        outgoing.expectsMeaning = true
+        outgoing.original = "Sếp ơi, chiều nay trước 4 giờ bên em gửi anh bảng báo giá đã cập nhật nhé. Giá FOB giữ nguyên 12,5 USD/kg, đơn tối thiểu 2 container."
         outgoing.text = "老板，我们今天下午4点前把更新后的报价单发给您。FOB价格保持12.5美元/公斤，最小订单2个集装箱。"
-        outgoing.meaning = "Sếp ơi, chiều nay trước 4 giờ bên em gửi anh bảng báo giá đã cập nhật. Giá FOB giữ 12,5 USD/kg, đơn tối thiểu 2 container."
+        outgoing.meaning = "Sếp ơi, trước 4 giờ chiều nay bên em sẽ gửi anh bảng báo giá đã cập nhật. Giá FOB giữ nguyên 12,5 USD/kg, đơn hàng tối thiểu 2 container."
         outgoing.status = "Đã thay bản dịch vào ô chat · chưa gửi."
         outgoing.canCopy = true
         outgoing.canUndo = true
-        shoot(PopupView(model: outgoing), "popup-1-outgoing", in: folder, width: 440)
+        shoot(PopupView(model: outgoing), "popup-1-outgoing", in: folder, width: outgoing.width)
 
         let pending = PopupModel()
         pending.heading = "Tin của bạn → Tiếng Thái"
+        pending.targetName = "Tiếng Thái"
+        pending.expectsMeaning = true
         pending.text = "พี่ครับ ผมจะส่งใบเสนอราคาให้ก่อนบ่ายสี่โมงวันนี้นะครับ"
         pending.meaning = ""
         pending.busy = true
         pending.status = "Đang thay vào ô chat…"
         pending.canCopy = true
-        shoot(PopupView(model: pending), "popup-2-meaning-coming", in: folder, width: 440)
+        shoot(PopupView(model: pending), "popup-2-meaning-coming", in: folder, width: pending.width)
 
         let incoming = PopupModel()
         incoming.heading = "Tin đối tác → Tiếng Việt"
         incoming.text = "Anh ơi, bên em đã nhận được hàng rồi ạ. Thứ 6 này anh gửi giúp em hoá đơn nhé."
         incoming.status = "Bấm Sao chép nếu cần dán bản dịch."
         incoming.canCopy = true
-        shoot(PopupView(model: incoming), "popup-3-incoming", in: folder, width: 440)
+        shoot(PopupView(model: incoming), "popup-3-incoming", in: folder, width: incoming.width)
 
         let blocked = PopupModel()
         blocked.heading = "Soạn tin"
         blocked.status = "MSTrans cần quyền Trợ năng để đọc tin đã bôi đen và thay bản dịch vào ô chat. Mở Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng, bật MSTrans, rồi bấm lại phím."
         blocked.failed = true
         blocked.showsAccessibility = true
-        shoot(PopupView(model: blocked), "popup-4-accessibility", in: folder, width: 440)
+        shoot(PopupView(model: blocked), "popup-4-accessibility", in: folder, width: blocked.width)
 
-        shoot(PopupView(model: outgoing), "popup-5-outgoing-dark", in: folder, width: 440, dark: true)
+        shoot(PopupView(model: outgoing), "popup-5-outgoing-dark", in: folder, width: outgoing.width, dark: true)
+
+        // Thay vào ô chat by hand, and a back-translation that did not come.
+        let apply = PopupModel()
+        apply.heading = "Tin của bạn → Tiếng Anh"
+        apply.targetName = "Tiếng Anh"
+        apply.expectsMeaning = true
+        apply.text = "Hi Mr. Wang, we will ship both containers this Friday. Please transfer the 30% deposit before Thursday."
+        apply.meaning = "Chào anh Vương, bên em sẽ giao cả hai container vào thứ Sáu này. Anh vui lòng chuyển khoản 30% tiền cọc trước thứ Năm."
+        apply.status = "Đã chép bản dịch · bấm Thay vào ô chat, hoặc ⌘V để dán."
+        apply.canApply = true
+        apply.canCopy = true
+        shoot(PopupView(model: apply), "popup-6-apply", in: folder, width: apply.width)
+
+        let lost = PopupModel()
+        lost.heading = "Tin của bạn → Tiếng Trung"
+        lost.targetName = "Tiếng Trung"
+        lost.expectsMeaning = true
+        lost.text = "好的，明天上午发货。"
+        lost.status = "Đã thay bản dịch vào ô chat · chưa gửi."
+        lost.canCopy = true
+        lost.canUndo = true
+        shoot(PopupView(model: lost), "popup-7-meaning-lost", in: folder, width: lost.width)
 
         for page in SettingsPage.allCases {
             shoot(SettingsView(navigation: SettingsNavigation(page: page)), "settings-\(page.rawValue)", in: folder, width: 840, height: 640)
@@ -284,6 +316,22 @@ enum Screens {
         let listening = MainWindowState(tab: .write)
         listening.micShown = true
         shoot(MainWindowView(state: listening), "main-3-write-while-listening", in: folder, width: 780, height: 700)
+        // Soạn tin đi with its result: the translation and its back-translation side by side, light and dark.
+        let written = TranslatorModel()
+        written.outgoing = true
+        written.source = "Sếp ơi, chiều nay trước 4 giờ bên em gửi anh bảng báo giá đã cập nhật nhé. Giá FOB giữ nguyên 12,5 USD/kg, đơn tối thiểu 2 container."
+        written.targetName = "Tiếng Trung"
+        written.expectsMeaning = true
+        written.result = outgoing.text
+        written.meaning = outgoing.meaning
+        shoot(TranslatorPane(model: written).background(MS.bg), "main-4-write-result", in: folder, width: 780, height: 560)
+        shoot(TranslatorPane(model: written).background(MS.bg), "main-5-write-result-dark", in: folder, width: 780, height: 560, dark: true)
+        let read = TranslatorModel()
+        read.outgoing = false
+        read.source = "老板，这批货周五能发吗？价格还是每公斤42块。"
+        read.targetName = "Tiếng Việt"
+        read.result = "Sếp ơi, lô hàng này thứ Sáu có giao được không? Giá vẫn 42 tệ một kg."
+        shoot(TranslatorPane(model: read).background(MS.bg), "main-6-read-result", in: folder, width: 780, height: 560)
         captureAccess(in: folder)
         if #available(macOS 14.0, *) {
             let host = ConversationHost()

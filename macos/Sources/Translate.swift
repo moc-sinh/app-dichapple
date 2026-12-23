@@ -18,11 +18,13 @@ final class Translate {
     /// After a replacement of the whole box: what Hoàn tác puts back.
     private var undoable: (capture: ChatCapture, original: String, translation: String)?
 
-    /// One Soạn tin: whether its translation reached the chat already (before its meaning check).
+    /// One Soạn tin: whether its translation reached the chat already (before its back-translation), and whether
+    /// its answer has ended (a piece of the back-translation still on its way must not replace the whole one).
     @MainActor
     private final class WriteJob {
         let capture: ChatCapture
         var delivered = false
+        var finished = false
         init(capture: ChatCapture) { self.capture = capture }
     }
 
@@ -143,12 +145,15 @@ final class Translate {
         let model = popup.model
         model.reset()
         model.heading = "Tin của bạn → \(MacInfo.title(target.name))"
+        model.targetName = MacInfo.title(target.name)
+        // The back-translation's column is there from the start: the popup keeps its width while both are written.
+        model.expectsMeaning = checkMeaning && target.code != Language.vietnamese.code
         model.busy = true
         model.status = "Đang dịch sang \(target.name)…"
         popup.show()
         let state = WriteJob(capture: capture)
         do {
-            let result = try await Translator(apiKey: key).translate(source, to: target, context: context, checkMeaning: checkMeaning) { partial, whole in
+            let result = try await Translator(apiKey: key).translate(source, to: target, context: context, checkMeaning: checkMeaning, progress: { partial, whole in
                 Task { @MainActor in
                     guard id == self.job, !state.delivered else { return }
                     if whole {
@@ -157,8 +162,16 @@ final class Translate {
                         self.showPartial(partial, id)
                     }
                 }
-            }
+            }, meaningProgress: { meaning in
+                // The back-translation as it is written, beside the translation already in the chat.
+                Task { @MainActor in
+                    guard id == self.job, state.delivered, !state.finished else { return }
+                    model.meaning = meaning
+                    self.popup.update()
+                }
+            })
             guard id == job else { return }
+            state.finished = true
             if !state.delivered {
                 await deliver(result.text, state, id, meaningComing: false)
                 guard id == job else { return }
@@ -169,11 +182,12 @@ final class Translate {
             popup.update()
         } catch {
             guard id == job, !(error is CancellationError) else { return }
+            state.finished = true
             if state.delivered {
-                // The translation is in; only its meaning check was lost.
+                // The translation is in; only its back-translation was lost (its column says so).
                 model.meaning = nil
                 model.busy = false
-                model.status += " Chưa kiểm tra được nghĩa."
+                if !model.expectsMeaning { model.status += " Chưa dịch ngược được." }
                 popup.update()
             } else {
                 fail(error)
@@ -215,6 +229,9 @@ final class Translate {
             model.status = result == .replaced
                 ? "Đã thay bản dịch vào ô chat · chưa gửi."
                 : "Đã dán bản dịch vào ô chat · xem lại trước khi gửi."
+            // The box now holds the translation: what the user typed stays in the popup, to read against the
+            // back-translation.
+            model.original = capture.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if capture.origin == .box {
                 undoable = (capture, capture.text, translation)
                 model.canUndo = true
@@ -267,6 +284,8 @@ final class Translate {
         let model = popup.model
         model.canUndo = false
         model.meaning = nil
+        model.expectsMeaning = false
+        model.original = nil
         model.busy = true
         model.status = "Đang trả lại câu gốc vào ô chat…"
         popup.update()

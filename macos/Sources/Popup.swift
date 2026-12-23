@@ -9,8 +9,16 @@ final class PopupModel: ObservableObject {
     @Published var status = ""
     @Published var failed = false
     @Published var busy = false
-    /// "Nghĩa": nil none, "" still coming.
+    /// "Dịch ngược": nil none, "" still coming.
     @Published var meaning: String?
+    /// A back-translation is asked for with this translation: its column is there from the start, so the popup
+    /// keeps its width and the translation its place while both are written.
+    @Published var expectsMeaning = false
+    /// The language of the translation, as "Tiếng Trung" (over its column, beside "Dịch ngược · Tiếng Việt").
+    @Published var targetName = ""
+    /// What the user typed, once the translation has taken its place in the chat box: to read against the
+    /// back-translation.
+    @Published var original: String?
     @Published var note: String?
     @Published var canCopy = false
     @Published var canApply = false
@@ -28,20 +36,34 @@ final class PopupModel: ObservableObject {
     var openAccessibility: () -> Void = {}
     var openAccess: () -> Void = {}
 
+    /// The translation and its back-translation side by side.
+    var parallel: Bool { expectsMeaning || meaning != nil }
+
+    /// The popup's width: wider with the two columns.
+    var width: CGFloat { parallel ? PopupView.parallelWidth : PopupView.singleWidth }
+
     func reset() {
         heading = ""; text = ""; status = ""; failed = false; busy = false; meaning = nil; note = nil
+        expectsMeaning = false; targetName = ""; original = nil
         canCopy = false; canApply = false; canUndo = false
         showsSettings = false; showsAccessibility = false; showsAccess = false
     }
 }
 
 struct PopupView: View {
+    static let singleWidth: CGFloat = 440
+    static let parallelWidth: CGFloat = 680
+
     @ObservedObject var model: PopupModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
-                MSLabel(text: model.heading)
+                Text(model.heading)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(MS.ink)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 if model.busy { ProgressView().controlSize(.small).scaleEffect(0.75).frame(width: 16, height: 16) }
                 Button(action: { model.close() }) {
@@ -55,25 +77,30 @@ struct PopupView: View {
                 .help("Đóng")
                 .accessibilityLabel("Đóng")
             }
-            if !model.text.isEmpty {
-                if model.text.count > 700 {
+            if let original = model.original, !original.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    MSLabel(text: "Bạn viết")
+                    Text(original)
+                        .font(.system(size: 13))
+                        .foregroundColor(MS.ink2)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if model.parallel {
+                if long {
+                    ScrollView { columns }.frame(height: 320)
+                } else {
+                    columns
+                }
+            } else if !model.text.isEmpty {
+                if long {
                     ScrollView { translation }.frame(height: 320)
                 } else {
                     translation
                 }
-            }
-            if let meaning = model.meaning {
-                VStack(alignment: .leading, spacing: 3) {
-                    MSLabel(text: "Nghĩa")
-                    Text(meaning.isEmpty ? "Đang kiểm tra…" : meaning)
-                        .font(.system(size: 13))
-                        .foregroundColor(meaning.isEmpty ? MS.muted : MS.ink2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: MS.radiusSM, style: .continuous).fill(MS.surface2))
             }
             if let note = model.note, !note.isEmpty {
                 MSNote(text: note, tone: .attention)
@@ -100,10 +127,15 @@ struct PopupView: View {
             }
         }
         .padding(EdgeInsets(top: 12, leading: 16, bottom: 14, trailing: 12))
-        .frame(width: 440, alignment: .leading)
+        .frame(width: model.width, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .background(MS.surface)
         .onHover { model.hovering = $0 }
+    }
+
+    /// Too long to show whole: the words scroll inside the popup. Two columns hold half as much a line.
+    private var long: Bool {
+        max(model.text.count, model.meaning?.count ?? 0) > (model.parallel ? 520 : 700)
     }
 
     private var translation: some View {
@@ -113,6 +145,43 @@ struct PopupView: View {
             .lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The translation and, beside it, what it says back in Vietnamese: two columns of the same width, read
+    /// line against line. The back-translation sits on the quiet surface, so the eye knows which one is sent.
+    private var columns: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                MSLabel(text: model.targetName.isEmpty ? "Bản dịch" : "Bản dịch · \(model.targetName)")
+                if model.text.isEmpty {
+                    Text("Đang dịch…").font(.system(size: 13)).foregroundColor(MS.muted)
+                } else {
+                    translation
+                }
+            }
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            VStack(alignment: .leading, spacing: 4) {
+                MSLabel(text: "Dịch ngược · Tiếng Việt", color: MS.brandInk)
+                Text(meaningShown)
+                    .font(.system(size: 14))
+                    .foregroundColor((model.meaning ?? "").isEmpty ? MS.muted : MS.ink2)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: MS.radiusMD, style: .continuous).fill(MS.surface2))
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    /// The back-translation, or what is known of it: still being written, or lost with the connection.
+    private var meaningShown: String {
+        if let meaning = model.meaning, !meaning.isEmpty { return meaning }
+        return model.busy || model.meaning != nil ? "Đang dịch ngược…" : "Chưa dịch ngược được lần này."
     }
 
     /// The buttons shown. The one to press next is filled: putting the translation in, or what unblocks MSTrans;
@@ -157,7 +226,7 @@ final class Popup {
 
     init() {
         hosting = ClickThroughHostingView(rootView: PopupView(model: model))
-        panel = PopupPanel(contentRect: NSRect(x: 0, y: 0, width: 440, height: 120),
+        panel = PopupPanel(contentRect: NSRect(x: 0, y: 0, width: PopupView.singleWidth, height: 120),
                            styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
                            backing: .buffered, defer: true)
         panel.titleVisibility = .hidden
@@ -217,8 +286,15 @@ final class Popup {
         let height = min(max(size.height, 60), 620)
         var frame = panel.frame
         let top = frame.maxY
-        frame.size = NSSize(width: 440, height: height)
-        if panel.isVisible { frame.origin.y = top - height }
+        // Two columns when a back-translation goes with the translation; the left edge stays, unless the wider
+        // popup would leave the screen.
+        frame.size = NSSize(width: model.width, height: height)
+        if panel.isVisible {
+            frame.origin.y = top - height
+            if let area = (panel.screen ?? NSScreen.main)?.visibleFrame, frame.maxX > area.maxX - 8 {
+                frame.origin.x = max(area.minX + 8, area.maxX - 8 - frame.width)
+            }
+        }
         panel.setFrame(frame, display: true)
     }
 

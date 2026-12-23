@@ -117,6 +117,20 @@ expect(!english.contains("fill it first") && english.contains("no analysis or ex
        "written translation relies on native reasoning without synthetic working notes")
 expect(TranslationModel.luna.textReasoningEffort == "high" && TranslationModel.luna.reasoningEffort == "none",
        "high effort for text leaves realtime speech effort unchanged")
+// Close to the words typed, each in the exactly right word (the owner's standard, 12/2026), both ways and in speech;
+// the back-translation mirrors the translation, never the user's own message.
+for prompt in [english, Prompt.incoming(), Prompt.meeting()] {
+    expect(prompt.contains("Translate what was written, not what could have been written")
+           && prompt.contains("the standard IELTS calls band 9") && prompt.contains("Exact does not mean elaborate")
+           && !prompt.contains("word for word"), "close to the source wording, exact word choice")
+}
+expect(english.contains("Follow the user's own wording") && english.contains("Register: \(SharedStore.tone.instruction)"),
+       "outgoing: the user's own wording, the tone as a register")
+expect(english.contains("Work only from your translation") && english.contains("must show that difference as it is"),
+       "the back-translation shows what the partner will read")
+expect(Prompt.incoming().contains("Stay close to what the partner wrote") && Prompt.meeting().contains("Stay close to what the speaker said"),
+       "into Vietnamese: close to what was written or said")
+expect(Prompt.spoken(into: "English").contains("as close to their own words as speech allows"), "speech: the speaker's own words")
 let lao = Prompt.outgoing(target: Language.named("lo")!)
 expect(lao.contains("into Lao.") && lao.contains("ອ້າຍ/ເອື້ອຍ/ນ້ອງ") && lao.contains("ordinary digits"), "Lao guidance")
 let khmer = Prompt.outgoing(target: Language.named("km")!)

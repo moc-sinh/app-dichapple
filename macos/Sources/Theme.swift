@@ -1,57 +1,57 @@
 import AppKit
 import SwiftUI
 
-/// "Mộc Sinh Fruit — Vietnam Quiet Luxury", the look of Mộc Sinh v2 (moc-sinh/dnminh, `src/web/ui/tokens.css`):
-/// a warm paper page, white surfaces with a hairline, deep emerald only for the one main button and what is
-/// chosen, gold as a thin mark on the open item, muted status colours that always come with words. A serif only
-/// for a window's title and a first-time empty screen; never in rows, numbers, buttons or chips.
-/// Every value is the web's, light and dark; nothing else in `Sources/` writes a colour.
+/// MSTrans's look on the Mac, the same as on Windows (12/2026): a quiet, cool-neutral page with a breath of the
+/// brand's green in it, white surfaces with a hairline, deep emerald only for the one main button and what is
+/// chosen, terracotta for the partner, muted status colours that always come with words. The system's own sans
+/// everywhere (San Francisco): no serif, no capitals for labels. Light and dark; nothing else in `Sources/`
+/// writes a colour. Every pair of words and background is checked at 4.5:1 or better (`SelfCheck.checkLook`).
 enum MS {
-    // Paper, surfaces, lines.
-    static let bg = color(0xF7F4EE, 0x121512)
-    static let surface = color(0xFFFFFF, 0x191D19)
-    static let surface2 = color(0xF3EFE7, 0x1E231E)
-    static let sunken = color(0xEBE5DA, 0x232923)
-    static let line = color(0xE4DED2, 0x2D332D)
-    static let lineStrong = color(0x8A8274, 0x727A6F)
+    // The page, surfaces, lines.
+    static let bg = color(0xF6F8F7, 0x101412)
+    static let surface = color(0xFFFFFF, 0x171C19)
+    static let surface2 = color(0xEEF2F0, 0x1D2320)
+    static let sunken = color(0xE2E8E5, 0x252C28)
+    static let line = color(0xE1E7E4, 0x2A322E)
+    static let lineStrong = color(0x87938D, 0x6F7A74)
 
     // Words.
-    static let ink = color(0x1F1E1B, 0xECE7DD)
-    static let ink2 = color(0x48443D, 0xCDC7BB)
-    static let muted = color(0x6B655B, 0xA09A8F)
+    static let ink = color(0x18201C, 0xE7ECE9)
+    static let ink2 = color(0x3A4640, 0xC3CBC6)
+    static let muted = color(0x5C6862, 0x96A29B)
 
-    // The brand: the main button and what is chosen. Gold marks the open item. Terracotta is the partner.
+    // The brand: the main button and what is chosen. Gold marks what needs a look. Terracotta is the partner.
     static let brand = color(0x1F5A43, 0x2F7356)
     static let brandHover = color(0x194B38, 0x367D5E)
     static let brandPressed = color(0x143E2E, 0x29664C)
-    static let brandInk = color(0x1F5A43, 0x93CDB0)
-    static let brandSoft = color(0xE6EEE8, 0x1C3329)
+    static let brandInk = color(0x1F5A43, 0x8FCDB0)
+    static let brandSoft = color(0xE4EFE9, 0x1A3027)
     static let onBrand = Color.white
     static let gold = color(0xB38B4D, 0xB38B4D)
     static let accent = color(0xB4532A, 0xB4532A)
     static let accentInk = color(0x97421F, 0xF0A07C)
-    static let accentSoft = color(0xF6E8DF, 0x3A241A)
+    static let accentSoft = color(0xF8ECE4, 0x3A241A)
 
-    // States: lacquer red, earth yellow, indigo; "fine" is the brand.
+    // States: red, earth yellow, indigo; "fine" is the brand.
     static let danger = color(0xA3392B, 0xC2483A)
     static let dangerInk = color(0x9B3426, 0xF29A8A)
-    static let dangerSoft = color(0xF6E4DF, 0x3A1F1B)
+    static let dangerSoft = color(0xF8E7E3, 0x3A1F1B)
     static let warningInk = color(0x7A5513, 0xE5C07A)
-    static let warningSoft = color(0xF4E9D2, 0x332A19)
+    static let warningSoft = color(0xF7EFDC, 0x332A19)
     static let infoInk = color(0x2D4C75, 0xA3C0E8)
-    static let infoSoft = color(0xE4EAF2, 0x182638)
+    static let infoSoft = color(0xE7EDF5, 0x182638)
 
     // AppKit's copies, for window backgrounds.
-    static let nsBg = nsColor(0xF7F4EE, 0x121512)
-    static let nsSurface = nsColor(0xFFFFFF, 0x191D19)
+    static let nsBg = nsColor(0xF6F8F7, 0x101412)
+    static let nsSurface = nsColor(0xFFFFFF, 0x171C19)
 
-    // Shape: 6 / 10 / 14, as the web.
+    // Shape: 6 / 10 / 14.
     static let radiusSM: CGFloat = 6
     static let radiusMD: CGFloat = 10
     static let radiusLG: CGFloat = 14
 
-    /// A window's title: the serif (New York on the Mac, as Fraunces on the web).
-    static func title(_ size: CGFloat = 22) -> Font { .system(size: size, weight: .semibold, design: .serif) }
+    /// A window's title: the system's sans, semibold. Weight and size carry the hierarchy, not a second typeface.
+    static func title(_ size: CGFloat = 22) -> Font { .system(size: size, weight: .semibold) }
 
     private static func color(_ light: UInt32, _ dark: UInt32) -> Color { Color(nsColor: nsColor(light, dark)) }
 
@@ -111,20 +111,21 @@ enum MSTone {
     }
 }
 
-/// A group's name: small capitals, spaced, muted (the web's "nhãn lụa").
+/// A group's name: small, semibold, muted, written as a sentence (capitals with Vietnamese marks read badly).
 struct MSLabel: View {
     let text: String
+    var color: Color = MS.muted
 
     var body: some View {
-        Text(text.uppercased(with: Locale(identifier: "vi_VN")))
-            .font(.system(size: 11, weight: .semibold))
-            .tracking(0.9)
-            .foregroundColor(MS.muted)
+        Text(text)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundColor(color)
+            .lineLimit(1)
             .accessibilityAddTraits(.isHeader)
     }
 }
 
-/// A window's title on the paper, with what goes with it on the same line. No sentence under it.
+/// A window's title on the page, with what goes with it on the same line. No sentence under it.
 struct MSPageTitle<Trailing: View>: View {
     let title: String
     var detail: String?
@@ -166,7 +167,7 @@ struct MSCard<Content: View>: View {
     }
 }
 
-/// A named group: the label on the paper, the rows on a card.
+/// A named group: the label on the page, the rows on a card.
 struct MSSection<Content: View>: View {
     let title: String
     @ViewBuilder var content: Content
@@ -260,8 +261,8 @@ extension MSNote where Actions == EmptyView {
     }
 }
 
-/// The web's five buttons, three of which the Mac needs: the one main action (emerald), the others (white with a
-/// hairline), and quiet ones (words in emerald). `danger` for deleting.
+/// The buttons: the one main action (emerald), the others (white with a hairline), and quiet ones (words in
+/// emerald). `danger` for deleting.
 struct MSButtonStyle: ButtonStyle {
     enum Kind { case primary, secondary, quiet, danger }
 
@@ -327,7 +328,7 @@ private struct MSButtonBody: View {
     }
 }
 
-/// A text box on white with the web's input border.
+/// A text box on white with the input border.
 struct MSField: ViewModifier {
     var height: CGFloat = 32
     var font: Font = .system(size: 13)
@@ -372,7 +373,7 @@ private struct ClearEditorBackground: ViewModifier {
     }
 }
 
-/// The web's segmented block: one of a few ways, the chosen one raised on white. A marked one has a red dot before
+/// The segmented block: one of a few ways, the chosen one raised on white. A marked one has a red dot before
 /// its name (a recording light: Hội thoại's microphone is on), and the mark's words for VoiceOver.
 struct MSSegmented<Value: Hashable>: View {
     @Binding var selection: Value
@@ -426,7 +427,7 @@ extension View {
     }
 }
 
-/// MSTrans's windows on the paper colour, title bar included.
+/// MSTrans's windows on the page colour, title bar included.
 enum MSWindow {
     @MainActor
     static func dress(_ window: NSWindow, surface: Bool = false) {
