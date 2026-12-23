@@ -21,6 +21,8 @@ import vn.mocsinh.mstrans.core.conversation.SonioxEvent
 import vn.mocsinh.mstrans.core.conversation.SonioxSession
 import vn.mocsinh.mstrans.core.conversation.SonioxToken
 import vn.mocsinh.mstrans.core.conversation.SonioxTranscript
+import vn.mocsinh.mstrans.core.conversation.SpeakerRoster
+import vn.mocsinh.mstrans.core.conversation.Meeting
 import vn.mocsinh.mstrans.core.conversation.SpeechSegmenter
 import vn.mocsinh.mstrans.core.conversation.SpeechServices
 import vn.mocsinh.mstrans.core.conversation.Trade
@@ -761,6 +763,47 @@ class ConversationPartsTest {
             "over ten times cheaper than Dịch liền")
         val checked = CostMeter.perHour(true, true, TranslationModel.LUNA, true, false, translatesAgain = true)
         c.check(abs(checked - 0.18 - 2 * 0.0756) < 1e-9, "each sentence translated again by Luna, and about once ahead: about 0.15 USD more an hour")
+        c.done()
+    }
+
+    /** The meeting's own numbers for the room's voices, and the names the user gives them. */
+    @Test
+    fun speakerRosterAndNames() {
+        val c = Checks()
+        fun said(text: String, speaker: String, final: Boolean = true) = SonioxToken(text, final, false, "zh", speaker)
+        val roster = SpeakerRoster()
+        // The user's own voice was Soniox's "1" and taken out before: the first partner kept is Người 1.
+        c.check(roster.number(listOf(said("你好", "2"), said("好", "3", final = false))).map { it.speaker } == listOf("1", "2"),
+            "numbered as they are first heard; a guess shows under the number it would get")
+        c.check(roster.count == 1, "a guess takes no number")
+        c.check(roster.number(listOf(said("好的", "5"), said("", ""))).map { it.speaker } == listOf("2", ""), "the guess was taken back: no gap")
+        c.check(roster.number(listOf(said("嗯", "3", final = false), said("对", "4", final = false), said("是", "2"))).map { it.speaker } ==
+            listOf("3", "4", "1"), "two guessed voices at once are not one; a known voice keeps its number")
+        c.check(roster.number(listOf(SonioxToken("Vâng", true, true, "vi", "5"))).first().speaker == "2", "the translation carries its speaker's number")
+        roster.newSession()
+        c.check(roster.number(listOf(said("我们", "1"), said("可以", "2"), said("吗", "1"))).map { it.speaker } == listOf("3", "4", "3"),
+            "a new session numbers its voices anew: none takes a number someone had")
+        c.check(SpeakerRoster(6).number(listOf(said("好", "1"))).first().speaker == "7", "a meeting taken up again goes on from its last number")
+
+        c.check(SpokenContext.speaker(false, "2", "Anh Vương") == "Người 2 (Anh Vương)" && SpokenContext.speaker(false, "2") == "Người 2" &&
+            SpokenContext.speaker(true, "2", "x") == "User" && SpokenContext.speaker(false, "", "x") == "Participant",
+            "who GPT is told spoke, with the user's name for them")
+        c.check(Prompt.spoken("Vietnamese").contains("the same name is the same person"), "GPT is told what the names mean")
+
+        c.check(Meeting.cleanName(" Anh <Vương>\n") == "Anh Vương" && Meeting.cleanName("x".repeat(40)).length == 24, "a name as it is kept")
+        val meeting = Meeting(id = "m", started = 0)
+        meeting.lines.add(Meeting.Line(1_000, false, "zh", "好的", "Được", "vi", "2"))
+        meeting.lines.add(Meeting.Line(2_000, true, "vi", "Vâng", "好", "zh"))
+        c.check(meeting.who(meeting.lines[0]) == "Người 2 · ${Language.displayName("zh")}" && meeting.who(meeting.lines[1]) == "Tôi", "no name: the number")
+        meeting.speakerNames["2"] = "Anh Vương"
+        c.check(meeting.who(meeting.lines[0]) == "Anh Vương · ${Language.displayName("zh")}" && meeting.transcript.contains("] Anh Vương · "),
+            "the name on the screen and in the minutes")
+        val read = Meeting.fromJson(meeting.toJson())
+        c.check(read?.speakerNames == mapOf("2" to "Anh Vương") && read == meeting, "kept with the meeting: ${read?.speakerNames}")
+        c.check(Meeting.fromJson(Meeting(id = "old", started = 0).toJson())?.speakerNames?.isEmpty() == true &&
+            !Meeting(id = "old", started = 0).toJson().containsKey("speakerNames"), "a meeting saved before has none")
+        val copy = meeting.copyDeep().also { it.speakerNames["3"] = "Chị Li" }
+        c.check(meeting.speakerNames.size == 1 && copy.speakerNames.size == 2, "a snapshot's names are its own")
         c.done()
     }
 

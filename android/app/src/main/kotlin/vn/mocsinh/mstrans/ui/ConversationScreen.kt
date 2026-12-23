@@ -265,6 +265,8 @@ class ConversationScreen(private val activity: MainActivity) : Screen {
                 append(e.id).append(e.state.toString()).append(e.text.length).append(':').append(e.translation.length)
                     .append(e.language).append(e.target).append(e.speaker).append(';')
             }
+            // A name given or taken back shows on every sentence of that voice.
+            for ((number, name) in model.meeting.speakerNames) append(number).append('=').append(name).append(';')
         }
         val empty = entries.isEmpty()
         hint.visibility = if (empty) View.VISIBLE else View.GONE
@@ -302,19 +304,62 @@ class ConversationScreen(private val activity: MainActivity) : Screen {
     /** What a block was said in, once known (its sentences share it). */
     private fun language(block: List<ConversationModel.Entry>): String = block.firstOrNull { it.language.isNotEmpty() }?.language ?: ""
 
-    /** Green: the user. Orange: a partner. Grey: someone speaking Vietnamese. */
+    /**
+     * Green: the user. A voice told apart: its own colour, the same wherever it speaks. Otherwise
+     * orange for a partner and grey for someone speaking Vietnamese.
+     */
     private fun accent(block: List<ConversationModel.Entry>): Int = when {
         block[0].mine -> c.green
-        language(block) == Language.vietnamese.code -> c.secondary
-        else -> c.orange
+        else -> c.speaker(block[0].speaker, model.meeting.speakerNames)
+            ?: if (language(block) == Language.vietnamese.code) c.secondary else c.orange
     }
 
     private fun who(block: List<ConversationModel.Entry>): String {
         val first = block[0]
         if (first.mine) return "Tôi → ${Language.displayName(first.target)}"
-        val speaker = if (first.speaker.isEmpty()) "" else "Người ${first.speaker} · "
+        val speaker = if (first.speaker.isEmpty()) "" else (model.meeting.nameOfSpeaker(first.speaker) ?: "Người ${first.speaker}") + " · "
         val language = language(block)
         return speaker + if (language.isEmpty()) "Đang nghe" else Language.displayName(language)
+    }
+
+    /**
+     * A tap on a voice's name: who it is ("Người 2" is anh Vương), or that it is someone already named
+     * (the same person heard again under a new number), for the screen, the minutes and GPT.
+     */
+    private fun nameSpeaker(number: String) {
+        val current = model.meeting.nameOfSpeaker(number)
+        val others = model.speakerNames.filter { it != current }
+        val options = ArrayList<String>().apply {
+            add("Đặt tên…")
+            for (name in others) add("Là $name")
+            if (current != null) add("Bỏ tên")
+        }
+        if (options.size == 1) return typeSpeakerName(number, current)
+        AlertDialog.Builder(activity)
+            .setTitle(current ?: "Người $number")
+            .setItems(options.toTypedArray()) { _, which ->
+                when {
+                    which == 0 -> typeSpeakerName(number, current)
+                    which <= others.size -> model.nameSpeaker(number, others[which - 1])
+                    else -> model.nameSpeaker(number, "")
+                }
+            }
+            .show()
+    }
+
+    private fun typeSpeakerName(number: String, current: String?) {
+        val field = activity.field("Tên, ví dụ: Anh Vương", current ?: "")
+        val box = FrameLayout(activity).apply {
+            setPadding(activity.dp(20), activity.dp(8), activity.dp(20), 0)
+            addView(field, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("Người $number là ai?")
+            .setMessage("Tên hiện thay cho “Người $number” trên màn hình, trong biên bản và giúp bản dịch xưng hô đúng.")
+            .setView(box)
+            .setPositiveButton("Lưu") { _, _ -> model.nameSpeaker(number, field.text.toString()) }
+            .setNegativeButton("Hủy", null)
+            .show()
     }
 
     /**
@@ -327,8 +372,16 @@ class ConversationScreen(private val activity: MainActivity) : Screen {
         val accent = accent(block)
         val card = activity.card(accent, spacing = 8, compact = true)
         card.addView(activity.horizontal(6).apply {
-            addView(activity.label(who(block), TextSize.CAPTION, accent, bold = true)
-                .leading(if (first.mine) R.drawable.ic_person else R.drawable.ic_people, accent, 14, 4), weighted())
+            val name = activity.label(who(block), TextSize.CAPTION, accent, bold = true)
+                .leading(if (first.mine) R.drawable.ic_person else R.drawable.ic_people, accent, 14, 4)
+            if (!first.mine && first.speaker.isNotEmpty()) {
+                val number = first.speaker
+                name.setOnClickListener { nameSpeaker(number) }
+                name.contentDescription = "${name.text}. Chạm để đặt tên cho người nói này"
+                // A finger's worth of room around the small label.
+                name.setPadding(0, activity.dp(6), activity.dp(12), activity.dp(6))
+            }
+            addView(name, weighted())
             addView(activity.label(Dates.time(first.at), TextSize.CAPTION, c.secondary))
         }, matchWidth())
         for (entry in block) card.addView(sentenceView(entry), matchWidth())
@@ -793,8 +846,9 @@ class ConversationScreen(private val activity: MainActivity) : Screen {
                 for (line in meeting.lines) {
                     addView(activity.vertical(4).apply {
                         addView(activity.horizontal().apply {
-                            addView(activity.label(line.who, TextSize.FOOTNOTE,
-                                if (line.mine) c.green else c.orange, bold = true), weighted())
+                            addView(activity.label(meeting.who(line), TextSize.FOOTNOTE,
+                                if (line.mine) c.green else c.speaker(line.speaker ?: "", meeting.speakerNames) ?: c.orange,
+                                bold = true), weighted())
                             addView(activity.label(Dates.time(line.at), TextSize.CAPTION, c.secondary))
                         }, matchWidth())
                         addView(activity.label(line.translation.ifEmpty { line.text }, TextSize.BODY).selectable())

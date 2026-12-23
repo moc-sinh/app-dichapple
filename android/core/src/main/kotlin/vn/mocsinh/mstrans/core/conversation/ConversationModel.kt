@@ -373,7 +373,8 @@ class ConversationModel(
         private const val SUMMARY_INSTRUCTIONS =
             "You write the minutes of a business meeting for a Vietnamese professional. The input is its transcript: each " +
                 "sentence with its time, who spoke (\"Tôi\" is the user, otherwise the language spoken, after \"Người 1\", \"Người 2\"… " +
-                "when the speakers were told apart, which may now and then be wrong), what was said (recognised " +
+                "or the name the user gave that person, when the speakers were told apart, which may now and then be wrong), " +
+                "what was said (recognised " +
                 "automatically, so it may hold recognition mistakes) and its translation. Write in Vietnamese, short and plain, " +
                 "under these headings: \"Nội dung chính\" (bullets), \"Đã thống nhất\" (decisions; numbers, prices, quantities and " +
                 "dates exactly as said), \"Việc cần làm\" (who does what, by when, when said), \"Còn bỏ ngỏ\" (open questions). " +
@@ -591,6 +592,8 @@ class ConversationModel(
     private var mineTailUntil = 0L
     /** The user's voice taken out of what the room's Soniox session hears in their turns. */
     private var myVoice = MyVoiceFilter()
+    /** The meeting's own numbers for the room's voices, kept over every Soniox session of it. */
+    private var roster = SpeakerRoster()
     private var liveRetries = 0
     private var sonioxToVietnamese: SonioxSession? = null
     private var sonioxToPartner: SonioxSession? = null
@@ -869,6 +872,7 @@ class ConversationModel(
         billLive()
         meetings.save(meeting)
         meeting = Meeting(topic = topic.ifEmpty { null })
+        roster = SpeakerRoster()
         recordedLines.clear()
         entries.clear()
         heardTimes.clear()
@@ -1118,11 +1122,27 @@ class ConversationModel(
      * done (names and terms stay the same from one sentence to the next), and the topic.
      */
     private fun spokenContext(entry: Entry): SpokenContext {
+        fun who(entry: Entry) = SpokenContext.speaker(entry.mine, entry.speaker, meeting.nameOfSpeaker(entry.speaker) ?: "")
         val lines = entries.filter { it.at < entry.at && it.text.isNotEmpty() }.takeLast(CONTEXT_LINES).map {
-            SpokenContext.Line(SpokenContext.speaker(it.mine, it.speaker), it.text, if (it.state == State.Done) it.translation else "")
+            SpokenContext.Line(who(it), it.text, if (it.state == State.Done) it.translation else "")
         }
-        return SpokenContext(SpokenContext.speaker(entry.mine, entry.speaker), lines, topic, if (trade) Trade.prompt else "")
+        return SpokenContext(who(entry), lines, topic, if (trade) Trade.prompt else "")
     }
+
+    /**
+     * The user says who a voice is ("Người 2" is anh Vương), for the screen, the minutes and GPT's forms
+     * of address; an empty name takes it back. The same name on two numbers: one person.
+     */
+    fun nameSpeaker(number: String, name: String) {
+        if (number.isEmpty()) return
+        val clean = Meeting.cleanName(name)
+        if (clean.isEmpty()) meeting.speakerNames.remove(number) else meeting.speakerNames[number] = clean
+        if (meeting.lines.isNotEmpty()) meetings.save(meeting)
+        changed()
+    }
+
+    /** The names given so far, to pick one again for a voice heard under a new number. */
+    val speakerNames: List<String> get() = meeting.speakerNames.values.toSortedSet().toList()
 
     /**
      * GPT's translation of `entry`, asked a second time alongside when the first answer is slow:
@@ -1885,6 +1905,9 @@ class ConversationModel(
         origins.clear()
         replayFrom.clear()
         myVoice = MyVoiceFilter()
+        // Listening again in the same meeting: its people keep their numbers, new voices get the next.
+        val numbered = (meeting.lines.mapNotNull { it.speaker } + entries.map { it.speaker }).mapNotNull { it.toIntOrNull() }.maxOrNull() ?: 0
+        roster = SpeakerRoster(maxOf(roster.count, numbered))
         sonioxLags = SonioxLags(now())
         sonioxToVietnamese = makeSoniox(Language.vietnamese.code)
         // Start the other stream only on the first push-to-talk turn.
@@ -1906,8 +1929,11 @@ class ConversationModel(
         session.onEvent = { soniox(it, session) }
         sonioxSent[room] = 0.0
         sonioxSentAt.remove(room)
-        // Soniox numbers a new session's speakers anew.
-        if (room) myVoice.newSession()
+        // Soniox numbers a new session's speakers anew: the meeting's own numbers go on from the last.
+        if (room) {
+            myVoice.newSession()
+            roster.newSession()
+        }
         session.open()
         // Opened again after a drop: sent at once what the one before had not settled, and what was said meanwhile.
         val trail = trails[room]
@@ -1973,7 +1999,8 @@ class ConversationModel(
                 // Nothing new, nothing guessed to take back.
                 if (event.tokens.isEmpty() && transcripts[fromOthers]?.showsGuess != true) return
                 val transcript = transcripts.getOrPut(fromOthers) { newTranscript(session.target) }
-                val heard = if (fromOthers) myVoice.filter(event.tokens, origins[true] ?: 0.0) else event.tokens
+                // The user's own words out first, so only the others' voices are numbered.
+                val heard = if (fromOthers) roster.number(myVoice.filter(event.tokens, origins[true] ?: 0.0)) else event.tokens
                 val finished = transcript.take(heard)
                 // How far the words Soniox settled are behind the sound sent to it.
                 val lag = transcript.settledEnd?.let { (sonioxSent[fromOthers] ?: 0.0) - it }

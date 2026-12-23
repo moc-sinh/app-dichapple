@@ -60,6 +60,25 @@ class Colors(val dark: Boolean) {
     val orangeWash = pick(0xFFFCEDE6, 0xFF2E1C14)
     val goldWash = pick(0xFFFBF3E2, 0xFF2B2414)
     val red = pick(0xFFD70015, 0xFFFF453A)
+    /**
+     * A colour for each of the room's voices (Hội thoại), so who is speaking shows at a glance in a
+     * meeting of four people and more: the partner's orange first, never the user's green or the red
+     * of a failure. Readable on the card in light and dark.
+     */
+    val speakers = intArrayOf(
+        orange, pick(0xFF0A62C9, 0xFF5AA7FF), pick(0xFF8A3FC7, 0xFFC78BFF), pick(0xFF0A7C86, 0xFF4CC9D4),
+        pick(0xFFC2307E, 0xFFFF7EB6), pick(0xFF4B4ACF, 0xFF8E8CFF), pick(0xFF8A5A2B, 0xFFCE9A63), pick(0xFF4F6B00, 0xFFA9C34A),
+    )
+
+    /**
+     * The colour of a voice: by its number, or by the first number that has its name (a person heard
+     * again under a new number keeps their colour once named the same). Null when no voice was told.
+     */
+    fun speaker(number: String, names: Map<String, String> = emptyMap()): Int? {
+        var index = number.toIntOrNull()?.takeIf { it > 0 } ?: return null
+        names[number]?.let { name -> index = names.filterValues { it == name }.keys.mapNotNull { it.toIntOrNull() }.minOrNull() ?: index }
+        return speakers[(index - 1) % speakers.size]
+    }
     val pressed = pick(0x22000000, 0x33FFFFFF)
 
     companion object {

@@ -870,5 +870,33 @@ do {
           "over ten times cheaper than Dịch liền")
 }
 
+// MARK: The meeting's own numbers for the room's voices
+
+do {
+    func said(_ text: String, _ speaker: String, final: Bool = true) -> SonioxToken {
+        SonioxToken(text: text, isFinal: final, isTranslation: false, language: "zh", speaker: speaker)
+    }
+    var roster = SpeakerRoster()
+    // The user's own voice was Soniox's "1" and taken out before: the first partner kept is Người 1.
+    check(roster.number([said("你好", "2"), said("好", "3", final: false)]).map(\.speaker) == ["1", "2"],
+          "numbered as they are first heard; a guess shows under the number it would get")
+    check(roster.count == 1, "a guess takes no number")
+    check(roster.number([said("好的", "5"), said("", "")]).map(\.speaker) == ["2", ""], "the guess was taken back: no gap")
+    check(roster.number([said("嗯", "3", final: false), said("对", "4", final: false), said("是", "2")]).map(\.speaker) == ["3", "4", "1"],
+          "two guessed voices at once are not one; a known voice keeps its number")
+    check(roster.number([SonioxToken(text: "Vâng", isFinal: true, isTranslation: true, language: "vi", speaker: "5")]).first?.speaker == "2",
+          "the translation carries its speaker's number")
+    roster.newSession()
+    check(roster.number([said("我们", "1"), said("可以", "2"), said("吗", "1")]).map(\.speaker) == ["3", "4", "3"],
+          "a new session numbers its voices anew: none takes a number someone had")
+    var resumed = SpeakerRoster(count: 6)
+    check(resumed.number([said("好", "1")]).first?.speaker == "7", "a meeting taken up again goes on from its last number")
+
+    check(SpokenContext.speaker(mine: false, number: "2", name: "Anh Vương") == "Người 2 (Anh Vương)"
+          && SpokenContext.speaker(mine: false, number: "2") == "Người 2" && SpokenContext.speaker(mine: true, number: "2", name: "x") == "User"
+          && SpokenContext.speaker(mine: false, number: "", name: "x") == "Participant", "who GPT is told spoke, with the user's name for them")
+    check(Prompt.spoken(into: "Vietnamese").contains("the same name is the same person"), "GPT is told what the names mean")
+}
+
 print(failed == 0 ? "Conversation: \(total) checks passed" : "Conversation: \(failed) of \(total) failed")
 exit(failed == 0 ? 0 : 1)

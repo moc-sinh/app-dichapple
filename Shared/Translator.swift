@@ -78,8 +78,11 @@ struct SpokenContext: Equatable {
     /// The trade's terms and ways (Hội thoại's `Trade.prompt`), after the instructions; empty when not used.
     var domain = ""
 
-    static func speaker(mine: Bool, number: String) -> String {
-        mine ? "User" : number.isEmpty ? "Participant" : "Người \(number)"
+    /// `name`: what the user calls that participant, when they said ("Người 2 (Anh Vương)").
+    static func speaker(mine: Bool, number: String, name: String = "") -> String {
+        if mine { return "User" }
+        if number.isEmpty { return "Participant" }
+        return name.isEmpty ? "Người \(number)" : "Người \(number) (\(name))"
     }
 }
 
@@ -577,7 +580,8 @@ enum Prompt {
         full: in a negotiation, the repeat is the agreement.
         Several people may take part. <context> holds the meeting's latest sentences, oldest first: who said it \
         ("User" is the Vietnamese user of this app; "Người 1", "Người 2"… are other participants told apart by voice, \
-        now and then wrongly; "Participant" when not told), what was said and, after "→", its translation as already \
+        now and then wrongly, with the name the user gave them in brackets when they have one: the same name is the \
+        same person; "Participant" when not told), what was said and, after "→", its translation as already \
         shown. Use it to work out who and what "he", "they", "this", "that price" refer to, and translate names and \
         terms the same way as before. The speaker attribute of <message> says who said it. In a meeting people speak \
         to one another, not only to the user: choose forms of address from who speaks to whom.

@@ -445,13 +445,25 @@ struct Simulation {
         await feed(speech(0.5))
         check(again.sent > 0.9, "the sound goes on to it")
         check(model.speedLogText.contains("gửi lại"), "noted in the speed log")
+        let numbersBefore = Set(model.entries.map(\.speaker))
         again.say([w("很好。", "2"), w("<end>", "")])
         check(model.entries.last?.text == "很好。", "the words not settled are heard again")
+        // Soniox numbers the new session's voices from 1 again: its "2" may be anyone. The meeting's
+        // own numbers go on from the three it had, so two people never come out under one number.
+        let anew = model.entries.last?.speaker ?? ""
+        check(numbersBefore.contains("2") && !anew.isEmpty && !numbersBefore.contains(anew),
+              "a voice of the new session gets a number nobody had: \(anew) after \(numbersBefore.sorted())")
+        model.nameSpeaker(anew, as: " Anh <Vương>\n")
+        check(model.meeting.speakerNames == [anew: "Anh Vương"] && model.speakerNames == ["Anh Vương"], "named by the user, cleaned")
         await sleep(0.5)
         // Soniox numbers the new session's speakers anew: the user is now "1", a partner "2". The user's
         // English word is not a partner's, and the partner answering during the turn is.
         again.say([w("好的，没问题。", "2"), w("<end>", "")])
         await sleep(0.5)
+        check(calls.translated.last?.speaker == "Người \(anew) (Anh Vương)" && model.entries.last?.speaker == anew,
+              "GPT is told the name the user gave: \(calls.translated.last?.speaker ?? "")")
+        model.nameSpeaker(anew, as: "")
+        check(model.meeting.speakerNames == nil, "the name taken back")
         model.talk(true)
         await feed(speech(1.5))
         let anewAt = Int(again.sent * 1000)
