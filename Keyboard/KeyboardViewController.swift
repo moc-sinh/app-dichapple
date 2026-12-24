@@ -1907,35 +1907,38 @@ final class KeyboardViewController: UIInputViewController, KeyboardLayoutViewDel
     /// says where to, a step at a time; this moves the cursor and waits for the field).
     private func readDocument(_ completion: @escaping (String?) -> Void) {
         let proxy = textDocumentProxy
-        var walk = FieldWalk()
+        var reading = FieldReading()
         var began = CACurrentMediaTime()
-        var again = false
+        var fieldAttempt = 1
         beginWalk()
 
+        func log(_ walk: FieldWalk, whole: Bool) {
+            TypingLog.add("▤ đọc ô: \(walk.text.count) ký tự, \(walk.windows) bước, \(walk.stalls) lần chờ"
+                          + " · \(Int((CACurrentMediaTime() - began) * 1000))ms · \(whole ? "đủ" : "chưa đầy đủ")")
+        }
         func step(_ changed: Bool) {
             let before = proxy.documentContextBeforeInput ?? ""
             let after = proxy.documentContextAfterInput ?? ""
             fieldTrace?.append("\(Int((CACurrentMediaTime() - began) * 1000)):\(Self.shown(before.suffix(5)))|\(Self.shown(after.prefix(5)))\(changed ? "" : "!")")
-            switch walk.next(before: before, after: after, hasText: proxy.hasText, changed: changed) {
+            let first = reading.walk
+            let next = reading.next(before: before, after: after, hasText: proxy.hasText, changed: changed)
+            if reading.attempts == 2, fieldAttempt == 1 {
+                // The walk lost its place (`FieldReading`): what it read is dropped, the field read again.
+                log(first, whole: false)
+                TypingLog.add("▤ đọc lại ô")
+                fieldTrace?.append("↻")
+                fieldNotes?.append("đọc lại ô")
+                began = CACurrentMediaTime()
+            }
+            fieldAttempt = reading.attempts
+            switch next {
             case let .move(count, wait):
                 proxy.adjustTextPosition(byCharacterOffset: count)
                 self.afterMove(from: before, after, waitingUpTo: wait, step)
             case let .settle(wait):
                 self.afterMove(from: before, after, waitingUpTo: wait, step)
             case let .done(result, atEnd):
-                TypingLog.add("▤ đọc ô: \(walk.text.count) ký tự, \(walk.windows) bước, \(walk.stalls) lần chờ"
-                              + " · \(Int((CACurrentMediaTime() - began) * 1000))ms · \(result == nil ? "chưa đầy đủ" : "đủ")")
-                // A field now and then shows the cursor's move a moment late, and the walk loses its
-                // place (seen in CI's simulator: one read in thirty). What it read is then never
-                // used; the field is read once more before the message is said to be unreadable.
-                if result == nil, !again, proxy.hasText {
-                    again = true
-                    walk = FieldWalk()
-                    began = CACurrentMediaTime()
-                    self.fieldTrace?.append("↻")
-                    self.fieldNotes?.append("đọc lại ô")
-                    return step(true)
-                }
+                log(reading.walk, whole: result != nil)
                 self.endWalk(replayKeys: atEnd)
                 completion(result)
             }

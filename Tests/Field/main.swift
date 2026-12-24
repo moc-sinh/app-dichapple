@@ -16,6 +16,15 @@ final class Field {
     var showsLineBreak = false
     var protectedPrefix = 0
     var touchedProtected = false
+    /// A field that for a moment shows something untrue: from this look on (counted from 0), for
+    /// `glitchLength` looks. Kind 0: nothing before the cursor; 1: nothing at all; 2: what it showed
+    /// before the cursor last moved; 3: what it showed before, with nothing before the cursor; 4: as
+    /// if it were empty.
+    var glitchAt: Int?
+    var glitchKind = 0
+    var glitchLength = 1
+    private(set) var looks = 0
+    private var previous: (String, String, Bool) = ("", "", false)
     private var pending = 0
     private var shown: (String, String, Bool) = ("", "", false)
 
@@ -26,6 +35,7 @@ final class Field {
         self.blankWhileBusy = blankWhileBusy
         self.limit = limit
         shown = truth()
+        previous = shown
     }
 
     private func truth() -> (String, String, Bool) {
@@ -38,11 +48,27 @@ final class Field {
     }
 
     func read() -> (before: String, after: String, hasText: Bool) {
+        let look = looks
+        looks += 1
+        let seen = honest()
+        guard let glitchAt, look >= glitchAt, look < glitchAt + glitchLength else { return seen }
+        switch glitchKind {
+        case 0: return ("", seen.after, seen.hasText)
+        case 1: return ("", "", true)
+        case 2: return previous
+        case 3: return ("", previous.1, previous.2)
+        default: return ("", "", false)
+        }
+    }
+
+    private func honest() -> (before: String, after: String, hasText: Bool) {
         if pending > 0 {
             pending -= 1
             return blankWhileBusy ? ("", "", true) : shown
         }
-        shown = truth()
+        let now = truth()
+        if now != shown { previous = shown }
+        shown = now
         return shown
     }
 
@@ -306,6 +332,32 @@ func readWhole(_ field: Field) -> (text: String?, stalls: Int, atEnd: Bool) {
     return (nil, walk.stalls, false)
 }
 
+/// The read as the keyboard now does it: once more when the first walk lost its place.
+func readTwice(_ field: Field) -> (text: String?, atEnd: Bool, attempts: Int) {
+    var reading = FieldReading()
+    func waitMove(_ before: String, _ after: String, _ ticks: Int) -> Bool {
+        for _ in 0..<ticks {
+            let r = field.read()
+            if r.before != before || r.after != after { return true }
+        }
+        return false
+    }
+    var changed = true
+    for _ in 0..<4_000 {
+        let r = field.read()
+        switch reading.next(before: r.before, after: r.after, hasText: r.hasText, changed: changed) {
+        case let .move(count, wait):
+            field.move(utf16: count)
+            changed = waitMove(r.before, r.after, wait)
+        case let .settle(wait):
+            changed = waitMove(r.before, r.after, wait)
+        case let .done(text, atEnd):
+            return (text, atEnd, reading.attempts)
+        }
+    }
+    return (nil, false, reading.attempts)
+}
+
 // The read as 1.19 did it (the keyboard's own closures then, copied here): three waits of 300 ms for
 // one paragraph, and nothing shown around the cursor taken for a field that cannot be read.
 func readAs119(_ field: Field) -> (text: String?, stalls: Int) {
@@ -430,6 +482,67 @@ do {
         }
     }
     print("UIKit-like fields: the new walk waits \(uikitSaved) × 300 ms less than 1.19 over \(uikitFields) fields")
+
+    // A field that for a moment shows something untrue (CI's simulator once did, and Dịch refused a
+    // draft with empty lines): whenever in the walk it happens, and whatever it shows meanwhile, the
+    // draft is never read wrong; and read once more, it is read right.
+    var glitches = 0, caught = 0, harmless = 0, wrong = 0, refused = 0, misplaced = 0
+    for source in ["Chào anh.\n\nEm gửi báo giá nhé.\n\nCảm ơn anh.", "Chào anh, em gửi báo giá nhé.", "Chào anh.\nEm gửi báo giá nhé.",
+                   "Chào anh.\n"] {
+        for uikit in [true, false] {
+            let clean = Field(source)
+            clean.showsLineBreak = uikit
+            _ = readWhole(clean)
+            for kind in 0...4 {
+                for length in [1, 2, 13] {
+                    for at in 0..<clean.looks {
+                        func glitching() -> Field {
+                            let field = Field(source)
+                            field.showsLineBreak = uikit
+                            field.glitchAt = at
+                            field.glitchKind = kind
+                            field.glitchLength = length
+                            return field
+                        }
+                        let name = "glitch \(kind) × \(length) at look \(at) of \(clean.looks), UIKit-like \(uikit), \(source.debugDescription)"
+                        glitches += 1
+                        let once = glitching()
+                        let first = readWhole(once)
+                        // An empty read is refused by the keyboard ("nothing to translate"), not used.
+                        if first.text == nil || first.text == "" { caught += 1 } else if first.text == source { harmless += 1 } else {
+                            wrong += 1
+                            print("WRONG \(name): \(first.text!.debugDescription)")
+                        }
+                        if first.atEnd, once.cursor != once.text.count { misplaced += 1 }
+                        let twice = glitching()
+                        let read = readTwice(twice)
+                        if let text = read.text, !text.isEmpty, text != source {
+                            wrong += 1
+                            print("WRONG, read twice, \(name): \(text.debugDescription)")
+                        }
+                        if read.atEnd, twice.cursor != twice.text.count { misplaced += 1 }
+                        // A field that says it is empty at the first look cannot be told from an empty one.
+                        if read.text != source, !(kind == 4 && at == 0) {
+                            refused += 1
+                            print("REFUSED after \(read.attempts) walks, \(name): \(read.text?.debugDescription ?? "nil")")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    print("a field that glitches once: \(glitches) walks, \(harmless) read right all the same, \(caught) caught; read once more, \(refused) still refused")
+    expect(wrong == 0, "a glitch never has a draft read wrong (\(wrong) of \(glitches))")
+    expect(misplaced == 0, "the cursor is never said to be at the end when it is not (\(misplaced))")
+    expect(caught > 0, "some glitches do lose the walk its place: \(caught)")
+    expect(refused == 0, "read once more, the draft is read right (\(refused) still refused)")
+    // A field that shows nothing at all is not read twice.
+    let opaqueAgain = Field("Chào anh.", blankWhileBusy: true)
+    opaqueAgain.glitchAt = 0
+    opaqueAgain.glitchKind = 1
+    opaqueAgain.glitchLength = 100_000
+    let opaqueRead = readTwice(opaqueAgain)
+    expect(opaqueRead.text == nil && opaqueRead.attempts == 1, "a field that shows nothing is refused after one walk")
 
     let one = readWhole(Field("Chào anh, em gửi báo giá nhé."))
     expect(one.text == "Chào anh, em gửi báo giá nhé." && one.stalls == 2, "one paragraph: two waits, not three (\(one.stalls))")

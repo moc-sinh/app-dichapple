@@ -204,11 +204,18 @@ struct FieldWalk {
     private var forwardSteps = 0
     /// The field showed other text on the way forward than was read on the way back.
     private var contradicted = false
+    /// The way forward came to the end of what was read; the end of the field is then looked for.
+    private var counted = false
     /// A step back from an empty line showed nothing new: the start of the field, or one more empty
     /// line (two in a row look the same). Where the cursor is can no longer be told.
     private var lost = false
     /// Waits that ran out (the field did not move, or stayed blank), for the log.
     private(set) var stalls = 0
+    /// The field has shown some of its text around the cursor during this walk.
+    private(set) var shownText = false
+    /// The field said it holds text, and later in the same walk that it holds none.
+    private(set) var unsteady = false
+    private var hadText = false
 
     var text: String { reader.text }
     var windows: Int { reader.windows }
@@ -216,6 +223,15 @@ struct FieldWalk {
     /// `changed`: whether the field showed other text after the last step (true for the first call).
     mutating func next(before: String, after: String, hasText: Bool, changed: Bool) -> Step {
         if !changed { stalls += 1 }
+        if !before.isEmpty || !after.isEmpty { shownText = true }
+        if hasText {
+            hadText = true
+        } else if before.isEmpty, after.isEmpty, shownText || hadText {
+            // It had text a moment ago and now says it has none: emptied meanwhile, or not to be
+            // believed just now. Either way what was read is not what it holds.
+            unsteady = true
+            return .done(nil, atEnd: false)
+        }
         switch phase {
         case .toEnd:
             switch seekEnd(before: before, after: after, hasText: hasText, changed: changed) {
@@ -327,10 +343,15 @@ struct FieldWalk {
     private mutating func walkForward(before: String, after: String, hasText: Bool, changed: Bool) -> Step {
         switch last {
         case let .jump(count):
-            guard changed else { return turnToSearch(before: before, after: after, hasText: hasText) }
+            guard changed else { return unverified(before: before, after: after, hasText: hasText) }
             offset += count
         case .probe:
-            guard changed else { return turnToSearch(before: before, after: after, hasText: hasText) }
+            // Over a line break the field shows other text, or it did not move. Only where it shows
+            // nothing before and after the step can that not be told (an empty line looks like a
+            // field still catching up): the step is taken as made, and what follows is checked.
+            guard changed || (before.isEmpty && after.isEmpty && hasText) else {
+                return unverified(before: before, after: after, hasText: hasText)
+            }
             offset += 1
         case .settle, .nothing:
             break
@@ -338,7 +359,7 @@ struct FieldWalk {
         let settled = { if case .settle = $0 { return true } else { return false } }(last)
         last = .nothing
         forwardSteps += 1
-        guard forwardSteps <= FieldRead.maximumWindows * 3 else { return turnToSearch(before: before, after: after, hasText: hasText) }
+        guard forwardSteps <= FieldRead.maximumWindows * 3 else { return unverified(before: before, after: after, hasText: hasText) }
         if !after.isEmpty {
             let shown = Array(after.utf16)
             guard offset + shown.count <= units.count, units[offset..<offset + shown.count].elementsEqual(shown) else {
@@ -355,6 +376,10 @@ struct FieldWalk {
                 last = .settle
                 return .settle(wait: 12)
             }
+            // The count is at its end and the field shows other text before the cursor than it did at
+            // its end (some fields show more or less of a line by where the cursor came from): the
+            // text stands if the field ends right here, and not if there is more of it.
+            counted = true
             return turnToSearch(before: before, after: after, hasText: hasText)
         }
         if units[offset] == 10 {
@@ -371,6 +396,13 @@ struct FieldWalk {
         return turnToSearch(before: before, after: after, hasText: hasText)
     }
 
+    /// The field would not move where text was read, or the way forward is longer than any field:
+    /// what was read is not what the field holds.
+    private mutating func unverified(before: String, after: String, hasText: Bool) -> Step {
+        contradicted = true
+        return turnToSearch(before: before, after: after, hasText: hasText)
+    }
+
     private mutating func turnToSearch(before: String, after: String, hasText: Bool) -> Step {
         phase = .search
         last = .nothing
@@ -380,6 +412,14 @@ struct FieldWalk {
     }
 
     private mutating func searchEnd(before: String, after: String, hasText: Bool, changed: Bool) -> Step {
+        // Past the end of what was read, the cursor went on: the field holds more than was read.
+        if counted, changed {
+            switch last {
+            case .jump, .probe: contradicted = true
+            case .settle, .nothing: break
+            }
+        }
+        if counted, !after.isEmpty { contradicted = true }
         switch seekEnd(before: before, after: after, hasText: hasText, changed: changed) {
         case let .step(step): return step
         // Looked for from a place not known, on lines that look alike, this may not be the end.
@@ -390,6 +430,33 @@ struct FieldWalk {
 
     private func result(atEnd: Bool) -> String? {
         contradicted || lost ? nil : reader.result(returnedToEnd: atEnd)
+    }
+}
+
+/// A walk over the field, and one more when the first could not vouch for what it read. A field now
+/// and then shows a move of the cursor a moment late, or half of it, and the walk loses its place
+/// (CI's simulator: one read in about sixty, a draft with empty lines read as 33 characters of 43).
+/// The way forward catches it, and what was read is not used; read again a moment later, the same
+/// field is read right. A field that never showed any text is not read again: it would only take
+/// twice as long to say so.
+struct FieldReading {
+    private(set) var walk = FieldWalk()
+    /// 1, or 2 once the field is being read again.
+    private(set) var attempts = 1
+    /// Between the two walks: a moment for the field to show what it holds.
+    private var pausing = false
+
+    mutating func next(before: String, after: String, hasText: Bool, changed: Bool) -> FieldWalk.Step {
+        if pausing {
+            pausing = false
+            walk = FieldWalk()
+            return walk.next(before: before, after: after, hasText: hasText, changed: true)
+        }
+        let step = walk.next(before: before, after: after, hasText: hasText, changed: changed)
+        guard case .done(nil, _) = step, attempts == 1, walk.shownText || walk.unsteady else { return step }
+        attempts = 2
+        pausing = true
+        return .settle(wait: 12)
     }
 }
 
