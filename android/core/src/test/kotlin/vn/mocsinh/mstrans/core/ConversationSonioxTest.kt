@@ -409,7 +409,7 @@ class ConversationSonioxTest {
         waitFor("the user's sentence translated") { model.entries.last().mine && model.entries.last().state == State.Done }
         val mine = asked.last { it.first == "Anh gửi giúp em báo giá nhé" }
         assertEquals("User", mine.second.speaker, "GPT is told it is the user's own sentence")
-        assertEquals(TranslationModel.SOL, mine.third, "the user's words with the app's model")
+        assertEquals(TranslationModel.LUNA, mine.third, "both speakers use the conversation preset")
         assertEquals("请把报价发给我。", model.entries.last().translation)
         // A partner confirming it in the words the phone read it in is someone speaking: the room's session was not
         // even sent the phone's voice reading the user's words.

@@ -220,9 +220,7 @@ data class CostMeter(var dollars: Double = 0.0) {
     /** A translation or a summary, by the tokens OpenAI counted. */
     fun used(usage: TokenUsage?, model: TranslationModel) {
         usage ?: return
-        val (input, cached, output) = model.price
-        val fresh = maxOf(0, usage.input - usage.cachedInput)
-        dollars += (fresh * input + usage.cachedInput * cached + usage.output * output) / 1_000_000
+        dollars += usage.dollars(model)
     }
 
     companion object {

@@ -86,6 +86,13 @@ shot light-draft "Chào anh, em gửi lại báo giá tháng này nhé."
 "$ADB" shell cmd uimode night yes
 shot dark
 shot dark-draft "Chào anh, em gửi lại báo giá tháng này nhé."
+# The same native views as Settings, using an isolated in-memory sample.
+for theme in dark light; do
+    if [ "$theme" = light ]; then "$ADB" shell cmd uimode night no; fi
+    timeout 30 "$ADB" shell "am start -W -n $HOST --activity-clear-task --ez previewCosts true" >/dev/null
+    sleep 2
+    "$ADB" exec-out screencap -p > "$OUT/models-$theme.png"
+done
 "$ADB" logcat -d -t 400 AndroidRuntime:E '*:S' > "$OUT/crashes.log" 2>&1
 if grep -q "$APP" "$OUT/crashes.log"; then
     FAILED=1

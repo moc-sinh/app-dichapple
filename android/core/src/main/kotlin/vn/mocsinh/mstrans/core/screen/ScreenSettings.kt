@@ -92,7 +92,11 @@ class ScreenSettings(private val store: KeyValueStore) {
         get() = bool(Key.AUTO_OFF, true)
         set(value) = store.set(Key.AUTO_OFF, value.toString())
 
-    /** "AI nâng cao" with the better, dearer model (GPT-6.1 Sol) instead of the quick one. */
+    var aiModel: vn.mocsinh.mstrans.core.TranslationModel
+        get() = vn.mocsinh.mstrans.core.TranslationModel.of(store.get("screen.aiPreset"))
+            ?: vn.mocsinh.mstrans.core.TranslationModel.LUNA
+        set(value) = store.set("screen.aiPreset", value.preset)
+
     var aiBest: Boolean
         get() = bool(Key.AI_BEST, false)
         set(value) = store.set(Key.AI_BEST, value.toString())

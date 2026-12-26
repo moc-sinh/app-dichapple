@@ -54,6 +54,9 @@ import vn.mocsinh.mstrans.core.Settings
 import vn.mocsinh.mstrans.core.TranslateError
 import vn.mocsinh.mstrans.core.Translation
 import vn.mocsinh.mstrans.core.Translator
+import vn.mocsinh.mstrans.core.TranslationModel
+import vn.mocsinh.mstrans.core.ApiTotals
+import vn.mocsinh.mstrans.ui.toast
 import vn.mocsinh.mstrans.core.target
 import vn.mocsinh.mstrans.core.telex.Composer
 import vn.mocsinh.mstrans.core.telex.TypedText
@@ -164,6 +167,9 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
     private var activeTarget: Language? = null
     private var translatedDraft: MentionDraft? = null
     private var translatedEpoch = -1L
+    private var originalContext = emptyList<ChatLine>()
+    private var sentWith = TranslationModel.LUNA
+    private var compared: Translation? = null
     private var editorEpoch = 0L
     private var editorConnection: InputConnection? = null
     private var editorContinues = false
@@ -914,6 +920,11 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
             }
             Mode.Done -> {
                 bar.addView(status("Đã dịch sang ${activeTarget?.name ?: "ngôn ngữ đích"}", iconId = R.drawable.ic_check_circle), weighted())
+                if (sentWith != TranslationModel.SOL) {
+                    bar.addView(pill("Sol", style = PillStyle.TINTED) { reviewWithSol() }.apply {
+                        contentDescription = "Dịch lại với Sol"
+                    })
+                }
                 bar.addView(pill("Hoàn tác") { undo() })
             }
             is Mode.Failed -> {
@@ -1250,17 +1261,23 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         }
         mode = Mode.Busy
         task?.cancel()
+        originalContext = context
+        sentWith = settings.model
+        compared = null
         val job = Outgoing(draft, target, fieldKey, editorEpoch)
         outgoing = job
         val checkMeaning = settings.checkMeaning
         task = scope.launch {
             try {
-                val result = Translator(apiKey, settings.model, settings).translate(draft.suffix, target, context, checkMeaning) { translation, whole ->
+                val result = Translator(apiKey, sentWith, settings).translate(draft.suffix, target, context, checkMeaning) { translation, whole ->
                     // On OkHttp's thread: into the field at once, while the meaning check is still being written.
                     if (whole) main.post { if (outgoing === job) insert(job, Translation(translation, null, target)) }
                     else main.post { preview(job, translation) }
                 }
-                if (outgoing === job) answered(job, result)
+                if (outgoing === job) {
+                    result.usage?.let { toast(ApiTotals.receipt(sentWith, it)) }
+                    answered(job, result)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1358,6 +1375,65 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         if (lastOutgoing?.second == job.text) lastOutgoing = checked to job.text
         // Still on the info line (no key typed since): the meaning takes its place there.
         if ((info as? Info.Outgoing)?.original == job.text) info = Info.Outgoing(checked, job.text)
+    }
+
+    /** Compare against the original draft. Never overwrite a new field or a native mention. */
+    private fun reviewWithSol() {
+        val draft = translatedDraft ?: return
+        val original = lastOutgoing?.first ?: return
+        val epoch = translatedEpoch
+        val target = original.language
+        val snapshot = original.text
+        fun valid() = shown && !privateField && epoch == editorEpoch && translatedDraft === draft &&
+            lastOutgoing?.first?.text == snapshot && readWholeField() == snapshot
+        if (!valid()) return
+        fun preview(answer: Translation) {
+            val parts = arrayListOf(sentWith.label to true, snapshot to false,
+                TranslationModel.SOL.label to true, draft.translated(answer.text) to false)
+            answer.meaning?.let { parts += it to true }
+            showPanel("So sánh", parts, "Dùng bản Sol", done = { if (valid()) mode = Mode.Done }) {
+                if (!valid() || !replaceDraftSuffix(snapshot, draft.start, answer.text)) {
+                    mode = Mode.Failed("Nội dung đã đổi. Đã giữ bản nháp.")
+                    return@showPanel
+                }
+                val selected = answer.copy(text = draft.translated(answer.text),
+                    meaning = answer.meaning?.let { draft.translated(it) })
+                sentWith = TranslationModel.SOL
+                lastOutgoing = selected to draft.source
+                info = Info.Outgoing(selected, draft.source)
+                mode = Mode.Done
+                scope.launch(store) {
+                    settings.forgetLast(snapshot)
+                    settings.remember(ChatLine(ChatLine.Side.ME, selected.text, System.currentTimeMillis()))
+                    settings.addHistory(HistoryItem(side = ChatLine.Side.ME, source = draft.source,
+                        translation = selected.text, languageCode = target.code, meaning = selected.meaning))
+                }
+            }
+        }
+        compared?.let { preview(it); return }
+        val key = readyKey() ?: return
+        val context = originalContext
+        task?.cancel()
+        outgoing = null
+        mode = Mode.Busy
+        task = scope.launch {
+            try {
+                val answer = Translator(key, TranslationModel.SOL, settings)
+                    .translate(draft.suffix, target, context, settings.checkMeaning)
+                if (mode != Mode.Busy) return@launch
+                if (!valid()) { mode = Mode.Normal; return@launch }
+                compared = answer
+                answer.usage?.let { toast(ApiTotals.receipt(TranslationModel.SOL, it)) }
+                preview(answer)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (mode == Mode.Busy) {
+                    mode = if (valid()) Mode.Done else Mode.Normal
+                    toast("Sol chưa dịch được. Đã giữ bản cũ.")
+                }
+            }
+        }
     }
 
     private fun undo() {
@@ -1564,7 +1640,9 @@ class MSTransKeyboard : InputMethodService(), KeyView.Listener {
         incomingStream = text to stream
         incomingTask = scope.launch {
             try {
-                val result = Translator(apiKey, settings.model, settings).translate(text, Language.vietnamese, context, progress = stream::heard)
+                val preset = settings.model
+                val result = Translator(apiKey, preset, settings).translate(text, Language.vietnamese, context, progress = stream::heard)
+                result.usage?.let { toast(ApiTotals.receipt(preset, it)) }
                 launch(store) {
                     settings.cacheIncoming(text, result.text)
                     settings.addHistory(HistoryItem(side = ChatLine.Side.PARTNER, source = text, translation = result.text,

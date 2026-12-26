@@ -13,34 +13,19 @@ object Config {
 }
 
 /** Which OpenAI model translates. */
-enum class TranslationModel(val id: String) {
-    /** Best quality: near the top model at a fraction of its cost. */
-    SOL("gpt-6.1-sol"),
-    /** Fastest and cheapest. */
-    LUNA("gpt-6-luna");
+enum class TranslationModel(
+    val id: String, val reasoningEffort: String, val label: String,
+    val price: Triple<Double, Double, Double>,
+) {
+    LUNA("gpt-6-luna", "xhigh", "Luna XHigh", Triple(0.1, 0.01, 0.5)),
+    MAX("gpt-6-luna", "max", "Luna Max", LUNA.price),
+    TERRA("gpt-6.1-terra", "medium", "Terra 6.1 Medium", Triple(1.0, 0.05, 5.0)),
+    SOL("gpt-6.2-sol", "medium", "Sol 6.2 Medium", Triple(2.0, 0.1, 10.0));
 
-    val label: String
-        get() = when (this) {
-            SOL -> "Chuẩn nhất (GPT-6.1 Sol)"
-            LUNA -> "Nhanh (GPT-6 Luna)"
-        }
-
-    /** Sol does not accept "none"; a little reasoning helps nuance without slowing replies much. */
-    val reasoningEffort: String
-        get() = when (this) {
-            SOL -> "low"
-            LUNA -> "none"
-        }
-
-    /** US dollars per million tokens: input, input read from OpenAI's cache, output (reasoning included). */
-    val price: Triple<Double, Double, Double>
-        get() = when (this) {
-            SOL -> Triple(2.0, 0.1, 10.0)
-            LUNA -> Triple(0.1, 0.01, 0.5)
-        }
+    val preset get() = id + "/" + reasoningEffort
 
     companion object {
-        fun of(id: String?): TranslationModel? = entries.firstOrNull { it.id == id }
+        fun of(id: String?): TranslationModel? = entries.firstOrNull { it.preset == id || it.id == id }
     }
 }
 

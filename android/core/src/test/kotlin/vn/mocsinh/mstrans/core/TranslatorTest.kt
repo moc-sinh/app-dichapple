@@ -23,6 +23,42 @@ class TranslatorTest {
     }
 
     @Test
+    fun presetsSendRealModelIdsAndKeepSeparateTotals() = runBlocking {
+        val server = MockWebServer()
+        val prefs = settings()
+        assertEquals(TranslationModel.LUNA, prefs.model)
+        server.start()
+        try {
+            val cases = listOf("gpt-6-luna/xhigh", "gpt-6-luna/max", "gpt-6.1-terra/medium", "gpt-6.2-sol/medium")
+            for ((i, preset) in TranslationModel.entries.withIndex()) {
+                prefs.model = preset
+                assertEquals(preset, Settings(prefs.store).model)
+                server.enqueue(MockResponse().setBody(answer("""{"translation":"我打你"}""")))
+                Translator("mock", prefs.model, prefs, server.url("/v1/responses").toString())
+                    .translate("Tôi đánh bạn", Language.named("zh")!!)
+                val json = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+                assertEquals(cases[i], json["model"].str() + "/" + json["reasoning"].obj()!!["effort"].str())
+                assertEquals(130L, ApiTotals.read(prefs.store, preset.name).tokens)
+            }
+            assertEquals(4, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
+    @Test
+    fun pricingAndContext() {
+        val usage = TokenUsage.from(Json.parseToJsonElement("""{"usage":{"input_tokens":10000,"input_tokens_details":{"cached_tokens":2000,"cache_write_tokens":5000,"cache_write_tokens_details":{"ttl_30m_tokens":4000,"ttl_12h_tokens":1000}},"output_tokens":500,"output_tokens_details":{"reasoning_tokens":300}}}""").jsonObject)!!
+        assertEquals(0.00132, usage.dollars(TranslationModel.LUNA), 1e-12)
+        val prefs = settings()
+        prefs.cacheIncoming("OK", "Được")
+        assertEquals("Được", prefs.cachedIncoming("OK"))
+        prefs.model = TranslationModel.MAX
+        assertEquals(null, prefs.cachedIncoming("OK"))
+        prefs.model = TranslationModel.LUNA
+        prefs.remember(ChatLine(ChatLine.Side.ME, "Giá mới?", System.currentTimeMillis()))
+        assertEquals(null, prefs.cachedIncoming("OK"))
+    }
+
+    @Test
     fun outgoingWithMeaning() = runBlocking {
         val server = MockWebServer()
         server.enqueue(MockResponse().setBody(answer("""{"translation":"您好","translation_back_vi":"Xin chào anh"}""")))
@@ -40,7 +76,7 @@ class TranslatorTest {
         assertTrue(body.indexOf("\"input\"") < body.indexOf("\"instructions\"") && body.indexOf("\"model\"") < body.indexOf("\"text\""), body)
         assertTrue(body.indexOf("\"translation\":") < body.indexOf("\"translation_back_vi\":"), body)
         val json = Json.parseToJsonElement(body).jsonObject
-        assertEquals("\"gpt-6.1-sol\"", json["model"].toString())
+        assertEquals("\"gpt-6.2-sol\"", json["model"].toString())
         assertTrue(json["instructions"].toString().contains("Simplified Chinese"))
         assertTrue(json["instructions"].toString().contains("The user is male."))
         assertTrue(json["instructions"].toString().contains("báo giá = 报价"))
@@ -65,7 +101,7 @@ class TranslatorTest {
         val body = server.takeRequest().body.readUtf8()
         val schema = Json.parseToJsonElement(body).jsonObject["text"]!!.jsonObject["format"]!!.jsonObject["schema"]!!.jsonObject
         assertEquals("""["translation","translation_back_vi"]""", schema["required"].toString())
-        assertEquals("\"high\"", Json.parseToJsonElement(body).jsonObject["reasoning"]!!.jsonObject["effort"].toString())
+        assertEquals("\"xhigh\"", Json.parseToJsonElement(body).jsonObject["reasoning"]!!.jsonObject["effort"].toString())
         assertTrue(!body.contains("\"notes\""), "working notes are no longer requested")
         assertTrue(body.contains("16000"), "reasoning and translation share a sufficient output budget")
 
@@ -78,7 +114,7 @@ class TranslatorTest {
     }
 
     @Test
-    fun speechKeepsLowLatencyReasoning() = runBlocking {
+    fun speechUsesSelectedPreset() = runBlocking {
         val server = MockWebServer()
         server.enqueue(MockResponse().setBody(answer("""{"translation":"Please send the quote."}""")))
         server.start()
@@ -86,7 +122,7 @@ class TranslatorTest {
             val translator = Translator("k", TranslationModel.LUNA, settings(), server.url("/v1/responses").toString())
             translator.translateSpoken("Anh gửi em báo giá nhé", Language.named("en")!!, SpokenContext())
             val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
-            assertEquals("\"none\"", body["reasoning"]!!.jsonObject["effort"].toString())
+            assertEquals("\"xhigh\"", body["reasoning"]!!.jsonObject["effort"].toString())
         } finally { server.shutdown() }
     }
 
@@ -95,7 +131,7 @@ class TranslatorTest {
         val english = Prompt.outgoing(Language.named("en")!!, settings())
         for (rule in listOf("thứ Sáu (thứ 6, T6) = Friday", "\"2tr5\" = 2,500,000", "chưa is \"not yet\"", "Anh gửi em báo giá nhé",
                 "15/12 = 15 December", "lít or xị = 100,000", "\"chưa chốt\" is not a refusal",
-                "Stay as close as possible to what the user typed", "IELTS band 9", "never a calque",
+                "Stay as close as possible to what the user typed", "Preserve unspecified time", "never a calque",
                 "Work only from your translation", "must show that difference as it is")) {
             assertTrue(english.contains(rule), "outgoing prompt has: $rule")
         }
@@ -177,7 +213,7 @@ class TranslatorTest {
         assertTrue(settings.context().isEmpty(), "old lines expire")
 
         settings.cacheIncoming("Hello  World", "Xin chào")
-        assertEquals("Xin chào", settings.cachedIncoming("hello world"))
+        assertEquals("Xin chào", settings.cachedIncoming("Hello World"))
 
         repeat(305) { settings.addHistory(HistoryItem(side = ChatLine.Side.ME, source = "s$it", translation = "t$it", languageCode = "en")) }
         val history = settings.history()

@@ -45,7 +45,6 @@ import kotlinx.coroutines.withContext
 import vn.mocsinh.mstrans.AppLock
 import vn.mocsinh.mstrans.MSTransApp
 import vn.mocsinh.mstrans.core.Settings
-import vn.mocsinh.mstrans.core.TranslationModel
 import vn.mocsinh.mstrans.core.Translator
 import vn.mocsinh.mstrans.core.screen.Box
 import vn.mocsinh.mstrans.core.screen.ChineseText
@@ -359,13 +358,13 @@ class ScreenTranslationService : AccessibilityService() {
 
     private fun updateAi() {
         val key = appSettings.apiKey?.takeIf { settings.mode == ScreenSettings.Mode.AI }
-        val tag = key?.let { "$it/${settings.aiLimit}/${settings.aiBest}" }
+        val tag = key?.let { "$it/${settings.aiLimit}/${settings.aiModel.preset}" }
         if (tag == aiKey) return
         // What the other way of translating made is made again.
         translator.clearCache()
         aiKey = tag
         ai = key?.let {
-            val translator = Translator(it, if (settings.aiBest) TranslationModel.SOL else TranslationModel.LUNA, appSettings)
+            val translator = Translator(it, settings.aiModel, appSettings)
             ScreenAi(write = { instructions, input -> translator.write(instructions, input).first }, limitPer10Minutes = settings.aiLimit)
         }
     }

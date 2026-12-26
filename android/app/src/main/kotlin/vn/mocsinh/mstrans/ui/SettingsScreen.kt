@@ -19,7 +19,6 @@ import vn.mocsinh.mstrans.Screen
 import vn.mocsinh.mstrans.core.KeyCheck
 import vn.mocsinh.mstrans.core.Language
 import vn.mocsinh.mstrans.core.Tone
-import vn.mocsinh.mstrans.core.TranslationModel
 import vn.mocsinh.mstrans.core.Translator
 import vn.mocsinh.mstrans.screen.ScreenState
 
@@ -54,6 +53,10 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
         val y = scroll.scrollY
         body.removeAllViews()
         if (!Setup.status(activity).done) body.addView(setupSection())
+        val models = ModelViews(activity, settings)
+        body.addView(models.picker(::build) {
+            activity.push(activity.page("Chi phí API") { addView(models.report(), matchWidth()) })
+        })
         body.addView(activity.section("Bàn phím", "Địa chỉ đã lưu sẽ hiện khi điền email. Mật khẩu chỉ mở sau khi xác thực trên máy.", listOf(
             activity.row("Gmail và mật khẩu", null) {
                 activity.startActivity(android.content.Intent(activity, AccountsActivity::class.java))
@@ -71,20 +74,19 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
 
     private fun setupSection(): View {
         val status = Setup.status(activity)
-        return activity.section("Bắt đầu", null, listOf(
-            step(status.keyboardEnabled, "Bật bàn phím MSTrans",
-                "Cài đặt điện thoại › Hệ thống › Bàn phím › Bàn phím ảo (hoặc Quản lý bàn phím) › bật MSTrans. Android cảnh báo " +
-                    "bàn phím nào cũng có thể đọc chữ bạn gõ: đó là lời nhắc chung; MSTrans chỉ gửi đi câu bạn bấm Dịch."),
-            activity.row("Mở danh sách bàn phím", null, c.green) { Setup.openKeyboardSettings(activity) },
-            step(status.keyboardSelected, "Chọn MSTrans khi gõ",
-                "Chạm vào ô nhập, rồi chạm biểu tượng bàn phím ở góc dưới màn hình (hoặc phím quả địa cầu) và chọn MSTrans."),
-            activity.row("Chọn bàn phím", null, c.green) { Setup.pickKeyboard(activity) },
-            step(status.hasKey, "Dán và xác nhận API key OpenAI", "Ở mục Kết nối dịch vụ › OpenAI ngay bên dưới."),
-        ))
+        val rows = buildList<View> {
+            if (!status.keyboardEnabled) {
+                add(activity.row("Bật bàn phím MSTrans", "Mở", c.green) { Setup.openKeyboardSettings(activity) })
+            } else if (!status.keyboardSelected) {
+                add(activity.row("Chọn bàn phím", "MSTrans", c.green) { Setup.pickKeyboard(activity) })
+            }
+            if (!status.hasKey) add(activity.row("Kết nối OpenAI", "Cài đặt", c.green) { openKey(KeyCheck.Service.OPENAI) })
+        }
+        return activity.section("Bắt đầu", rows = rows)
     }
 
     private fun connectionsSection(): View = activity.section("Kết nối dịch vụ",
-        "Key chỉ lưu trên điện thoại này. Bấm “Xác nhận kết nối” để biết key dùng được; key đã xác nhận được che và khóa lại.",
+        "Thông tin kết nối chỉ lưu trên máy.",
         KeyCheck.Service.entries.map { service -> activity.row(service.title, keyState(service)) { openKey(service) } })
 
     private fun keyState(service: KeyCheck.Service): String {
@@ -118,7 +120,7 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
             else -> "Đang bật"
         }
         return activity.section("Dịch Web",
-            "Chữ Trung trong Taobao, 1688… tự hiện bản dịch tiếng Việt ngay trên màn hình, không cần bấm dịch. Dịch ngoại tuyến, miễn phí.",
+            "Dịch tiếng Trung ngay trên màn hình.",
             listOf(activity.row("Dịch Web", value) { activity.select(MainActivity.Tab.SCREEN) }))
     }
 
@@ -260,7 +262,6 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
             }
             listOfNotNull(
                 activity.section("Key", footer(service), rows),
-                modelSection(again).takeIf { service == KeyCheck.Service.OPENAI },
                 activity.section(null, null, listOf(activity.row(link(service).first, null, c.green) { Setup.openLink(activity, link(service).second) })),
             )
         }
@@ -301,22 +302,12 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
         KeyCheck.Service.GOOGLE -> KeyCheck.google(key)
     }
 
-    private fun modelSection(again: () -> Unit): View = activity.section("Chế độ dịch",
-        "“Chuẩn nhất” dùng GPT-6.1 Sol, khoảng 0,003 USD mỗi tin. “Nhanh” dùng GPT-6 Luna, rẻ hơn khoảng 20 lần.",
-        listOf(activity.row("Chế độ dịch", settings.model.label) {
-            val models = TranslationModel.entries
-            activity.choose("Chế độ dịch", models.map { it.label }, models.indexOf(settings.model)) {
-                settings.model = models[it]
-                again()
-            }
-        }))
-
     private fun outgoingSection(again: () -> Unit): List<View> {
         val codes = listOf(Language.AUTO) + Language.all.map { it.code }
         val names = listOf("Tự động theo đối tác") + Language.all.map { "${it.label} · ${it.name}" }
         val current = codes.indexOf(settings.targetCode).coerceAtLeast(0)
         return listOf(activity.section("Tin bạn gửi",
-            "“Tự động” trả lời đúng ngôn ngữ đối tác đang dùng. Kiểm tra nghĩa cho bạn đọc lại bằng tiếng Việt câu đối tác sẽ nhận.",
+            "Bật dịch ngược để xem lại nghĩa tiếng Việt.",
             listOf(
                 activity.row("Dịch sang", names[current]) {
                     activity.choose("Dịch sang", names, current) {

@@ -290,7 +290,7 @@ class TranslatorStreamTest {
             val body = server.takeRequest().body.readUtf8()
             val schema = parseObject(body)!!["text"].obj()!!["format"].obj()!!["schema"].obj()!!
             assertEquals(listOf("translation", Prompt.MEANING_KEY), schema["required"].arr()!!.map { it.str() })
-            assertEquals("high", parseObject(body)!!["reasoning"].obj()!!["effort"].str())
+            assertEquals("xhigh", parseObject(body)!!["reasoning"].obj()!!["effort"].str())
         } finally {
             server.shutdown()
         }

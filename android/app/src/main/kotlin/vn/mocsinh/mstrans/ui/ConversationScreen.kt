@@ -619,7 +619,7 @@ class ConversationScreen(private val activity: MainActivity) : Screen {
         engines.setGroupCheckable(1, true, true)
         engines.item.isEnabled = !busy
 
-        val qualities = menu.addSubMenu(Menu.NONE, Menu.NONE, 1, "Dịch lời đối phương")
+        val qualities = menu.addSubMenu(Menu.NONE, Menu.NONE, 1, "Mô hình hội thoại")
         ConversationModel.Quality.entries.forEachIndexed { i, quality ->
             qualities.add(2, 200 + i, i, quality.title).isChecked = quality == model.quality
         }

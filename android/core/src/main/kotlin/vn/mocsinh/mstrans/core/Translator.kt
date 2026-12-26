@@ -31,12 +31,26 @@ class TranslateError(val kind: Kind, message: String) : Exception(message) {
 }
 
 /** The tokens of one request, as OpenAI reports them: what it is paid by. */
-data class TokenUsage(val input: Int = 0, val cachedInput: Int = 0, val output: Int = 0) {
+data class TokenUsage(val input: Int = 0, val cachedInput: Int = 0, val output: Int = 0,
+    val write30: Int = 0, val write12: Int = 0,
+) {
+    fun dollars(model: TranslationModel): Double {
+        val (standard, read, generated) = model.price
+        val ordinary = (input - cachedInput - write30 - write12).coerceAtLeast(0)
+        return ((ordinary + 1.25 * write30 + 2.5 * write12) * standard +
+            read * cachedInput + generated * output) / 1_000_000
+    }
+
     companion object {
         fun from(json: JsonObject): TokenUsage? {
             val usage = json["usage"].obj() ?: return null
             val details = usage["input_tokens_details"].obj()
+            val writes = details?.get("cache_write_tokens_details").obj()
+            val long = writes?.get("ttl_12h_tokens").int() ?: 0
             return TokenUsage(
+                write12 = long,
+                write30 = writes?.get("ttl_30m_tokens").int()
+                    ?: ((details?.get("cache_write_tokens").int() ?: 0) - long).coerceAtLeast(0),
                 input = usage["input_tokens"].int() ?: 0,
                 cachedInput = details?.get("cached_tokens").int() ?: 0,
                 output = usage["output_tokens"].int() ?: 0,
@@ -103,7 +117,7 @@ class Translator(
      * else means the user's own message, optionally with a back-translation. With `progress`, the
      * answer is streamed: the translation can be shown, or put in the chat, as it comes, before the
      * meaning check after it is written.
-     * Text uses Luna's high reasoning internally. Speech keeps its separate low-latency setting;
+     * The selected preset sets the reasoning effort;
      * no working notes or extra quality-check request are needed for the keyboard.
      */
     suspend fun translate(
@@ -117,7 +131,7 @@ class Translator(
         val instructions = if (outgoing) Prompt.outgoing(target, settings) else Prompt.incoming(settings)
         return request(
             instructions, Prompt.input(text, context), target, outgoing && checkMeaning, progress,
-            effort = if (model == TranslationModel.LUNA) "high" else model.reasoningEffort,
+            effort = model.reasoningEffort,
         )
     }
 
@@ -155,6 +169,7 @@ class Translator(
 
     /** The translation in OpenAI's answer, or why there is none. */
     private fun translation(json: JsonObject, target: Language, structured: Boolean): Translation {
+        val usage = record(json)
         // Cut off (too long): half a translation must never replace the message.
         if (json["status"].str() == "incomplete") {
             throw TranslateError.server("Tin quá dài, bản dịch bị cắt. Chia tin ra rồi dịch lại.")
@@ -166,7 +181,7 @@ class Translator(
         }
         val translation = parse(output, target, structured)
         if (translation == null || translation.text.isEmpty()) throw TranslateError.server("Không nhận được bản dịch. Thử lại.")
-        return translation.copy(usage = TokenUsage.from(json))
+        return translation.copy(usage = usage)
     }
 
     /**
@@ -182,7 +197,7 @@ class Translator(
         progress: TranslationProgress,
         effort: String = model.reasoningEffort,
     ): Translation {
-        val requiresCompleted = model == TranslationModel.LUNA && effort == "high"
+        val requiresCompleted = model == TranslationModel.LUNA || model == TranslationModel.MAX
         var structured = true
         // Written on OkHttp's thread; read here once the request is over.
         var whole: String? = null
@@ -265,10 +280,15 @@ class Translator(
             put("store", false)
         }
         val json = send(body)
+        val usage = record(json)
         if (json["status"].str() == "incomplete") throw TranslateError.server("Câu trả lời bị cắt giữa chừng. Thử lại.")
         val output = outputText(json)
         if (output.isNullOrEmpty()) throw TranslateError.server("Không nhận được câu trả lời. Thử lại.")
-        return output to TokenUsage.from(json)
+        return output to usage
+    }
+
+    private fun record(json: JsonObject): TokenUsage? = TokenUsage.from(json)?.also {
+        ApiTotals.record(settings.store, model.name, it.dollars(model), it.input.toLong() + it.output)
     }
 
     /**
@@ -504,23 +524,13 @@ ${closeAndPrecise("the user typed", lang)}
         return s
     }
 
-    /**
-     * The two things asked of every translation: stay with the words as they were typed or said, and
-     * choose each word the way an expert writer of the language would (the owner's "IELTS 9.0": exact
-     * vocabulary and collocation, not a freer or fancier rewrite). The same text on iPhone.
-     */
     fun closeAndPrecise(source: String, lang: String): String =
-        "- Stay as close as possible to what $source. Translate sentence by sentence and phrase by phrase, in the same order, " +
-            "carrying over every idea, detail, qualifier and emphasis, and nothing that is not there. Never paraphrase, summarise, " +
-            "merge, reorder, explain or embellish. Depart from the original wording or word order only where $lang grammar or " +
-            "usage requires it, and then by the smallest change that makes the sentence correct.\n" +
-            "- Choose the most precise word every time, with the command of an expert writer of $lang (the lexical precision, " +
-            "collocation and grammatical accuracy of an IELTS band 9 writer, or the same mastery in a language other than " +
-            "English): the exact term, the collocation professionals actually use, the right preposition, tense, article, " +
-            "classifier and particle. Precision, not ornament: never a vaguer, longer or fancier word where an exact plain one " +
-            "exists, and no rare or literary vocabulary in an everyday message. Where a literal rendering would be wrong or " +
-            "unnatural in $lang (an idiom, a set phrase, a form of address), use the established $lang expression with exactly " +
-            "the same meaning and force, never a calque."
+        "- Stay as close as possible to what $source. Use precise, natural $lang phrasing, never a calque. " +
+            "Keep each idea, its emphasis and order unless grammar requires a change. Do not embellish.\n" +
+            "- Preserve unspecified time. Never infer a promise, plan or future tense from a bare verb. " +
+            "Use explicit time cues or reliable context. If tense is required, take the least committal reading. " +
+            "For Chinese, without time cues: Tôi đánh bạn → 我打你, do not add 会 or 要. " +
+            "Keep explicit future intent, deadlines and the difference between trying and promising."
 
     /**
      * Meaning takes priority over style and profile preferences. Context may resolve a reference, but

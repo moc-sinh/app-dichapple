@@ -19,6 +19,7 @@ import vn.mocsinh.mstrans.core.TokenUsage
 import vn.mocsinh.mstrans.core.TranslateError
 import vn.mocsinh.mstrans.core.Translation
 import vn.mocsinh.mstrans.core.TranslationModel
+import vn.mocsinh.mstrans.core.ApiTotals
 import vn.mocsinh.mstrans.core.Translator
 import java.util.Locale
 import java.util.UUID
@@ -248,10 +249,12 @@ class ConversationModel(
         val streams: Boolean get() = this != ACCURATE
     }
 
-    /** How the others' words are translated (the user's own always use the app's translation model). */
+    /** One independent preset for both directions of a conversation. */
     enum class Quality(val id: String, val title: String, val model: TranslationModel) {
-        ECONOMY("economy", "Tiết kiệm · GPT-6 Luna", TranslationModel.LUNA),
-        BEST("best", "Chuẩn nhất · GPT-6.1 Sol", TranslationModel.SOL),
+        ECONOMY("economy", TranslationModel.LUNA.label, TranslationModel.LUNA),
+        MAX("max", TranslationModel.MAX.label, TranslationModel.MAX),
+        TERRA("terra", TranslationModel.TERRA.label, TranslationModel.TERRA),
+        BEST("best", TranslationModel.SOL.label, TranslationModel.SOL),
     }
 
     /** How large the translations are written, for a phone lying on the table. */
@@ -350,7 +353,7 @@ class ConversationModel(
          */
         private const val AHEAD_WAIT = 1.2
         private const val AHEAD_PATIENCE = 4000L
-        private const val AHEAD_ASKS = 12
+        private const val AHEAD_ASKS = 3
         /** Soniox's translation shows again instead of GPT's once it reaches this far past it (ms). */
         private const val AHEAD_MARGIN = 1500
         const val LONGEST_TOPIC = 200
@@ -391,7 +394,7 @@ class ConversationModel(
             return Triple(text, usage, model)
         }
 
-        fun name(model: TranslationModel): String = if (model == TranslationModel.LUNA) "Luna" else "Sol"
+        fun name(model: TranslationModel): String = model.label
 
         /** A block holds this many sentences at most, each said within this long of the one before (ms). */
         const val BLOCK_SIZE = 6
@@ -811,7 +814,7 @@ class ConversationModel(
             if (wantsToTalk) talk(true)
             warmUpGoogle()
             log(null, "Bắt đầu · ${engine.id} · ${if (readAloud) "đọc to" else "chỉ chữ"} · dịch đối phương ${name(quality.model)}" +
-                " · lời tôi ${name(settings.model)} · giọng $voice" + (if (trade) " · thuật ngữ đông lạnh, hoa quả" else ""))
+                " · lời tôi ${name(quality.model)} · giọng $voice" + (if (trade) " · thuật ngữ đông lạnh, hoa quả" else ""))
         } finally {
             starting = false
             changed()
@@ -1032,7 +1035,7 @@ class ConversationModel(
         }
         log(id, "nhận ${SpeedLog.seconds((millis() - began) / 1000.0)} · câu dài ${SpeedLog.seconds(seconds)}")
         unrecognised.remove(id)
-        charge { it.transcribed(seconds) }
+        chargeAudio { it.transcribed(seconds) }
         val entry = entries.firstOrNull { it.id == id } ?: return
         val text = transcript.text
         // Noise the recognizer wrote words for, or the phone's own voice heard again.
@@ -1068,9 +1071,9 @@ class ConversationModel(
             it.target = target.code
             it.state = State.Translating
         }
-        // What the partners hear is the user's own words: the app's translation model. The others'
+        // Use the conversation preset in either direction. The others'
         // words are only read by the user: the cheaper model by default.
-        val model = if (entry.mine) settings.model else quality.model
+        val model = quality.model
         val began = millis()
         try {
             val result = gptTranslation(entry, target, model, apiKey)
@@ -1228,12 +1231,18 @@ class ConversationModel(
         change(cost)
     }
 
+    private fun chargeAudio(soniox: Boolean = false, change: (CostMeter) -> Unit) {
+        val delta = CostMeter().also(change).dollars
+        charge { it.dollars += delta }
+        ApiTotals.record(settings.store, if (soniox) ApiTotals.SONIOX else ApiTotals.AUDIO, delta)
+    }
+
     private fun billLive() {
         if (unbilledLive <= 0) return
         val seconds = unbilledLive
         val soniox = engine == Engine.SONIOX
         unbilledLive = 0.0
-        charge { it.streamed(seconds, soniox) }
+        chargeAudio(soniox) { it.streamed(seconds, soniox) }
     }
 
     /** What this meeting has cost so far, estimated. */
@@ -1357,7 +1366,7 @@ class ConversationModel(
                 val pcm = speak(apiKey, text, voice, language) { sound.append(it) }
                 sound.finish(pcm)
                 voiceCache.put(key, pcm)
-                if (isOpenAIVoice(voice)) charge { it.voiced(PCM.seconds(pcm)) }
+                if (isOpenAIVoice(voice)) chargeAudio { it.voiced(PCM.seconds(pcm)) }
             } catch (e: CancellationException) {
                 sound.finish(null, e)
                 throw e
@@ -2372,7 +2381,7 @@ class ConversationModel(
         val apiKey = apiKey ?: return
         val entry = entries.firstOrNull { it.id == id } ?: return
         // What the partners hear is the user's own words: the app's translation model.
-        val model = if (entry.mine) settings.model else quality.model
+        val model = quality.model
         val began = millis()
         val early = aheadTranslation(entry, model)
         if (early != null) {

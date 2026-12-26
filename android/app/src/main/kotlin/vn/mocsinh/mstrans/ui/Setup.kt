@@ -12,8 +12,8 @@ import vn.mocsinh.mstrans.keyboard.MSTransKeyboard
 /** How far setup has got: the keyboard turned on in Android's settings, chosen, and the OpenAI key. */
 object Setup {
     data class Status(val keyboardEnabled: Boolean, val keyboardSelected: Boolean, val hasKey: Boolean) {
-        val done: Boolean get() = keyboardEnabled && hasKey
-        val remaining: Int get() = (if (keyboardEnabled) 0 else 1) + (if (hasKey) 0 else 1)
+        val done: Boolean get() = keyboardEnabled && keyboardSelected && hasKey
+        val remaining: Int get() = (if (keyboardEnabled) 0 else 1) + (if (keyboardSelected) 0 else 1) + (if (hasKey) 0 else 1)
     }
 
     private fun id(context: Context): String = ComponentName(context, MSTransKeyboard::class.java).flattenToShortString()

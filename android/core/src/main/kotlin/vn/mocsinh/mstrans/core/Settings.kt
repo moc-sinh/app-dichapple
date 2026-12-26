@@ -96,8 +96,8 @@ class Settings(val store: KeyValueStore, private val clock: () -> Long = System:
     val hasOwnerGoogleKey: Boolean get() = trimmedKey(Key.OWNER_GOOGLE_KEY) != null
 
     var model: TranslationModel
-        get() = TranslationModel.of(string(Key.MODEL)) ?: TranslationModel.SOL
-        set(value) = store.set(Key.MODEL, value.id)
+        get() = TranslationModel.of(string(Key.MODEL)) ?: TranslationModel.LUNA
+        set(value) = store.set(Key.MODEL, value.preset)
 
     /** A language code, or `Language.AUTO` to follow the partner's language. */
     var targetCode: String
@@ -242,7 +242,11 @@ class Settings(val store: KeyValueStore, private val clock: () -> Long = System:
         }.getOrDefault(emptyList())
     }
 
-    private fun cacheKey(text: String) = text.lowercase().filter { !it.isWhitespace() }
+    private fun cacheKey(text: String): String {
+        val recent = context().dropLastWhile { it.side == ChatLine.Side.PARTNER && it.text == text }
+        val marker = recent.lastOrNull()?.let { it.date.toString() + it.side.name + it.text.hashCode() }.orEmpty()
+        return model.preset + ":" + marker + ":" + text.trim().replace(Regex("\\s+"), " ")
+    }
 
     private fun recentMemory(): List<ChatLine> = loadLines().filter { clock() - it.date < Config.MEMORY_MAX_AGE_MS }
 

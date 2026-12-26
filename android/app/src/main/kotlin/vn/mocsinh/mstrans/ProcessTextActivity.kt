@@ -22,6 +22,7 @@ import vn.mocsinh.mstrans.core.Language
 import vn.mocsinh.mstrans.core.LanguageDetector
 import vn.mocsinh.mstrans.core.TranslateError
 import vn.mocsinh.mstrans.core.Translator
+import vn.mocsinh.mstrans.core.ApiTotals
 import vn.mocsinh.mstrans.core.target
 import vn.mocsinh.mstrans.ui.PillStyle
 import vn.mocsinh.mstrans.ui.StreamedText
@@ -137,6 +138,7 @@ class ProcessTextActivity : Activity() {
                     val context = withContext(Dispatchers.IO) { settings.context() }
                     val result = Translator(apiKey, settings.model, settings)
                         .translate(source, Language.vietnamese, context, progress = stream::heard)
+                    result.usage?.let { android.widget.Toast.makeText(this@ProcessTextActivity, ApiTotals.receipt(settings.model, it), android.widget.Toast.LENGTH_SHORT).show() }
                     save {
                         settings.cacheIncoming(source, result.text)
                         settings.addHistory(HistoryItem(side = ChatLine.Side.PARTNER, source = source, translation = result.text,
@@ -196,6 +198,7 @@ class ProcessTextActivity : Activity() {
                 val heard = StreamedText { if (it.whole) whole(it.text) }
                 stream = heard
                 val result = Translator(apiKey, settings.model, settings).translate(source, target, context, checkMeaning, heard::heard)
+                result.usage?.let { android.widget.Toast.makeText(this@ProcessTextActivity, ApiTotals.receipt(settings.model, it), android.widget.Toast.LENGTH_SHORT).show() }
                 heard.stopped = true
                 // Not whole before the end (a model without the JSON format): now.
                 whole(result.text)

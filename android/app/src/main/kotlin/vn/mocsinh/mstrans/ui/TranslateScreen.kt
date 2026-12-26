@@ -27,6 +27,8 @@ import vn.mocsinh.mstrans.core.LanguageDetector
 import vn.mocsinh.mstrans.core.TranslateError
 import vn.mocsinh.mstrans.core.Translation
 import vn.mocsinh.mstrans.core.Translator
+import vn.mocsinh.mstrans.core.TranslationModel
+import vn.mocsinh.mstrans.core.ApiTotals
 import vn.mocsinh.mstrans.core.target
 
 /** Translate anything here; the keyboard does the same inside chat apps. */
@@ -39,6 +41,10 @@ class TranslateScreen(private val activity: MainActivity) : Screen {
 
     private var direction = Direction.OUTGOING
     private var result: Translation? = null
+    private data class Request(val source: String, val target: Language, val context: List<ChatLine>, val check: Boolean)
+    private var original: Request? = null
+    private var resultModel = settings.model
+    private var alternate: Pair<TranslationModel, Translation>? = null
     private var resultSide = ChatLine.Side.ME
     private var resultLanguage = ""
     private var error: String? = null
@@ -131,10 +137,13 @@ class TranslateScreen(private val activity: MainActivity) : Screen {
         setupArea.addView(activity.card(c.gold).apply {
             addView(activity.label("Còn ${status.remaining} bước để dùng bàn phím", TextSize.HEADLINE, bold = true)
                 .leading(R.drawable.ic_keyboard, c.gold, 20, 8))
-            val text = if (status.keyboardEnabled) "Dán API key OpenAI để bàn phím dịch được."
-            else "Bật bàn phím MSTrans" + if (status.hasKey) "." else " và dán API key OpenAI."
+            val text = when {
+                !status.keyboardEnabled -> "Bật MSTrans trong cài đặt bàn phím."
+                !status.keyboardSelected -> "Chọn MSTrans để dịch khi gõ."
+                else -> "Kết nối OpenAI để dịch."
+            }
             addView(activity.label(text, TextSize.SUBHEADLINE, c.secondary))
-            addView(activity.pill("Hoàn tất cài đặt", style = PillStyle.PRIMARY) { activity.select(MainActivity.Tab.SETTINGS) }, wrap())
+            addView(activity.pill("Tiếp tục", style = PillStyle.PRIMARY) { activity.select(MainActivity.Tab.SETTINGS) }, wrap())
         }, matchWidth())
     }
 
@@ -190,6 +199,13 @@ class TranslateScreen(private val activity: MainActivity) : Screen {
             val codes = listOf(Language.AUTO) + Language.all.map { it.code }
             val names = listOf("Tự động theo đối tác") + Language.all.map { "${it.label} · ${it.name}" }
             activity.choose("Dịch sang", names, codes.indexOf(settings.targetCode).coerceAtLeast(0)) { index ->
+                if (codes[index] != settings.targetCode) {
+                    job?.cancel()
+                    result = null
+                    busy = false
+                    error = null
+                    renderResults()
+                }
                 settings.targetCode = codes[index]
                 renderDirection()
             }
@@ -334,6 +350,20 @@ class TranslateScreen(private val activity: MainActivity) : Screen {
             addView(activity.iconButton(R.drawable.ic_share, c.green, 40, c.fill, "Chia sẻ bản dịch") { activity.shareText(result.text) })
             addView(copyButton(result.text))
         }, matchWidth())
+        addView(activity.horizontal(6).apply {
+            addView(activity.label(resultModel.label, TextSize.SUBHEADLINE, c.secondary), weighted())
+            val other = alternate
+            if (other != null) {
+                addView(activity.pill("Xem " + other.first.label.substringBefore(" "), style = PillStyle.TINTED) {
+                    alternate = resultModel to result
+                    resultModel = other.first
+                    this@TranslateScreen.result = other.second
+                    renderResults()
+                })
+            } else if (resultModel != TranslationModel.SOL) {
+                addView(activity.pill("Dịch lại với Sol", style = PillStyle.TINTED) { translate(true) })
+            }
+        }, matchWidth())
         addView(activity.label(result.text, TextSize.TITLE3).selectable(), matchWidth())
         result.meaning?.let { meaning ->
             addView(activity.vertical(4).apply {
@@ -382,7 +412,8 @@ class TranslateScreen(private val activity: MainActivity) : Screen {
 
     // Translating
 
-    private fun translate() {
+    private fun translate(withSol: Boolean = false) {
+        if (busy) return
         val source = input.text.toString().trim()
         if (source.isEmpty()) return
         val apiKey = settings.apiKey
@@ -393,9 +424,13 @@ class TranslateScreen(private val activity: MainActivity) : Screen {
         }
         activity.hideKeyboard()
         val outgoing = direction == Direction.OUTGOING
-        val context = settings.context()
-        if (outgoing && settings.targetCode == Language.AUTO) partnerLanguage = settings.target(Language.AUTO, context)
-        val target = if (outgoing) resolvedTarget else Language.vietnamese
+        val retry = if (withSol) original?.takeIf { it.source == source } ?: return else null
+        val before = result
+        val previousModel = resultModel
+        val selected = if (withSol) TranslationModel.SOL else settings.model
+        val context = retry?.context ?: settings.context()
+        if (retry == null && outgoing && settings.targetCode == Language.AUTO) partnerLanguage = settings.target(Language.AUTO, context)
+        val target = retry?.target ?: if (outgoing) resolvedTarget else Language.vietnamese
         busy = true
         error = null
         result = null
@@ -405,10 +440,11 @@ class TranslateScreen(private val activity: MainActivity) : Screen {
         val stream = StreamedText { drawStream(it) }
         this.stream = stream
         streamWhole = false
-        val checkMeaning = outgoing && settings.checkMeaning
+        val checkMeaning = retry?.check ?: (outgoing && settings.checkMeaning)
+        original = Request(source, target, context, checkMeaning)
         streamChecked = checkMeaning
         renderResults()
-        val translator = Translator(apiKey, settings.model, settings)
+        val translator = Translator(apiKey, selected, settings)
         lateinit var task: Job
         task = scope.launch {
             try {
@@ -428,10 +464,14 @@ class TranslateScreen(private val activity: MainActivity) : Screen {
                 recent = latest
                 resultSide = item.side
                 resultLanguage = item.languageName
+                alternate = if (withSol && before != null) previousModel to before else null
+                resultModel = selected
                 result = translation
+                translation.usage?.let { activity.toast(ApiTotals.receipt(selected, it)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (withSol) result = before
                 error = e.message ?: "Lỗi không rõ."
             } finally {
                 stream.stopped = true

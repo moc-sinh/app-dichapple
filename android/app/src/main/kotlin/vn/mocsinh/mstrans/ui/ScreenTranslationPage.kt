@@ -206,14 +206,10 @@ class ScreenTranslationPage(private val activity: MainActivity) : Screen {
     private fun modeSection(): View {
         val hasKey = activity.settings.apiKey != null
         val footer = if (settings.mode == ScreenSettings.Mode.AI) {
-            "AI nâng cao dịch sát nghĩa nhất, theo đúng ngành hàng đang xem (gửi kèm chữ khác trên cùng màn hình để AI hiểu mặt hàng). Dùng key " +
-                "OpenAI ở tab Cài đặt; chỉ gửi chữ của các dòng từ điển chưa có, không gửi ảnh; bản ngoại tuyến hiện trước, bản AI thay vào sau. " +
-                "Tối đa ${settings.aiLimit} lần gọi mỗi 10 phút, mỗi lần tối đa 40 dòng: Nhanh (GPT-6 Luna) ước tính dưới 0,001 USD một lần, " +
-                "Chuẩn nhất (GPT-6.1 Sol) khoảng 0,01 USD một lần. Vượt giới hạn hoặc mất mạng thì tự dịch ngoại tuyến." +
-                if (hasKey) "" else " Chưa có key OpenAI: đang dịch ngoại tuyến."
+            "Dịch trên máy trước. AI chỉ nhận chữ và ngữ cảnh màn hình, tối đa 40 dòng mỗi lượt." +
+                if (hasKey) "" else " Chưa kết nối OpenAI."
         } else {
-            "Ngoại tuyến: miễn phí, không gửi chữ nào ra mạng. Thuật ngữ ở tab Thuật ngữ được dùng trước tiên, rồi từ điển mua sắm và ngành hàng " +
-                "(tên phân loại, màu, chất liệu, thông số dịch đúng từng từ). Câu mô tả dài do bộ dịch trên máy làm, kém hơn AI nâng cao."
+            "Dịch trên máy, miễn phí. Ưu tiên từ điển của bạn."
         }
         val limits = listOf(10, 30, 60)
         val rows = ArrayList<View>()
@@ -222,10 +218,13 @@ class ScreenTranslationPage(private val activity: MainActivity) : Screen {
             changed()
         }))
         if (settings.mode == ScreenSettings.Mode.AI) {
-            rows.add(padded(Segmented(activity, listOf("Nhanh", "Chuẩn nhất"), if (settings.aiBest) 1 else 0) {
-                settings.aiBest = it == 1
-                changed()
-            }))
+            rows.add(activity.row("Mô hình", settings.aiModel.label) {
+                val models = vn.mocsinh.mstrans.core.TranslationModel.entries
+                activity.choose("Dịch màn hình", models.map { it.label }, settings.aiModel.ordinal) {
+                    settings.aiModel = models[it]
+                    changed()
+                }
+            })
             rows.add(activity.row("Giới hạn AI", "${settings.aiLimit} lần / 10 phút") {
                 activity.choose("Giới hạn AI mỗi 10 phút", limits.map { "$it lần" }, limits.indexOf(settings.aiLimit).coerceAtLeast(0)) {
                     settings.aiLimit = limits[it]
