@@ -11,6 +11,9 @@ let which = CommandLine.arguments[2]
 let apps = ["Chrome": "Google Chrome", "Edge": "Microsoft Edge", "Firefox": "Firefox", "Safari": "Safari"]
 let appName = apps[which]!
 
+let began = Date()
+func print(_ line: String) { Swift.print(String(format: "%5.1f ", Date().timeIntervalSince(began)) + line) }
+
 func pause(_ seconds: Double) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
 
 func attribute(_ element: AXUIElement, _ name: String) -> (AXError, CFTypeRef?) {
