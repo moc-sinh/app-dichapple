@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>MSTrans web check</title>
+<style>
+  body { font: 16px/1.5 -apple-system, sans-serif; margin: 24px; }
+  textarea, input, [contenteditable] { display: block; width: 480px; min-height: 28px; margin: 12px 0; border: 1px solid #888; padding: 6px; }
+</style>
+</head>
+<body>
+<!-- Sample text only. The part after # says what is focused or selected when the page opens. -->
+<p id="message">你好，这批货下周三可以到港吗？</p>
+<p id="other">Another paragraph that must never be translated with the message.</p>
+<input id="input" value="Bên em gửi báo giá chiều nay nhé.">
+<textarea id="textarea" placeholder="Nhập tin nhắn…">Bên em gửi báo giá chiều nay nhé.
+Giá 2.500 USD một tấn.</textarea>
+<textarea id="empty" placeholder="Nhập tin nhắn…"></textarea>
+<!-- As WhatsApp Web and Messenger write theirs: one block per line. -->
+<div id="edit" contenteditable="true" role="textbox" aria-label="Nhập tin nhắn"><p>Bên em gửi báo giá chiều nay nhé.</p><p>Giá 2.500 USD một tấn.</p></div>
+<!-- As Zalo Web's: no role said. -->
+<div id="plainedit" contenteditable="true"><div>Bên em gửi báo giá chiều nay nhé.</div></div>
+<input id="password" type="password" value="not-a-real-password">
+<script>
+  function apply() {
+    const name = location.hash.slice(1) || "message";
+    const node = document.getElementById(name);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    if (document.activeElement) document.activeElement.blur();
+    if (name === "message") {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      selection.addRange(range);
+    } else {
+      node.focus();
+      if (node.isContentEditable) {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        range.collapse(false);
+        selection.addRange(range);
+      }
+    }
+    document.title = "MSTrans web check " + name;
+  }
+  addEventListener("load", () => setTimeout(apply, 300));
+  addEventListener("hashchange", apply);
+</script>
+</body>
+</html>
