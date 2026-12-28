@@ -6,6 +6,8 @@
 <style>
   body { font: 16px/1.5 -apple-system, sans-serif; margin: 24px; }
   textarea, input, [contenteditable] { display: block; width: 480px; min-height: 28px; margin: 12px 0; border: 1px solid #888; padding: 6px; }
+  /* As in Messenger and WhatsApp Web: no space between the lines of a message. */
+  [contenteditable] p { margin: 0; }
 </style>
 </head>
 <body>
@@ -16,17 +18,20 @@
 <textarea id="textarea" placeholder="Nhập tin nhắn…">Bên em gửi báo giá chiều nay nhé.
 Giá 2.500 USD một tấn.</textarea>
 <textarea id="empty" placeholder="Nhập tin nhắn…"></textarea>
-<!-- As WhatsApp Web and Messenger write theirs: one block per line. -->
+<!-- As WhatsApp Web writes its own: one block per line. -->
 <div id="edit" contenteditable="true" role="textbox" aria-label="Nhập tin nhắn"><p>Bên em gửi báo giá chiều nay nhé.</p><p>Giá 2.500 USD một tấn.</p></div>
 <!-- As Zalo Web's: no role said. -->
 <div id="plainedit" contenteditable="true"><div>Bên em gửi báo giá chiều nay nhé.</div></div>
+<!-- Messenger's: written by Lexical (editor.mjs). -->
+<div id="messenger" contenteditable="true" role="textbox" aria-label="Nhập tin nhắn"></div>
 <input id="password" type="password" value="not-a-real-password">
+<script src="editor.js"></script>
 <script>
   // The window's title says what the page holds, for the check to read without the way the app reads it:
   // ⟦part|Enter keys heard|text of the box⟧, line breaks as ⏎.
   let part = new URLSearchParams(location.search).get("part") || location.hash.slice(1) || "message";
   let enters = 0;
-  const boxes = ["input", "textarea", "empty", "edit", "plainedit", "password"];
+  const boxes = ["input", "textarea", "empty", "edit", "plainedit", "messenger", "password"];
   function held(node) {
     if ("value" in node) return node.value;
     return [...node.children].map(line => line.innerText.replace(/\n$/, "")).join("\n") || node.innerText;
@@ -59,6 +64,8 @@ Giá 2.500 USD một tấn.</textarea>
   }
   addEventListener("keydown", event => { if (event.key === "Enter") { enters++; say(); } });
   addEventListener("input", say);
+  // An editor that takes a paste itself says nothing of it with "input".
+  new MutationObserver(say).observe(document.getElementById("messenger"), { childList: true, characterData: true, subtree: true });
   addEventListener("load", () => setTimeout(apply, 300));
   addEventListener("hashchange", () => { part = location.hash.slice(1) || part; apply(); });
   // ?then=other&after=ms: the focus goes to another box while the translation is being made.

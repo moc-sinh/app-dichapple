@@ -90,7 +90,7 @@ final class Translate {
         guard let key = ready("Đọc tin") else { return }
         guard let capture = await ChatBox.captureSelection(isCurrent: { id == self.job }) else {
             guard id == job else { return }
-            say("Đọc tin", "Bôi đen tin của đối tác rồi bấm \(HotKeys.read.label): MSTrans dịch tin đó sang tiếng Việt.")
+            say("Đọc tin", "Bôi đen (hoặc chép) tin của đối tác rồi bấm \(HotKeys.read.label): MSTrans dịch tin đó sang tiếng Việt.")
             return
         }
         guard id == job else { return }
@@ -225,7 +225,9 @@ final class Translate {
         model.canCopy = true
         if meaningComing { model.meaning = "" }
         SharedStore.remember(ChatLine(side: .me, text: translation, date: Date()))
-        if MacStore.autoReplace {
+        // Zalo's and WhatsApp's name tags do not survive a paste: the user decides.
+        let tagged = state.capture.origin == .box && state.capture.text.mentionsSomeone
+        if MacStore.autoReplace, !tagged {
             model.status = "Đang thay vào ô chat…"
             popup.update()
             let result = await ChatBox.replace(state.capture, with: translation, isCurrent: { id == self.job })
@@ -235,7 +237,9 @@ final class Translate {
             ChatBox.copy(translation)
             pending = state.capture.canReplace ? (state.capture, translation) : nil
             model.canApply = state.capture.canReplace
-            model.status = state.capture.canReplace ? "Đã chép bản dịch · bấm Thay vào ô chat, hoặc ⌘V để dán." : "Đã chép bản dịch · chọn đúng ô chat rồi ⌘V để dán."
+            model.status = tagged && state.capture.canReplace
+                ? "Câu có nhắc tên (@) nên chưa tự thay: thay vào sẽ mất thẻ nhắc tên. Đã chép bản dịch · bấm Thay vào ô chat nếu vẫn muốn."
+                : state.capture.canReplace ? "Đã chép bản dịch · bấm Thay vào ô chat, hoặc ⌘V để dán." : "Đã chép bản dịch · chọn đúng ô chat rồi ⌘V để dán."
             popup.update(keepOpen: 45)
         }
     }
@@ -310,8 +314,8 @@ final class Translate {
         model.status = "Đang trả lại câu gốc vào ô chat…"
         popup.update()
         task = Task {
-            let box = ChatCapture(pid: capture.pid, appName: capture.appName, element: capture.element, text: translation,
-                                  origin: .box, readable: capture.readable)
+            var box = capture
+            box.text = translation
             let result = await ChatBox.replace(box, with: original, isCurrent: { id == self.job })
             guard id == self.job else { return }
             model.busy = false

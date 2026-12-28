@@ -60,7 +60,7 @@ enum WebCheck {
         await press(.write)
         check("Soạn tin on the page's own text: translated, the page left alone", popup.text == translated(message) && held() == before, popup)
 
-        for (part, original) in [("textarea", lines), ("edit", lines), ("plainedit", line), ("input", line)] {
+        for (part, original) in [("textarea", lines), ("edit", lines), ("messenger", lines), ("plainedit", line), ("input", line)] {
             await page(part)
             before = held()
             await press(.write)
@@ -69,10 +69,8 @@ enum WebCheck {
             expected[part] = translated(original)
             check("Soạn tin in \(part): replaced, the other boxes untouched, nothing sent", held() == expected && enters() == "0", popup)
             check("Soạn tin in \(part): told so", popup.status.hasPrefix("Đã thay bản dịch"), popup)
-            guard part == "textarea" || part == "edit" else { continue }
-            popup.undo()
-            await settle { held() == before }
-            check("Hoàn tác in \(part): the user's own words are back", held() == before, popup)
+            guard part == "textarea" || part == "edit" || part == "messenger" else { continue }
+            await undo(part, before, popup)
         }
 
         for part in ["empty", "password"] {
@@ -82,6 +80,48 @@ enum WebCheck {
             await press(.write)
             check("Soạn tin in \(part): nothing read, nothing sent to OpenAI, nothing written", held() == before && sent.count == count, popup)
         }
+
+        // A chat app that tells Accessibility nothing of its box (WeChat): by the keys alone, on the same page.
+        ChatBox.blind = true
+        for part in ["textarea", "messenger"] {
+            await page(part)
+            before = held()
+            await press(.write)
+            // Copied from an editor of paragraphs, the message has an empty line between its two.
+            func replaced() -> Bool { (held()[part] ?? "").sameWords(as: translated(sent.last ?? "")) }
+            await settle(3, replaced)
+            var others = held()
+            others[part] = before[part]
+            check("By keys in \(part): replaced, the other boxes untouched, nothing sent",
+                  replaced() && (sent.last ?? "").sameWords(as: lines) && others == before && enters() == "0", popup)
+            check("By keys in \(part): told so", popup.status.hasPrefix("Đã thay bản dịch"), popup)
+            await undo(part, before, popup)
+        }
+        for part in ["empty", "password"] {
+            await page(part)
+            before = held()
+            let count = sent.count
+            await press(.write)
+            check("By keys in \(part): nothing read, nothing sent to OpenAI, nothing written", held() == before && sent.count == count, popup)
+        }
+        delay = 2_500_000_000
+        await page("textarea", query: "&then=input&after=2200")
+        before = held()
+        await press(.write)
+        check("By keys, then another box: neither is changed", held() == before && !popup.status.hasPrefix("Đã thay"), popup)
+        delay = 200_000_000
+        // A message copied from its menu, where the app does not let it be selected; not what was copied before that.
+        await page("empty")
+        var count = sent.count
+        await press(.read)
+        check("Đọc tin, nothing selected or copied in the app: nothing translated", sent.count == count && popup.text.isEmpty, popup)
+        SharedStore.clearIncomingCache()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(message, forType: .string)
+        count = sent.count
+        await press(.read)
+        check("Đọc tin: the message copied in the app", popup.text == translated(message) && sent.count == count + 1, popup)
+        ChatBox.blind = false
 
         // The user goes to another box while the translation is being made.
         delay = 2_500_000_000
@@ -93,6 +133,15 @@ enum WebCheck {
         check("Never pressed Enter", enters() == "0", popup)
         print("\(browser): \(passed) passed, \(failed) failed")
         exit(failed == 0 ? 0 : 1)
+    }
+
+    private static func undo(_ part: String, _ before: [String: String], _ popup: PopupModel) async {
+        let started = Date()
+        popup.undo()
+        await settle(5) { !popup.busy }
+        await settle { held() == before }
+        print("     Hoàn tác: \(Int(Date().timeIntervalSince(started) * 1000)) ms · \(popup.status)")
+        check("Hoàn tác in \(part): the user's own words are back", held() == before, popup)
     }
 
     private static func check(_ name: String, _ ok: Bool, _ popup: PopupModel) {
@@ -134,6 +183,7 @@ enum WebCheck {
         Translate.shared.popup.model.reset()
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(kept, forType: .string)
+        ChatBox.clipboardSeen()
         ChatBox.trace = []
     }
 

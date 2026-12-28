@@ -8,3 +8,5 @@ telex-tests
 Support/
 language-tests
 __pycache__/
+macos/Tests/Web/node_modules/
+macos/Tests/Web/editor.js

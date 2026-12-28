@@ -41,8 +41,9 @@ Dùng hằng ngày
 --------------
 - Đọc tin: phím Control + Option + D (trên menu ghi là ⌃⌥D).
   Bôi đen tin của đối tác trong Zalo, WhatsApp, WeChat, hoặc trên trang web (Chrome, Safari)
-  rồi bấm phím
-  -> hiện bản dịch tiếng Việt ngay cạnh con trỏ chuột.
+  rồi bấm phím -> hiện bản dịch tiếng Việt ngay cạnh con trỏ chuột.
+  - Messenger không còn ứng dụng cho máy Mac: mở facebook.com/messages trong Chrome hoặc Safari.
+  - Ứng dụng nào không cho bôi đen tin: bấm chuột phải vào tin, chọn sao chép, rồi bấm phím.
 - Soạn tin: phím Control + Option + S (⌃⌥S).
   Gõ tiếng Việt trong ô chat (con trỏ vẫn ở trong ô) rồi bấm phím
   -> MSTrans thay câu tiếng Việt bằng bản dịch, CHƯA gửi. Đọc lại rồi tự bấm gửi.
@@ -51,7 +52,9 @@ Dùng hằng ngày
   - Muốn lấy lại câu tiếng Việt: bấm "Hoàn tác" trên khung dịch.
   - Trên trang web cũng vậy: bấm vào ô chat, gõ, rồi bấm phím. MSTrans chỉ thay chữ khi chắc chắn
     vẫn là đúng ô đó; không chắc thì để nguyên và mời bạn bấm "Sao chép". Không đọc ô mật khẩu.
-  - Nếu ứng dụng chat không cho MSTrans đọc ô chat: bôi đen câu tiếng Việt (Command + A)
+  - Câu có nhắc tên người trong nhóm (@Tên): MSTrans không tự thay, vì dán đè thì thẻ nhắc tên
+    thành chữ thường. Bấm "Thay vào ô chat" nếu vẫn muốn thay.
+  - Ở chỗ khác mà MSTrans không đọc được ô: bôi đen câu tiếng Việt (Command + A)
     rồi mới bấm Control + Option + S.
   - Không muốn tự thay: Cài đặt... -> Khi dịch -> tắt "Dịch xong tự thay vào ô chat".
     Khi đó khung dịch có nút "Thay vào ô chat" để bạn tự bấm.
@@ -70,6 +73,9 @@ Dùng hằng ngày
   "Xem" thì không.
 - Khung dịch hiện "Kiểm tra lại số" khi giá, số lượng trong tin gốc và bản dịch không khớp nhau.
   Tắt ở Cài đặt... -> Khi dịch -> "Cảnh báo số".
+- Key được mã hoá trên máy này. Sau khi cài bản mới, macOS có thể hỏi mật khẩu máy Mac để mở
+  "MSTrans Safe Storage": nhập mật khẩu rồi chọn "Luôn cho phép". Lỡ bấm "Từ chối" thì vào
+  Cài đặt... -> Kết nối AI -> "Mở lại key".
 - Đổi phím tắt: Cài đặt... -> bấm "Đổi" cạnh phím, rồi bấm tổ hợp mới (ít nhất hai phím trong
   Control, Option, Shift, Command và một phím chữ).
 - Cài đặt... -> "Mở MSTrans khi đăng nhập máy Mac" (macOS 13 trở lên): MSTrans tự chạy khi bật máy.

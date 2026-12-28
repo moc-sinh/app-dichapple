@@ -189,6 +189,19 @@ do {
     SharedStore.vault = nil
 }
 
+// The chat apps, and what ⌘A may take in them.
+do {
+    expect(ChatApp(bundle: "com.vng.zalo") == .zalo && ChatApp(bundle: "com.tencent.xinWeChat") == .weChat
+           && ChatApp(bundle: "net.whatsapp.WhatsApp") == .whatsApp && ChatApp(bundle: "com.google.Chrome") == nil && ChatApp(bundle: nil) == nil, "chat apps")
+    expect(!ChatApp.zalo.mayUseKeys(focusedRole: "AXWebArea") && !ChatApp.zalo.mayUseKeys(focusedRole: "AXButton")
+           && ChatApp.zalo.mayUseKeys(focusedRole: nil), "Zalo says when no box is written in")
+    expect(ChatApp.weChat.mayUseKeys(focusedRole: nil) && ChatApp.weChat.mayUseKeys(focusedRole: "AXTextArea")
+           && ChatApp.whatsApp.mayUseKeys(focusedRole: "AXGroup"), "WeChat and WhatsApp may not")
+    for text in ["@Lan xem giúp anh", "Chào @Nguyễn Văn A", "nhờ\n@all", "a \u{FFFC} b"] { expect(text.mentionsSomeone, "mentions: \(text)") }
+    for text in ["10 tấn @ 2.500 USD", "giá @2500", "gửi lan@example.com nhé", "không có gì"] { expect(!text.mentionsSomeone, "no mention: \(text)") }
+    expect(!String(repeating: "a\n", count: 19).isTooTallForDraft && String(repeating: "a\n", count: 20).isTooTallForDraft, "a draft is at most 20 lines")
+}
+
 // The real Keychain, under a name of its own.
 do {
     let service = "MSTrans.CoreTests." + UUID().uuidString
