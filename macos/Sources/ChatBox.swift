@@ -58,6 +58,11 @@ enum ChatBox {
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(element, 0.5)
         AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        // Firefox knows the box being written in only if it was asked before the user went into it.
+        if let bundle = app.bundleIdentifier, MacStore.isSlowToTell(bundle) {
+            _ = string(element, kAXRoleAttribute)
+            _ = focusedElement(pid: app.processIdentifier).flatMap { string($0, kAXRoleAttribute) }
+        }
     }
 
     // MARK: Reading
@@ -115,11 +120,12 @@ enum ChatBox {
             let role = element.flatMap { string($0, kAXRoleAttribute) } ?? "none"
             note("focused: \(role)")
             if let element, isSecret(element) || isTextBox(element) { return element }
-            // The page itself, the same three times: it is built, and nothing on it is being written in.
+            // The page itself, five times: it is built, and nothing on it is being written in.
             settled = role == "AXWebArea" ? settled + 1 : 0
-            if settled >= 3 { return element }
+            if settled >= 5 { return element }
             // Not a browser: what it says at first is what it is.
             if !["none", "AXWebArea", kAXWindowRole, kAXGroupRole, kAXScrollAreaRole, kAXUnknownRole].contains(role) { return element }
+            if let bundle = frontApp()?.bundleIdentifier { MacStore.rememberSlowToTell(bundle) }
             if let window = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(window) == AXUIElementGetTypeID() {
                 var budget = 120
                 ask(window as! AXUIElement, depth: 12, budget: &budget)

@@ -40,7 +40,7 @@ jobs:
         run: swiftc macos/Tests/Web/probe.swift -o probe
       - name: Measure ${{ matrix.browser }}
         run: |
-          python3 -m http.server 8765 --bind 127.0.0.1 --directory macos/Tests/Web > server.log 2>&1 &
+          python3 macos/Tests/Web/serve.py 8765 > server.log 2>&1 &
           xattr -l "/Applications/Google Chrome.app" /Applications/Firefox.app || true
           ./probe http://127.0.0.1:8765/page.html ${{ matrix.browser }} &
           PID=$!
@@ -129,6 +129,9 @@ jobs:
 
       - name: Generate project
         working-directory: macos
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew install xcodegen
           xcodegen generate
@@ -300,7 +303,7 @@ jobs:
       - name: Use MSTrans in ${{ matrix.browser }}
         run: |
           ditto -x -k "zip/${{ needs.build.outputs.zip }}" app
-          python3 -m http.server 8765 --bind 127.0.0.1 --directory macos/Tests/Web > server.log 2>&1 &
+          python3 macos/Tests/Web/serve.py 8765 > server.log 2>&1 &
           for _ in $(seq 20); do curl -sf -o /dev/null http://127.0.0.1:8765/page.html && break; sleep 0.5; done
           app/*/MSTrans.app/Contents/MacOS/MSTrans --web-check http://127.0.0.1:8765/page.html "${{ matrix.browser }}" > web.log 2>&1 &
           PID=$!

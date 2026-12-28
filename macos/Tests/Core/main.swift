@@ -56,7 +56,9 @@ do {
     }
 }
 let usage = TokenUsage(input: 1_000, cachedInput: 200, output: 234)
-expect(abs(MacMode.sol.dollars(usage) - (800 * 2 + 200 * 0.1 + 234 * 10) / 1_000_000) < 1e-12, "Sol's price")
+// 800 fresh at 2, 200 cached at 0.1, 234 written at 10, in millionths of a dollar.
+let solPrice: Double = 3_960.0 / 1_000_000.0
+expect(abs(MacMode.sol.dollars(usage) - solPrice) < 1e-12, "Sol's price")
 expect(MacMode.sol.costText(usage) == "Sol 6.2 Medium · 1.234 token · ước tính 103,0 đ", "the cost, in words: \(MacMode.sol.costText(usage))")
 expect(MacMode.terra.costText(nil) == "Terra 6.1 Medium", "no usage: no cost made up")
 
