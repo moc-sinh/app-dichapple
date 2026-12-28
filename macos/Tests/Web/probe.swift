@@ -123,9 +123,9 @@ for part in ["message", "textarea", "edit", "plainedit", "empty", "password"] {
         if let app, app.isFinishedLaunching { break }
     }
     guard let app else { print("-- \(part): \(appName) did not start"); continue }
-    pause(7)
+    pause(4)
     app.activate(options: [.activateIgnoringOtherApps])
-    pause(1)
+    pause(0.5)
     let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
     print("-- \(part) (front: \(front))")
     let root = AXUIElementCreateApplication(app.processIdentifier)
@@ -134,10 +134,10 @@ for part in ["message", "textarea", "edit", "plainedit", "empty", "password"] {
     describe("0 untouched", root)
     copied("0 untouched")
     let electron = AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-    pause(1)
+    pause(0.5)
     describe("1 AXManualAccessibility=\(electron.rawValue)", root)
     print("      app role=\(text(root, kAXRoleAttribute))")
-    pause(1)
+    pause(0.5)
     describe("2 app's role asked", root)
     var budget = 400
     let started = Date()
@@ -147,8 +147,10 @@ for part in ["message", "textarea", "edit", "plainedit", "empty", "password"] {
     describe("3 window walked", root)
     if part != "message" { copied("3 window walked", selectAll: true) }
     describe("4 after the copy", root)
+    // Slow (Chrome waits two seconds before it answers) and once is enough: only for the page's own text and one box.
+    guard part == "message" || part == "edit" else { continue }
     let enhanced = AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
-    pause(3.5)
+    pause(3)
     describe("5 AXEnhancedUserInterface=\(enhanced.rawValue)", root)
     AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
 }

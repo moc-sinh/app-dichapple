@@ -26,24 +26,19 @@ jobs:
   # runs only for a commit that says [probe], which then skips the build.
   probe:
     if: contains(github.event.head_commit.message, '[probe]')
+    # One Mac for each browser, all at once.
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [Chrome, Edge, Firefox, Safari]
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - name: Build the probe
-        run: swiftc -O macos/Tests/Web/probe.swift -o probe
-      - name: Chrome
-        if: always()
-        run: ./probe macos/Tests/Web/page.html Chrome
-      - name: Edge
-        if: always()
-        run: ./probe macos/Tests/Web/page.html Edge
-      - name: Firefox
-        if: always()
-        run: ./probe macos/Tests/Web/page.html Firefox
-      - name: Safari
-        if: always()
-        run: ./probe macos/Tests/Web/page.html Safari
+        run: swiftc macos/Tests/Web/probe.swift -o probe
+      - name: Measure ${{ matrix.browser }}
+        run: ./probe macos/Tests/Web/page.html ${{ matrix.browser }}
 
   build:
     if: ${{ !contains(github.event.head_commit.message, '[probe]') }}
