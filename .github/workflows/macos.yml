@@ -15,7 +15,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: macos-${{ github.ref }}
+  # A measurement has a queue of its own: it neither waits for a build nor stops one.
+  group: macos-${{ github.ref }}${{ contains(github.event.head_commit.message, '[probe]') && github.sha || '' }}
   cancel-in-progress: true
 
 permissions:
