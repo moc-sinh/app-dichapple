@@ -1,10 +1,10 @@
 name: macOS
 
-# Every push that touches the Mac app or the translating core it shares with the iPhone, on a Mac: the core's
-# tests, MSTrans.app for both Apple-silicon and Intel Macs, the app's own self-check (no OpenAI request, no
-# request to the owner's server), pictures of its windows (sample text only), then a DRAFT release with the zip
-# and its SHA-256: not public, only people with write access to the repository see it. Nothing is published for
-# everyone from here until the owner says so.
+# Every push that touches the Mac app or the translating core it shares with the iPhone, on Macs side by side: the
+# core's tests; MSTrans.app for both Apple-silicon and Intel Macs, the app's own self-check (no OpenAI request, no
+# request to the owner's server) and pictures of its windows (sample text only); then that very app used in Chrome,
+# Edge, Firefox and Safari. The zip and its SHA-256 are in a DRAFT release: not public, only people with write access
+# to the repository see it. Nothing is published for everyone from here until the owner says so.
 on:
   push:
     paths:
@@ -33,19 +33,34 @@ jobs:
       matrix:
         browser: [Chrome, Edge, Firefox, Safari]
     runs-on: macos-15-intel
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
       - name: Build the probe
         run: swiftc macos/Tests/Web/probe.swift -o probe
       - name: Measure ${{ matrix.browser }}
-        run: ./probe macos/Tests/Web/page.html ${{ matrix.browser }}
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory macos/Tests/Web > server.log 2>&1 &
+          xattr -l "/Applications/Google Chrome.app" /Applications/Firefox.app || true
+          ./probe http://127.0.0.1:8765/page.html ${{ matrix.browser }} &
+          PID=$!
+          ( sleep 25; screencapture -x early.png; sleep 95; screencapture -x late.png; kill -9 $PID 2>/dev/null ) &
+          GUARD=$!
+          wait $PID || true
+          kill $GUARD 2>/dev/null || true
+          grep -c GET server.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-${{ matrix.browser }}
+          path: "*.png"
+          retention-days: 1
+          if-no-files-found: ignore
 
-  build:
+  tests:
     if: ${{ !contains(github.event.head_commit.message, '[probe]') }}
-    # An Intel Mac, as for the iPhone build (GitHub's Apple-silicon Macs were short). It builds for both kinds.
     runs-on: macos-15-intel
-    timeout-minutes: 40
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
 
@@ -55,44 +70,68 @@ jobs:
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
 
-      # The same tests the iPhone build runs on the shared core: language detection and "Tự động theo đối tác",
-      # the streamed answer, the owner's approval against a scripted server.
-      - name: Core tests
+      # The shared core as the iPhone build tests it (language detection, the streamed answer, the owner's approval against
+      # a scripted server, Hội thoại's parts that need no microphone), then the Mac's own rules (the four models, amounts,
+      # languages, shortcuts, encrypted keys). Compiled side by side.
+      - name: Compile the tests
         run: |
-          swiftc -O Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/LanguageDetector.swift \
-            Tests/Language/main.swift -o language-tests
-          ./language-tests
-          swiftc -O Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/Translator.swift \
-            Tests/Stream/main.swift -o stream-tests
-          ./stream-tests
-          swiftc -O Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/Access.swift \
-            Tests/Access/main.swift -o access-tests
-          ./access-tests
-
-      # Hội thoại's parts that need no microphone, as the iPhone build tests them: sentence cutting, phantom
-      # text, echo, live translation events, the speech services' forms.
-      - name: Conversation tests
-        run: |
-          swiftc -O Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/LanguageDetector.swift \
+          CORE="Shared/Config.swift Shared/SharedStore.swift Shared/History.swift"
+          SOURCES="Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/LanguageDetector.swift Shared/Translator.swift App/Conversation/PCM.swift App/Conversation/SpeechSegmenter.swift App/Conversation/TranscriptFilter.swift App/Conversation/LiveTranslation.swift App/Conversation/SonioxTranslation.swift App/Conversation/SpeechServices.swift App/Conversation/GoogleVoice.swift App/Conversation/ConversationCost.swift App/Conversation/Trade.swift"
+          one() { NAME=$1; shift; swiftc -O "$@" -o "$NAME" > "$NAME.log" 2>&1 || { echo "::error::$NAME does not compile"; grep -E "error:" "$NAME.log" | sort -u | head -20; return 1; }; }
+          PIDS=""
+          one language-tests $CORE Shared/LanguageDetector.swift Tests/Language/main.swift & PIDS="$PIDS $!"
+          one stream-tests $CORE Shared/Translator.swift Tests/Stream/main.swift & PIDS="$PIDS $!"
+          one access-tests $CORE Shared/Access.swift Tests/Access/main.swift & PIDS="$PIDS $!"
+          one mac-core-tests $CORE Shared/LanguageDetector.swift Shared/Translator.swift Shared/Access.swift macos/Sources/MacMode.swift \
+            macos/Sources/NumberCheck.swift macos/Sources/TextLanguages.swift macos/Sources/HotKeys.swift macos/Sources/MacVault.swift \
+            macos/Tests/Core/main.swift & PIDS="$PIDS $!"
+          one conversation-tests $CORE Shared/LanguageDetector.swift \
             Shared/Translator.swift App/Conversation/PCM.swift App/Conversation/SpeechSegmenter.swift \
             App/Conversation/TranscriptFilter.swift App/Conversation/LiveTranslation.swift App/Conversation/SonioxTranslation.swift \
             App/Conversation/SpeechServices.swift App/Conversation/GoogleVoice.swift App/Conversation/ConversationCost.swift \
-            App/Conversation/Trade.swift Tests/Conversation/main.swift -o conversation-tests
-          ./conversation-tests
+            App/Conversation/Trade.swift Tests/Conversation/main.swift & PIDS="$PIDS $!"
+          one mac-streaming-tests $SOURCES Tests/MacStreaming/main.swift & PIDS="$PIDS $!"
+          one desktop-performance $SOURCES Tests/DesktopPerformance/main.swift & PIDS="$PIDS $!"
+          OK=0
+          for PID in $PIDS; do wait $PID || OK=1; done
+          exit $OK
+
+      - name: Mac core
+        run: ./mac-core-tests
+      - name: Shared core
+        if: always()
+        run: ./language-tests && ./stream-tests && ./access-tests
+      - name: Conversation
+        if: always()
+        run: ./conversation-tests
+      # Alone on the machine: it measures times.
+      - name: Realtime transport and offline performance
+        if: always()
+        run: ./mac-streaming-tests && ./desktop-performance
+
+  build:
+    if: ${{ !contains(github.event.head_commit.message, '[probe]') }}
+    # An Intel Mac, as for the iPhone build (GitHub's Apple-silicon Macs were short). It builds for both kinds.
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      zip: ${{ steps.package.outputs.zip }}
+      tag: ${{ steps.draft.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
 
       - name: Generate project
         working-directory: macos
         run: |
           brew install xcodegen
           xcodegen generate
-
-      - name: Realtime transport and offline performance
-        run: |
-          SOURCES="Shared/Config.swift Shared/SharedStore.swift Shared/History.swift Shared/LanguageDetector.swift Shared/Translator.swift App/Conversation/PCM.swift App/Conversation/SpeechSegmenter.swift App/Conversation/TranscriptFilter.swift App/Conversation/LiveTranslation.swift App/Conversation/SonioxTranslation.swift App/Conversation/SpeechServices.swift App/Conversation/GoogleVoice.swift App/Conversation/ConversationCost.swift App/Conversation/Trade.swift"
-          swiftc -O $SOURCES Tests/MacStreaming/main.swift -o mac-streaming-tests
-          ./mac-streaming-tests
-          swiftc -O $SOURCES Tests/DesktopPerformance/main.swift -o desktop-performance
-          ./desktop-performance
 
       # The build number is the run number, shown in the menu as "MSTrans 1.0.0 (12)".
       - name: Build MSTrans.app (Apple silicon and Intel)
@@ -208,6 +247,7 @@ jobs:
 
       # ditto keeps the app's signature whole inside the zip (a plain zip can break it: "MSTrans is damaged").
       - name: Package
+        id: package
         working-directory: macos
         run: |
           NAME="MSTrans-$VERSION-macOS"
@@ -215,19 +255,86 @@ jobs:
           ditto build/dd/Build/Products/Release/MSTrans.app "pkg/$NAME/MSTrans.app"
           cp docs/HUONG-DAN-CAI-MAC.txt "pkg/$NAME/HUONG-DAN-CAI-MAC.txt"
           codesign --verify --deep --strict "pkg/$NAME/MSTrans.app"
-          ditto -c -k --sequesterRsrc --keepParent "pkg/$NAME" "$NAME.zip"
+          mkdir -p out
+          ditto -c -k --sequesterRsrc --keepParent "pkg/$NAME" "out/$NAME.zip"
+          cd out
           SHA=$(shasum -a 256 "$NAME.zip" | cut -d' ' -f1)
           echo "$SHA  $NAME.zip" > "$NAME.zip.sha256"
-          echo "ZIP=$NAME.zip" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "zip=$NAME.zip" >> "$GITHUB_OUTPUT"
           echo "::notice title=macOS zip::$NAME.zip sha256 $SHA ($(stat -f%z "$NAME.zip") bytes)"
 
+      # Never as an Actions artifact: this repository is public, anyone signed in to GitHub could download it, and the
+      # address of the owner's server is inside. A draft release is seen only by people who can write here.
       - name: Keep the test build private (draft release)
-        working-directory: macos
+        id: draft
+        working-directory: macos/out
         env:
           GH_TOKEN: ${{ github.token }}
+          ZIP: ${{ steps.package.outputs.zip }}
         run: |
           TAG="test-macos-$VERSION-$MSTRANS_BUILD"
           gh release create "$TAG" "$ZIP" "$ZIP.sha256" --draft --prerelease --target "$GITHUB_SHA" \
-            --title "Thử nghiệm MSTrans macOS $VERSION (bản $MSTRANS_BUILD)" \
+            --title "CHƯA THỬ XONG: MSTrans macOS $VERSION (bản $MSTRANS_BUILD)" \
             --notes "Bản thử nghiệm, không công khai, từ ${GITHUB_SHA:0:7} (nhánh $GITHUB_REF_NAME). Giải nén rồi kéo MSTrans vào thư mục Applications; xem HUONG-DAN-CAI-MAC.txt."
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "::notice title=Draft release::$TAG"
+
+  # The packed app itself on a page of sample text: both shortcuts, the popup, the clipboard, the boxes (macos/Sources/WebCheck.swift).
+  web:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [Google Chrome, Microsoft Edge, Firefox, Safari]
+    runs-on: macos-15-intel
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - name: Take the packed app from the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${{ needs.build.outputs.tag }}" --dir zip
+          cd zip && shasum -a 256 -c ./*.sha256
+      - name: Use MSTrans in ${{ matrix.browser }}
+        run: |
+          ditto -x -k "zip/${{ needs.build.outputs.zip }}" app
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory macos/Tests/Web > server.log 2>&1 &
+          for _ in $(seq 20); do curl -sf -o /dev/null http://127.0.0.1:8765/page.html && break; sleep 0.5; done
+          app/*/MSTrans.app/Contents/MacOS/MSTrans --web-check http://127.0.0.1:8765/page.html "${{ matrix.browser }}" > web.log 2>&1 &
+          PID=$!
+          ( sleep 200; kill -9 $PID 2>/dev/null ) &
+          GUARD=$!
+          set +e
+          wait $PID
+          CODE=$?
+          set -e
+          kill $GUARD 2>/dev/null || true
+          cat web.log
+          grep "^FAIL " web.log | sed 's/^/::error::/' || true
+          [ $CODE -eq 0 ] && grep -q " passed, 0 failed" web.log || { echo "::error::${{ matrix.browser }}: exit $CODE"; exit 1; }
+      - name: The screen as it was left
+        if: failure()
+        run: screencapture -x screen.png || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: web-screen-${{ strategy.job-index }}
+          path: screen.png
+          retention-days: 3
+          if-no-files-found: ignore
+
+  # The draft says so once every test passed.
+  passed:
+    needs: [tests, build, web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Mark the draft as tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release edit "${{ needs.build.outputs.tag }}" --draft \
+            --title "Thử nghiệm MSTrans macOS ${{ needs.build.outputs.version }} (bản $GITHUB_RUN_NUMBER)"

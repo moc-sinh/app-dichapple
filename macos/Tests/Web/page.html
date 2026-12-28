@@ -22,13 +22,25 @@ Giá 2.500 USD một tấn.</textarea>
 <div id="plainedit" contenteditable="true"><div>Bên em gửi báo giá chiều nay nhé.</div></div>
 <input id="password" type="password" value="not-a-real-password">
 <script>
+  // The window's title says what the page holds, for the check to read without the way the app reads it:
+  // ⟦part|Enter keys heard|text of the box⟧, line breaks as ⏎.
+  let part = new URLSearchParams(location.search).get("part") || location.hash.slice(1) || "message";
+  let enters = 0;
+  const boxes = ["input", "textarea", "empty", "edit", "plainedit", "password"];
+  function held(node) {
+    if ("value" in node) return node.value;
+    return [...node.children].map(line => line.innerText.replace(/\n$/, "")).join("\n") || node.innerText;
+  }
+  function say() {
+    const all = boxes.map(name => name + "=" + (name === "password" ? document.getElementById(name).value.length : held(document.getElementById(name))));
+    document.title = "⟦" + part + "|" + enters + "|" + all.join("¦").replace(/\n/g, "⏎") + "⟧";
+  }
   function apply() {
-    const name = location.hash.slice(1) || "message";
-    const node = document.getElementById(name);
+    const node = document.getElementById(part);
     const selection = getSelection();
     selection.removeAllRanges();
     if (document.activeElement) document.activeElement.blur();
-    if (name === "message") {
+    if (part === "message") {
       const range = document.createRange();
       range.selectNodeContents(node);
       selection.addRange(range);
@@ -39,12 +51,19 @@ Giá 2.500 USD một tấn.</textarea>
         range.selectNodeContents(node);
         range.collapse(false);
         selection.addRange(range);
+      } else {
+        node.setSelectionRange(node.value.length, node.value.length);
       }
     }
-    document.title = "MSTrans web check " + name;
+    say();
   }
+  addEventListener("keydown", event => { if (event.key === "Enter") { enters++; say(); } });
+  addEventListener("input", say);
   addEventListener("load", () => setTimeout(apply, 300));
-  addEventListener("hashchange", apply);
+  addEventListener("hashchange", () => { part = location.hash.slice(1) || part; apply(); });
+  // ?then=other&after=ms: the focus goes to another box while the translation is being made.
+  const query = new URLSearchParams(location.search);
+  if (query.get("then")) setTimeout(() => { document.getElementById(query.get("then")).focus(); }, Number(query.get("after") || 1500));
 </script>
 </body>
 </html>

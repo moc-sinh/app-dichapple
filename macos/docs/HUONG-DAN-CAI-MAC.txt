@@ -40,7 +40,8 @@ mở ứng dụng Terminal, dán dòng dưới đây rồi bấm Return, sau đ�
 Dùng hằng ngày
 --------------
 - Đọc tin: phím Control + Option + D (trên menu ghi là ⌃⌥D).
-  Bôi đen tin của đối tác trong Zalo, WhatsApp, WeChat, trình duyệt... rồi bấm phím
+  Bôi đen tin của đối tác trong Zalo, WhatsApp, WeChat, hoặc trên trang web (Chrome, Edge,
+  Cốc Cốc, Safari, Firefox) rồi bấm phím
   -> hiện bản dịch tiếng Việt ngay cạnh con trỏ chuột.
 - Soạn tin: phím Control + Option + S (⌃⌥S).
   Gõ tiếng Việt trong ô chat (con trỏ vẫn ở trong ô) rồi bấm phím
@@ -48,6 +49,8 @@ Dùng hằng ngày
   - Cột "Dịch ngược · Tiếng Việt" nằm song song với bản dịch: đó là bản dịch được dịch ngược
     lại sang tiếng Việt, để bạn đối chiếu ý trước khi gửi.
   - Muốn lấy lại câu tiếng Việt: bấm "Hoàn tác" trên khung dịch.
+  - Trên trang web cũng vậy: bấm vào ô chat, gõ, rồi bấm phím. MSTrans chỉ thay chữ khi chắc chắn
+    vẫn là đúng ô đó; không chắc thì để nguyên và mời bạn bấm "Sao chép". Không đọc ô mật khẩu.
   - Nếu ứng dụng chat không cho MSTrans đọc ô chat: bôi đen câu tiếng Việt (Command + A)
     rồi mới bấm Control + Option + S.
   - Không muốn tự thay: Cài đặt... -> Khi dịch -> tắt "Dịch xong tự thay vào ô chat".
@@ -61,7 +64,14 @@ Dùng hằng ngày
   không đọc được. Phím Esc ẩn cửa sổ.
 - Cài đặt... -> Về bạn: điền giới tính, cách xưng hô, công việc, thuật ngữ riêng
   để bản dịch xưng hô và dùng từ đúng.
-- Cài đặt... -> Kết nối AI -> "Chế độ dịch": Chuẩn nhất (mặc định) hoặc Nhanh.
+- Cài đặt... -> Kết nối AI -> "Mô hình dịch tin nhắn": Sol 6.2 Medium (mặc định), Terra 6.1 Medium,
+  Luna Max hoặc Luna XHigh. Dưới bản dịch có dòng chi phí ước tính của tin đó.
+- "So sánh" trong Cửa sổ dịch: xem cùng một câu do mô hình khác dịch. "Dịch mới" có thể phát sinh phí,
+  "Xem" thì không.
+- Khung dịch hiện "Kiểm tra lại số" khi giá, số lượng trong tin gốc và bản dịch không khớp nhau.
+  Tắt ở Cài đặt... -> Khi dịch -> "Cảnh báo số".
+- Đổi phím tắt: Cài đặt... -> bấm "Đổi" cạnh phím, rồi bấm tổ hợp mới (ít nhất hai phím trong
+  Control, Option, Shift, Command và một phím chữ).
 - Cài đặt... -> "Mở MSTrans khi đăng nhập máy Mac" (macOS 13 trở lên): MSTrans tự chạy khi bật máy.
 
 Hội thoại (họp, nói chuyện trực tiếp; cần macOS 14 trở lên)

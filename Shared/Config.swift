@@ -56,6 +56,12 @@ enum TranslationModel: String, CaseIterable {
     var textReasoningEffort: String { self == .luna ? "high" : reasoningEffort }
 }
 
+/// A model and how hard it thinks, named directly: the Mac's four modes for written messages (`MacMode`).
+struct TranslationEngine: Equatable {
+    let model: String
+    let effort: String
+}
+
 /// How formal outgoing messages sound.
 enum Tone: Int, CaseIterable {
     case polite, formal, friendly

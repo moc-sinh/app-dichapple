@@ -62,6 +62,20 @@ final class Translate {
         popup.hide()
     }
 
+    /// The web check's stand-in for OpenAI (`WebCheck`): never set in the app the user runs.
+    static var standIn: ((_ source: String, _ target: Language) async -> String)?
+
+    private static func ask(_ key: String, _ mode: MacMode, _ source: String, to target: Language, context: [ChatLine], checkMeaning: Bool = false,
+                            progress: @escaping Translator.Progress, meaningProgress: Translator.MeaningProgress? = nil) async throws -> Translation {
+        if let standIn {
+            let text = await standIn(source, target)
+            progress(text, true)
+            return Translation(text: text, meaning: nil, note: nil, language: target)
+        }
+        return try await Translator(apiKey: key, engine: mode.engine)
+            .translate(source, to: target, context: context, checkMeaning: checkMeaning, progress: progress, meaningProgress: meaningProgress)
+    }
+
     private func begin() -> UUID {
         task?.cancel()
         job = UUID()
@@ -91,7 +105,7 @@ final class Translate {
         model.busy = true
         model.status = "Đang dịch…"
         popup.show()
-        if let language = LanguageDetector.language(of: source), Language.named(language.code) != nil {
+        if let language = LanguageDetector.language(of: source).flatMap(Language.textKnown) {
             SharedStore.lastPartnerCode = language.code
         }
         if let cached = SharedStore.cachedIncoming(source) {
@@ -100,11 +114,13 @@ final class Translate {
         }
         let context = SharedStore.context()
         do {
-            let result = try await Translator(apiKey: key).translate(source, to: .vietnamese, context: context) { partial, _ in
+            let mode = MacMode.current()
+            let result = try await Self.ask(key, mode, source, to: .vietnamese, context: context, progress: { partial, _ in
                 Task { @MainActor in self.showPartial(partial, id) }
-            }
+            })
             guard id == job else { return }
             SharedStore.cacheIncoming(source, translation: result.text)
+            model.cost = mode.costText(result.usage)
             finishRead(source, text: result.text, note: result.note, status: "Bấm Sao chép nếu cần dán bản dịch.")
         } catch {
             guard id == job, !(error is CancellationError) else { return }
@@ -118,6 +134,7 @@ final class Translate {
         let model = popup.model
         model.text = text
         model.note = note
+        model.warning = MacStore.numberWarning(source: source, translation: text)
         model.busy = false
         model.canCopy = true
         model.status = status
@@ -140,8 +157,9 @@ final class Translate {
             return
         }
         let context = SharedStore.context()
-        let target = Language.target(code: SharedStore.targetCode, context: context)
+        let target = Language.textTarget(code: SharedStore.targetCode, context: context)
         let checkMeaning = SharedStore.checkMeaning
+        let mode = MacMode.current()
         let model = popup.model
         model.reset()
         model.heading = "Tin của bạn → \(MacInfo.title(target.name))"
@@ -153,7 +171,7 @@ final class Translate {
         popup.show()
         let state = WriteJob(capture: capture)
         do {
-            let result = try await Translator(apiKey: key).translate(source, to: target, context: context, checkMeaning: checkMeaning, progress: { partial, whole in
+            let result = try await Self.ask(key, mode, source, to: target, context: context, checkMeaning: checkMeaning, progress: { partial, whole in
                 Task { @MainActor in
                     guard id == self.job, !state.delivered else { return }
                     if whole {
@@ -178,6 +196,7 @@ final class Translate {
             }
             model.meaning = checkMeaning ? result.meaning.flatMap { $0.isBlank ? nil : $0 } : nil
             model.note = result.note
+            model.cost = mode.costText(result.usage)
             model.busy = false
             popup.update()
         } catch {
@@ -202,6 +221,7 @@ final class Translate {
         shown = translation
         let model = popup.model
         model.text = translation
+        model.warning = MacStore.numberWarning(source: state.capture.text, translation: translation)
         model.canCopy = true
         if meaningComing { model.meaning = "" }
         SharedStore.remember(ChatLine(side: .me, text: translation, date: Date()))
@@ -315,6 +335,7 @@ final class Translate {
 
     /// The API key, once MSTrans may translate here (the owner's approval, a key, Accessibility).
     private func ready(_ action: String) -> String? {
+        if Self.standIn != nil { return "" }
         let access = Access.shared
         if access.configured {
             guard access.active else {
@@ -325,7 +346,8 @@ final class Translate {
             if access.due(30 * 60) { AppDelegate.shared?.refreshAccess() }
         }
         guard let key = SharedStore.apiKey else {
-            say(action, "Chưa có OpenAI API key. Mở Cài đặt → Kết nối AI để dán key.", failed: true, settings: true)
+            say(action, SharedStore.secretsLocked ? "macOS chưa cho MSTrans mở key đã lưu. Mở Cài đặt → Kết nối AI → Mở lại key."
+                : "Chưa có OpenAI API key. Mở Cài đặt → Kết nối AI để dán key.", failed: true, settings: true)
             return nil
         }
         guard ChatBox.trusted else {

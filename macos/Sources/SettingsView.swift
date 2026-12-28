@@ -44,7 +44,7 @@ final class SettingsNavigation: ObservableObject {
 struct SettingsView: View {
     @ObservedObject var navigation: SettingsNavigation
 
-    @AppStorage(SharedStore.Key.model, store: SharedStore.defaults) private var model = TranslationModel.sol.rawValue
+    @State private var mode = MacMode.current()
     @AppStorage(SharedStore.Key.targetCode, store: SharedStore.defaults) private var targetCode = Language.autoCode
     @AppStorage(SharedStore.Key.tone, store: SharedStore.defaults) private var tone = Tone.polite.rawValue
     @AppStorage(SharedStore.Key.checkMeaning, store: SharedStore.defaults) private var checkMeaning = true
@@ -52,9 +52,10 @@ struct SettingsView: View {
     @AppStorage(SharedStore.Key.addressing, store: SharedStore.defaults) private var addressing = ""
     @AppStorage(SharedStore.Key.profile, store: SharedStore.defaults) private var profile = ""
     @AppStorage(SharedStore.Key.glossary, store: SharedStore.defaults) private var glossary = ""
-    @AppStorage(SharedStore.Key.sonioxKey, store: SharedStore.defaults) private var sonioxKey = ""
-    @AppStorage(SharedStore.Key.googleKey, store: SharedStore.defaults) private var googleKey = ""
+    @State private var sonioxKey = SharedStore.readSecret(SharedStore.Key.sonioxKey) ?? ""
+    @State private var googleKey = SharedStore.readSecret(SharedStore.Key.googleKey) ?? ""
     @AppStorage(MacStore.Key.autoReplace, store: SharedStore.defaults) private var autoReplace = true
+    @AppStorage(MacStore.Key.numberCheck, store: SharedStore.defaults) private var numberCheck = true
 
     @State private var keyText = ""
     @State private var keyNote = ""
@@ -197,22 +198,24 @@ struct SettingsView: View {
     // MARK: Kết nối AI
 
     private enum KeyState {
-        case own, owner, missing
+        case own, owner, missing, locked
 
         static var current: KeyState {
             if MacStore.hasOwnKey { return .own }
             if MacStore.hasOwnerKey { return .owner }
-            return .missing
+            return SharedStore.secretsLocked ? .locked : .missing
         }
     }
 
     private var connection: some View {
         VStack(alignment: .leading, spacing: 22) {
-            MSSection(title: "Chế độ dịch") {
-                MSSegmented(selection: $model, options: TranslationModel.allCases.map { ($0.rawValue, $0.label) })
-                    .frame(maxWidth: 360)
-                    .onChange(of: model) { _ in SharedStore.clearIncomingCache() }
-                hint("Chuẩn nhất: GPT-6.1 Sol, sát nghĩa nhất, khoảng 0,003 USD một tin. Nhanh: GPT-6 Luna, nhanh hơn và rẻ hơn khoảng 20 lần.")
+            MSSection(title: "Mô hình dịch tin nhắn") {
+                MSSegmented(selection: $mode, options: MacMode.allCases.map { ($0, $0.label) })
+                    .onChange(of: mode) { chosen in
+                        MacMode.choose(chosen)
+                        SharedStore.clearIncomingCache()
+                    }
+                hint("Giá mỗi token: Sol cao nhất, Terra bằng một nửa Sol, Luna bằng một phần hai mươi. Chi phí từng tin hiện dưới bản dịch, là số ước tính. Bấm So sánh trong Cửa sổ dịch để thử cùng câu bằng mô hình khác.")
             }
             MSSection(title: "OpenAI API key") {
                 HStack(spacing: 8) {
@@ -220,8 +223,18 @@ struct SettingsView: View {
                     case .own: MSChip(text: "Key của bạn", tone: .fine)
                     case .owner: MSChip(text: "Key do chủ app cấp", tone: .fine)
                     case .missing: MSChip(text: "Chưa có key", tone: .problem)
+                    case .locked: MSChip(text: "Chưa mở được key đã lưu", tone: .problem)
                     }
                     Spacer()
+                    if keyState == .locked {
+                        Button("Mở lại key") {
+                            AppDelegate.shared?.unlockKeys()
+                            keyState = KeyState.current
+                            sonioxKey = SharedStore.readSecret(SharedStore.Key.sonioxKey) ?? ""
+                            googleKey = SharedStore.readSecret(SharedStore.Key.googleKey) ?? ""
+                        }
+                        .buttonStyle(MSButtonStyle(kind: .primary, height: 28))
+                    }
                     if keyState == .own {
                         Button("Xoá key của bạn") {
                             SharedStore.apiKey = nil
@@ -240,7 +253,7 @@ struct SettingsView: View {
                         .disabled(keyText.isBlank)
                     Button(testing ? "Đang thử…" : "Thử dịch") { test() }
                         .buttonStyle(MSButtonStyle(kind: .secondary))
-                        .disabled(testing || keyState == .missing)
+                        .disabled(testing || keyState == .missing || keyState == .locked)
                 }
                 hint(keyNote.isEmpty ? keyHint : keyNote)
                 if !testResult.isEmpty {
@@ -252,9 +265,10 @@ struct SettingsView: View {
 
     private var keyHint: String {
         switch keyState {
-        case .own: return "Lưu trên máy Mac này, chỉ gửi tới OpenAI."
+        case .own: return "Mã hoá trên máy Mac này, chỉ gửi tới OpenAI."
         case .owner: return "Chủ app cấp kèm quyền dùng, không hiển thị. Không cần dán key."
         case .missing: return "Lấy key ở platform.openai.com › API keys."
+        case .locked: return "Bấm Mở lại key. Khi macOS hỏi, nhập mật khẩu máy Mac rồi chọn Luôn cho phép."
         }
     }
 
@@ -262,6 +276,11 @@ struct SettingsView: View {
         let key = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return }
         SharedStore.apiKey = key
+        guard SharedStore.apiKey == key else {
+            keyState = KeyState.current
+            keyNote = "Chưa lưu được: macOS chưa cho MSTrans mở chỗ cất key. Bấm Mở lại key rồi lưu lại."
+            return
+        }
         keyText = ""
         keyState = KeyState.current
         keyNote = key.hasPrefix("sk-") ? "Đã lưu key. Bấm Thử dịch để kiểm tra." : "Đã lưu, nhưng key OpenAI thường bắt đầu bằng sk-. Bấm Thử dịch để kiểm tra."
@@ -271,10 +290,10 @@ struct SettingsView: View {
         guard let key = SharedStore.apiKey else { return }
         testing = true
         testResult = ""
-        let chosen = TranslationModel(rawValue: model) ?? .sol
+        let chosen = mode
         Task {
             do {
-                let result = try await Translator(apiKey: key, model: chosen)
+                let result = try await Translator(apiKey: key, engine: chosen.engine)
                     .translate("Bên em gửi báo giá trước 4 giờ chiều nay nhé.", to: Language.named("en") ?? Language.all[0], checkMeaning: true)
                 testFailed = false
                 testResult = "Dịch được (\(chosen.label)): \(result.text)" + (result.meaning.map { "\nDịch ngược: \($0)" } ?? "")
@@ -295,7 +314,7 @@ struct SettingsView: View {
                     Picker("Dịch sang", selection: $targetCode) {
                         Text("Tự động theo đối tác").tag(Language.autoCode)
                         Divider()
-                        ForEach(Language.all, id: \.code) { language in
+                        ForEach(Language.forText, id: \.code) { language in
                             Text("\(MacInfo.title(language.name)) · \(language.label)").tag(language.code)
                         }
                     }
@@ -315,6 +334,10 @@ struct SettingsView: View {
                 MSDivider()
                 MSRow(title: "Tự thay vào ô chat", detail: "Không bao giờ tự gửi. Tắt: bản dịch được chép sẵn, bấm Thay vào ô chat hoặc ⌘V.") {
                     Toggle("Tự thay vào ô chat", isOn: $autoReplace).labelsHidden().toggleStyle(.switch)
+                }
+                MSDivider()
+                MSRow(title: "Cảnh báo số", detail: "Báo khi giá, số lượng trong tin gốc và bản dịch không khớp nhau.") {
+                    Toggle("Cảnh báo số", isOn: $numberCheck).labelsHidden().toggleStyle(.switch)
                 }
             }
             MSSection(title: "Ngữ cảnh") {
@@ -381,14 +404,20 @@ struct SettingsView: View {
             }
             MSSection(title: "Soniox") {
                 keyField("Key Soniox", text: $sonioxKey, owner: SharedStore.Key.ownerSonioxKey)
-                    .onChange(of: sonioxKey) { _ in sonioxCheck = nil }
+                    .onChange(of: sonioxKey) { value in
+                        SharedStore.writeSecret(value, for: SharedStore.Key.sonioxKey)
+                        sonioxCheck = nil
+                    }
                 keyCheck(checking: checkingSoniox, verdict: sonioxCheck, hasKey: SharedStore.sonioxKey != nil) { checkSoniox() }
                 hint("Cho Cách dịch Soniox: chữ và bản dịch chạy ngay khi mọi người đang nói, khoảng 0,2 USD mỗi giờ. Key chỉ lưu trên máy Mac này.")
                 link("Lấy key ở console.soniox.com", "https://console.soniox.com")
             }
             MSSection(title: "Giọng Google") {
                 keyField("Key Google Cloud", text: $googleKey, owner: SharedStore.Key.ownerGoogleKey)
-                    .onChange(of: googleKey) { _ in googleCheck = nil }
+                    .onChange(of: googleKey) { value in
+                        SharedStore.writeSecret(value, for: SharedStore.Key.googleKey)
+                        googleCheck = nil
+                    }
                 keyCheck(checking: checkingGoogle, verdict: googleCheck, hasKey: SharedStore.googleKey != nil) { checkGoogle() }
                 hint("Giọng Aoede (nữ), Charon (nam): tiếng Việt tự nhiên. Miễn phí 1 triệu ký tự mỗi tháng (khoảng 20 giờ đọc), dự án Google cần gắn thanh toán.")
                 link("Bật Cloud Text-to-Speech API và tạo key", "https://console.cloud.google.com/apis/library/texttospeech.googleapis.com")
@@ -458,16 +487,16 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 22) {
             MSSection(title: "Phím tắt") {
                 MSRow(title: "Đọc tin", detail: "Bôi đen tin của đối tác rồi bấm: bản dịch tiếng Việt hiện cạnh con trỏ chuột.") {
-                    KeyCap(text: HotKeys.read.label)
+                    ShortcutField(slot: .read)
                 }
                 MSDivider()
                 MSRow(title: "Soạn tin", detail: "Gõ tiếng Việt trong ô chat rồi bấm: bản dịch thay vào ô (chưa gửi), kèm bản dịch ngược và Hoàn tác.") {
-                    KeyCap(text: HotKeys.write.label)
+                    ShortcutField(slot: .write)
                 }
                 if Conversations.available {
                     MSDivider()
                     MSRow(title: "Hội thoại", detail: "Mở cửa sổ Hội thoại từ bất kỳ app nào. Trong cửa sổ: giữ Space để nói, ⌘↩ để bắt đầu hoặc dừng nghe.") {
-                        KeyCap(text: HotKeys.conversation.label)
+                        ShortcutField(slot: .conversation)
                     }
                 }
             }
@@ -537,6 +566,69 @@ struct KeyCap: View {
             .padding(.vertical, 4)
             .background(RoundedRectangle(cornerRadius: MS.radiusSM, style: .continuous).fill(MS.surface2))
             .overlay(RoundedRectangle(cornerRadius: MS.radiusSM, style: .continuous).strokeBorder(MS.line, lineWidth: 1))
+    }
+}
+
+/// A shortcut with "Đổi": the next keys pressed become it. Esc leaves it as it was.
+struct ShortcutField: View {
+    let slot: HotKeys.Slot
+    @State private var shortcut: Shortcut
+    @State private var monitor: Any?
+    @State private var note = ""
+
+    init(slot: HotKeys.Slot) {
+        self.slot = slot
+        _shortcut = State(initialValue: HotKeys.shared.shortcut(slot))
+    }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            HStack(spacing: 8) {
+                KeyCap(text: monitor == nil ? shortcut.label : "Bấm phím mới…")
+                Button(monitor == nil ? "Đổi" : "Thôi") { if monitor == nil { listen() } else { stop() } }
+                    .buttonStyle(MSButtonStyle(kind: .secondary, height: 26))
+                    .accessibilityLabel("Đổi phím \(slot.title)")
+                if shortcut != slot.standard, monitor == nil {
+                    Button("Mặc định") { choose(slot.standard) }.buttonStyle(MSButtonStyle(kind: .quiet, height: 26))
+                }
+            }
+            if !note.isEmpty {
+                Text(note).font(.system(size: 12)).foregroundColor(MS.danger).multilineTextAlignment(.trailing)
+                    .frame(maxWidth: 260, alignment: .trailing)
+            }
+        }
+        .onDisappear { stop() }
+        // Closed, or another app in front: the shortcuts work again.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in stop() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in stop() }
+    }
+
+    private func listen() {
+        note = ""
+        HotKeys.shared.pause()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { stop(); return nil } // Esc
+            guard let pressed = Shortcut(keyCode: event.keyCode, flags: event.modifierFlags, characters: event.characters(byApplyingModifiers: [])) else {
+                note = "Phím này không dùng được. Chọn một phím chữ hoặc số."
+                return nil
+            }
+            if let problem = pressed.problem { note = problem; return nil }
+            stop()
+            choose(pressed)
+            return nil
+        }
+    }
+
+    private func stop() {
+        guard let monitor else { return }
+        NSEvent.removeMonitor(monitor)
+        self.monitor = nil
+        HotKeys.shared.resume()
+    }
+
+    private func choose(_ new: Shortcut) {
+        note = HotKeys.shared.change(slot, to: new) ?? ""
+        shortcut = HotKeys.shared.shortcut(slot)
     }
 }
 

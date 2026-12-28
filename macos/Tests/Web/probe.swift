@@ -3,11 +3,10 @@ import ApplicationServices
 import Carbon.HIToolbox
 
 // What each browser shows another app, step by step, on a real Mac: run by the probe job of .github/workflows/macos.yml.
-// Measures only; the app's own code is not used here. usage: probe <page.html> <Chrome|Edge|Firefox|Safari>
+// Measures only; the app's own code is not used here. usage: probe <address of page.html> <Chrome|Edge|Firefox|Safari>
 
 setvbuf(stdout, nil, _IONBF, 0)
 
-let page = URL(fileURLWithPath: CommandLine.arguments[1])
 let which = CommandLine.arguments[2]
 let apps = ["Chrome": "Google Chrome", "Edge": "Microsoft Edge", "Firefox": "Firefox", "Safari": "Safari"]
 let appName = apps[which]!
@@ -82,12 +81,15 @@ func copied(_ label: String, selectAll: Bool = false) {
 
 func open(_ part: String) {
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    let address = page.absoluteString + "#" + part
+    let program = "/Applications/\(appName).app/Contents/MacOS/\(which == "Firefox" ? "firefox" : appName)"
+    process.executableURL = URL(fileURLWithPath: which == "Safari" ? "/usr/bin/open" : program)
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    let address = CommandLine.arguments[1] + "?part=" + part
     let profile = NSTemporaryDirectory() + "probe-\(which)"
     switch which {
     case "Chrome", "Edge":
-        process.arguments = ["-na", appName, "--args", "--no-first-run", "--no-default-browser-check", "--user-data-dir=\(profile)",
+        process.arguments = ["--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--user-data-dir=\(profile)",
                              "--disable-features=msEdgeFirstRunExperience", "--new-window", address]
     case "Firefox":
         try? FileManager.default.createDirectory(atPath: profile, withIntermediateDirectories: true)
@@ -98,12 +100,11 @@ func open(_ part: String) {
         user_pref("termsofuse.bypassNotification", true);
         user_pref("browser.startup.homepage_override.mstone", "ignore");
         """.write(toFile: profile + "/user.js", atomically: true, encoding: .utf8)
-        process.arguments = ["-na", appName, "--args", "-profile", profile, address]
+        process.arguments = ["-profile", profile, address]
     default:
         process.arguments = ["-a", appName, address]
     }
-    try? process.run()
-    process.waitUntilExit()
+    do { try process.run() } catch { print("cannot start: \(error.localizedDescription)") }
 }
 
 func quit() {
@@ -112,17 +113,18 @@ func quit() {
 }
 
 print("== \(which): trusted=\(AXIsProcessTrusted()) macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
-for part in ["message", "textarea", "edit", "plainedit", "empty", "password"] {
+for part in ["message", "textarea", "edit", "plainedit", "password"] {
     quit()
     open(part)
     var app: NSRunningApplication?
-    let deadline = Date().addingTimeInterval(40)
+    let deadline = Date().addingTimeInterval(15)
     while Date() < deadline {
         pause(0.5)
         app = NSWorkspace.shared.runningApplications.first { $0.localizedName == appName }
         if let app, app.isFinishedLaunching { break }
     }
     guard let app else { print("-- \(part): \(appName) did not start"); continue }
+    print("-- \(part): started")
     pause(4)
     app.activate(options: [.activateIgnoringOtherApps])
     pause(0.5)

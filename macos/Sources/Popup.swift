@@ -20,6 +20,10 @@ final class PopupModel: ObservableObject {
     /// back-translation.
     @Published var original: String?
     @Published var note: String?
+    /// An amount that is on one side only.
+    @Published var warning: String?
+    /// The model and what the translation cost, estimated.
+    @Published var cost = ""
     @Published var canCopy = false
     @Published var canApply = false
     @Published var canUndo = false
@@ -44,6 +48,7 @@ final class PopupModel: ObservableObject {
 
     func reset() {
         heading = ""; text = ""; status = ""; failed = false; busy = false; meaning = nil; note = nil
+        warning = nil; cost = ""
         expectsMeaning = false; targetName = ""; original = nil
         canCopy = false; canApply = false; canUndo = false
         showsSettings = false; showsAccessibility = false; showsAccess = false
@@ -104,6 +109,9 @@ struct PopupView: View {
                     translation
                 }
             }
+            if let warning = model.warning, !warning.isEmpty {
+                MSNote(text: warning, tone: .problem)
+            }
             if let note = model.note, !note.isEmpty {
                 MSNote(text: note, tone: .attention)
             }
@@ -116,6 +124,9 @@ struct PopupView: View {
                         .foregroundColor(MS.ink2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            if !model.cost.isEmpty {
+                Text(model.cost).font(.system(size: 11)).foregroundColor(MS.ink2).lineLimit(1)
             }
             if !buttons.isEmpty {
                 HStack(spacing: 8) {

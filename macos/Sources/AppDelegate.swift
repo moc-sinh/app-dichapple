@@ -9,8 +9,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private var statusItem: NSStatusItem?
     private var windows: [String: NSWindow] = [:]
-    private var readKeyFree = false
-    private var writeKeyFree = false
     private var accessTimer: Timer?
     private var expiryTimer: Timer?
     private var accessWasActive = false
@@ -23,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     static func main() {
         let arguments = CommandLine.arguments
         if arguments.contains("--self-check") { SelfCheck.runAndExit() }
+        if WebCheck.arguments != nil { WebCheck.prepare() }
+        // From here on the keys are kept encrypted (the self-check above and the pictures use none of the user's).
+        if !arguments.contains("--screens"), WebCheck.arguments == nil { SharedStore.vault = MacVault.shared }
         let app = NSApplication.shared
         if let index = arguments.firstIndex(of: "--screens"), index + 1 < arguments.count {
             app.setActivationPolicy(.accessory)
@@ -38,15 +39,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMainMenu()
         buildStatusItem()
-        readKeyFree = HotKeys.shared.register(HotKeys.read, id: 1) { Translate.shared.read() }
-        writeKeyFree = HotKeys.shared.register(HotKeys.write, id: 2) { Translate.shared.write() }
+        HotKeys.shared.start(.read) { Translate.shared.read() }
+        HotKeys.shared.start(.write) { Translate.shared.write() }
         if Conversations.available {
-            HotKeys.shared.register(HotKeys.conversation, id: 3) { AppDelegate.shared?.showConversation() }
+            HotKeys.shared.start(.conversation) { AppDelegate.shared?.showConversation() }
         }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appActivated(_:)),
                                                           name: NSWorkspace.didActivateApplicationNotification, object: nil)
         if let front = NSWorkspace.shared.frontmostApplication { ChatBox.wakeAccessibility(of: front) }
         watchMainWindowKeys()
+        if WebCheck.arguments != nil {
+            Task { await WebCheck.run() }
+            return
+        }
         startAccess()
         firstLook()
     }
@@ -138,18 +143,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             menu.addItem(.separator())
         }
         let read = add(menu, "Đọc tin: dịch tin đã bôi đen", #selector(readMessage), key: HotKeys.read.character)
-        read.keyEquivalentModifierMask = [.control, .option]
+        read.keyEquivalentModifierMask = HotKeys.read.menuModifiers
         let write = add(menu, "Soạn tin: dịch câu trong ô chat", #selector(writeMessage), key: HotKeys.write.character)
-        write.keyEquivalentModifierMask = [.control, .option]
+        write.keyEquivalentModifierMask = HotKeys.write.menuModifiers
         menu.addItem(.separator())
         add(menu, "Cửa sổ dịch…", #selector(openTranslator))
         let conversation = add(menu, "Hội thoại…", #selector(openConversation), key: HotKeys.conversation.character)
-        conversation.keyEquivalentModifierMask = [.control, .option]
+        conversation.keyEquivalentModifierMask = HotKeys.conversation.menuModifiers
         add(menu, "Cuộc mới (quên các tin đã nhớ)", #selector(newConversation))
         add(menu, "Cài đặt…", #selector(openSettings), key: ",")
         if Access.shared.configured { add(menu, "Quyền dùng MSTrans…", #selector(openAccess)) }
         menu.addItem(.separator())
-        let state = NSMenuItem(title: "Chế độ dịch: \(SharedStore.model.label)", action: nil, keyEquivalent: "")
+        let state = NSMenuItem(title: "Mô hình dịch: \(MacMode.current().label)", action: nil, keyEquivalent: "")
         state.isEnabled = false
         menu.addItem(state)
         let version = NSMenuItem(title: "MSTrans \(MacInfo.version) (\(MacInfo.build))", action: nil, keyEquivalent: "")
@@ -162,10 +167,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var problem: (text: String, action: Selector)? {
         let access = Access.shared
         if access.configured && !access.active { return ("Chưa được cấp quyền dùng", #selector(openAccess)) }
-        if SharedStore.apiKey == nil { return ("Chưa có API key", #selector(openSettings)) }
+        if SharedStore.apiKey == nil {
+            return SharedStore.secretsLocked ? ("macOS chưa cho mở key đã lưu", #selector(unlockKeys)) : ("Chưa có API key", #selector(openSettings))
+        }
         if !ChatBox.trusted { return ("Chưa bật quyền Trợ năng cho MSTrans", #selector(openAccessibility)) }
-        if !readKeyFree { return ("\(HotKeys.read.label) đang bị app khác dùng", #selector(openSettings)) }
-        if !writeKeyFree { return ("\(HotKeys.write.label) đang bị app khác dùng", #selector(openSettings)) }
+        if !HotKeys.shared.works(.read) { return ("\(HotKeys.read.label) đang bị app khác dùng", #selector(openSettings)) }
+        if !HotKeys.shared.works(.write) { return ("\(HotKeys.write.label) đang bị app khác dùng", #selector(openSettings)) }
         return nil
     }
 
@@ -175,6 +182,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         item.target = self
         menu.addItem(item)
         return item
+    }
+
+    /// macOS asks again for the Mac's password; the approval is checked anew with what was opened.
+    @objc func unlockKeys() {
+        MacVault.shared.retry()
+        if SharedStore.apiKey == nil { showSettings() }
+        refreshAccess()
     }
 
     @objc private func readMessage() { Translate.shared.read() }

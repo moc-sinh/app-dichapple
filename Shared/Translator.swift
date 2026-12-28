@@ -93,6 +93,8 @@ struct Translator {
     /// Sent on a connection of its own (Hội thoại asks again while a first request hangs: on the
     /// same stalled connection, the second would hang too).
     var spare = false
+    /// For written messages, instead of `model` and its effort (the Mac); speech never uses it.
+    var engine: TranslationEngine? = nil
 
     private static let session = makeSession()
     private static let spareSession = makeSession()
@@ -124,7 +126,8 @@ struct Translator {
         let outgoing = target.code != Language.vietnamese.code
         let instructions = outgoing ? Prompt.outgoing(target: target) : Prompt.incoming()
         return try await request(instructions: instructions, input: Prompt.input(text: text, context: context), target: target,
-                                 meaning: outgoing && checkMeaning, reasoningEffort: model.textReasoningEffort, progress: progress,
+                                 meaning: outgoing && checkMeaning, engine: engine,
+                                 reasoningEffort: engine?.effort ?? model.textReasoningEffort, progress: progress,
                                  meaningProgress: meaningProgress)
     }
 
@@ -140,10 +143,10 @@ struct Translator {
     }
 
     private func request(instructions: String, input: String, target: Language, meaning withMeaning: Bool,
-                         reasoningEffort: String? = nil, progress: Progress? = nil,
+                         engine: TranslationEngine? = nil, reasoningEffort: String? = nil, progress: Progress? = nil,
                          meaningProgress: MeaningProgress? = nil) async throws -> Translation {
         var body: [String: Any] = [
-            "model": model.rawValue,
+            "model": engine?.model ?? model.rawValue,
             "instructions": instructions,
             "input": input,
             "reasoning": ["effort": reasoningEffort ?? model.reasoningEffort],
@@ -201,7 +204,7 @@ struct Translator {
         body["stream"] = true
         // High-effort keyboard requests wait for the API's terminal success before inserting.
         // A closed JSON string alone does not establish that the response completed successfully.
-        let requireCompleted = (body["reasoning"] as? [String: String])?["effort"] == "high"
+        let requireCompleted = ["high", "xhigh", "max"].contains((body["reasoning"] as? [String: String])?["effort"] ?? "")
         var whole: String?
         var retried = false
         while true {
@@ -375,7 +378,7 @@ struct Translator {
         let message = error["message"] as? String ?? ""
         if code == "server_error" || code.isEmpty && message.isEmpty { return .busy }
         return .server(Self.explain(status: code == "rate_limit_exceeded" ? 429 : 400, code: code, message: message,
-                                    model: model.rawValue))
+                                    model: engine?.model ?? model.rawValue))
     }
 
     private static func outputText(_ json: [String: Any]) -> String? {

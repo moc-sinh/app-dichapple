@@ -19,6 +19,13 @@ struct ChatLine: Codable, Equatable {
     var date: Date
 }
 
+/// Keeps secrets encrypted in the preferences.
+protocol SecretVault: AnyObject {
+    var locked: Bool { get }
+    func read(_ name: String, from store: UserDefaults) -> String?
+    func write(_ value: String?, for name: String, in store: UserDefaults) -> Bool
+}
+
 /// Settings and context shared by the app and the keyboard (App Group).
 enum SharedStore {
     #if os(macOS)
@@ -65,6 +72,20 @@ enum SharedStore {
 
     // MARK: Credentials
 
+    #if !os(iOS)
+    /// Where the Mac app keeps its keys encrypted (`MacVault`), set as it starts; none in the tests.
+    static var vault: SecretVault?
+    #endif
+
+    /// The keys are there but cannot be read now (macOS was not allowed to open them): never replace them.
+    static var secretsLocked: Bool {
+        #if os(iOS)
+        return false
+        #else
+        return vault?.locked ?? false
+        #endif
+    }
+
     #if os(iOS)
     private static func query(_ name: String) -> [String: Any] {
         var q: [String: Any] = [
@@ -92,6 +113,7 @@ enum SharedStore {
         writeSecret(legacy, for: name, in: store)
         return legacy
         #else
+        if let vault { return vault.read(name, from: store) }
         return store.string(forKey: name)
         #endif
     }
@@ -116,6 +138,7 @@ enum SharedStore {
         }
         store.removeObject(forKey: name)
         #else
+        if let vault { return vault.write(value, for: name, in: store) }
         store.set(value, forKey: name)
         #endif
         return true

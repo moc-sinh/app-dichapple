@@ -78,10 +78,18 @@ enum MacStore {
     enum Key {
         static let autoReplace = "macAutoReplace"
         static let launchedBefore = "macLaunchedBefore"
+        static let numberCheck = "macNumberCheck"
     }
 
     /// Soạn tin puts the translation in the chat box by itself (never sends it).
     static var autoReplace: Bool { SharedStore.defaults.object(forKey: Key.autoReplace) as? Bool ?? true }
+
+    /// Warns when an amount in the message is not in its translation (`NumberCheck`).
+    static var numberCheck: Bool { SharedStore.defaults.object(forKey: Key.numberCheck) as? Bool ?? true }
+
+    static func numberWarning(source: String, translation: String) -> String? {
+        numberCheck ? NumberCheck.warning(source: source, translation: translation) : nil
+    }
 
     static var launchedBefore: Bool {
         get { SharedStore.defaults.bool(forKey: Key.launchedBefore) }
@@ -90,7 +98,7 @@ enum MacStore {
 
     /// The user's own key (not the one the owner handed out).
     static var hasOwnKey: Bool {
-        !(SharedStore.defaults.string(forKey: SharedStore.Key.apiKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        !(SharedStore.readSecret(SharedStore.Key.apiKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
     }
 
     static var hasOwnerKey: Bool { SharedStore.ownerGave(SharedStore.Key.ownerApiKey) }

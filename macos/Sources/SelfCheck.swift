@@ -64,7 +64,7 @@ enum SelfCheck {
 
         // The Mac's wording and text checks.
         check(MacInfo.onMac("Điện thoại này cần xin quyền lại từ đầu.") == "Máy Mac này cần xin quyền lại từ đầu.", "wording: this Mac")
-        check("a\u{00A0}b\r\n".comparable == "a b" && " \n".isBlank, "chat box text compare")
+        check("a\u{00A0}b\r\n\r\nc\u{200B}".sameWords(as: "a b\nc") && !"a b".sameWords(as: "a c") && " \n".isBlank, "chat box text compare")
         check(HotKeys.read.label == "⌃⌥D" && HotKeys.write.label == "⌃⌥S" && HotKeys.conversation.label == "⌃⌥H", "shortcuts")
 
         // The look: words readable on their backgrounds, light and dark (WCAG AA 4.5:1).
@@ -74,6 +74,7 @@ enum SelfCheck {
         for (ok, name) in checkConversation() { check(ok, name) }
         for (ok, name) in MacMeetingChecks.run() { check(ok, name) }
         for (ok, name) in await MacInteractionChecks.run() { check(ok, name) }
+        for (ok, name) in await MacCompareChecks.run() { check(ok, name) }
         for (ok, name) in await MacMainWindowChecks.run() { check(ok, name) }
         if #available(macOS 14.0, *) {
             for (ok, name) in await MacConversationChecks.run() { check(ok, name) }
@@ -268,6 +269,7 @@ enum Screens {
         outgoing.text = "老板，我们今天下午4点前把更新后的报价单发给您。FOB价格保持12.5美元/公斤，最小订单2个集装箱。"
         outgoing.meaning = "Sếp ơi, trước 4 giờ chiều nay bên em sẽ gửi anh bảng báo giá đã cập nhật. Giá FOB giữ nguyên 12,5 USD/kg, đơn hàng tối thiểu 2 container."
         outgoing.status = "Đã thay bản dịch vào ô chat · chưa gửi."
+        outgoing.cost = MacMode.sol.costText(TokenUsage(input: 2_140, cachedInput: 1_024, output: 310))
         outgoing.canCopy = true
         outgoing.canUndo = true
         shoot(overChat(outgoing), "popup-1-outgoing", in: folder, width: outgoing.width)
@@ -289,6 +291,16 @@ enum Screens {
         incoming.status = "Bấm Sao chép nếu cần dán bản dịch."
         incoming.canCopy = true
         shoot(overChat(incoming), "popup-3-incoming", in: folder, width: incoming.width)
+
+        // An amount that did not come across.
+        let wrong = PopupModel()
+        wrong.heading = "Tin đối tác → Tiếng Việt"
+        wrong.text = "Giá lô này 2.600 USD một tấn, anh chốt sớm giúp em nhé."
+        wrong.warning = NumberCheck.warning(source: "这批货2500美元一吨，请尽快确认。", translation: wrong.text)
+        wrong.status = "Bấm Sao chép nếu cần dán bản dịch."
+        wrong.cost = MacMode.lunaXHigh.costText(TokenUsage(input: 1_900, cachedInput: 0, output: 420))
+        wrong.canCopy = true
+        shoot(overChat(wrong), "popup-9-amount-warning", in: folder, width: wrong.width)
 
         let blocked = PopupModel()
         blocked.heading = "Soạn tin"
