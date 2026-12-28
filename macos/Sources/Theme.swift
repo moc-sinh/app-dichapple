@@ -63,16 +63,31 @@ enum MS {
         voiceIndex(of: speaker, names: names).map { voices[$0] }
     }
 
-    // The translation popup: a sheer nude sheet, so the chat under it still shows through. Only the two inks are
-    // written on it (the muted one is too faint when a dark chat is under the light sheet); the back-translation
-    // sits on a cell that is lighter by day and darker by night.
-    static let popup = color(0xF0E0D3, 0x2B2420)
-    static let popupOpacity: Double = 0.82
-    static let popupLine = color(0xB99780, 0x8A7466)
-    static let popupCell = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.28) : NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.5)
-    })
+    // The translation popup: a pale, sheer rose over the blurred chat (a deep one at night), with inks of its own so that
+    // its words stay the clearest thing on it.
+    static let popupTop = sheer(0xFFF0F5, 0.52, 0x523541, 0.58)
+    static let popupBottom = sheer(0xFFE0EA, 0.46, 0x432A35, 0.58)
+    static let popupInk = color(0x1D1216, 0xFBF1F4)
+    static let popupInk2 = color(0x43303A, 0xEDE0E5)
+    /// The hairline around it, and the light caught by its upper edge.
+    static let popupLine = sheer(0xE2AABA, 0.50, 0xFFBED2, 0.22)
+    static let popupGleam = sheer(0xFFFFFF, 0.75, 0xFFFFFF, 0.10)
+    /// Its buttons: tinted glass, the one to press next in rose.
+    static let rose = sheer(0xC95C80, 0.14, 0xFFAAC3, 0.13)
+    static let roseHover = sheer(0xC95C80, 0.22, 0xFFAAC3, 0.20)
+    static let roseLine = sheer(0xC95C80, 0.26, 0xFFBED2, 0.28)
+    static let roseInk = color(0x651633, 0xFFEEF3)
+    static let popupButton = sheer(0xFFFFFF, 0.45, 0xFFFFFF, 0.08)
+    static let popupButtonHover = sheer(0xFFFFFF, 0.80, 0xFFFFFF, 0.16)
+
+    private static func sheer(_ light: UInt32, _ lightAlpha: CGFloat, _ dark: UInt32, _ darkAlpha: CGFloat) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let night = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let hex = night ? dark : light
+            return NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255, blue: CGFloat(hex & 255) / 255,
+                           alpha: night ? darkAlpha : lightAlpha)
+        })
+    }
 
     // AppKit's copies, for window backgrounds.
     static let nsBg = nsColor(0xF6F8F7, 0x101412)
@@ -141,6 +156,16 @@ enum MSTone {
         case .problem: return "exclamationmark.circle"
         case .info, .quiet, .partner: return "info.circle"
         }
+    }
+}
+
+enum MSText {
+    /// How tall `text` stands at this width, set as the popup's and the window's translations are.
+    static func height(_ text: String, size: CGFloat, weight: NSFont.Weight = .medium, spacing: CGFloat, width: CGFloat) -> CGFloat {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = spacing
+        let words = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .paragraphStyle: style])
+        return ceil(words.boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height)
     }
 }
 
@@ -297,7 +322,8 @@ extension MSNote where Actions == EmptyView {
 /// The buttons: the one main action (emerald), the others (white with a hairline), and quiet ones (words in
 /// emerald). `danger` for deleting.
 struct MSButtonStyle: ButtonStyle {
-    enum Kind { case primary, secondary, quiet, danger }
+    /// rose and sheer: the popup's two, on its rose sheet.
+    enum Kind { case primary, secondary, quiet, danger, rose, sheer }
 
     var kind: Kind = .secondary
     var wide = false
@@ -337,6 +363,8 @@ private struct MSButtonBody: View {
         switch kind {
         case .primary: return MS.onBrand
         case .secondary: return MS.ink
+        case .rose: return MS.roseInk
+        case .sheer: return MS.popupInk
         case .quiet: return MS.brandInk
         case .danger: return MS.dangerInk
         }
@@ -346,6 +374,8 @@ private struct MSButtonBody: View {
         switch kind {
         case .primary: return pressed ? MS.brandPressed : hovering ? MS.brandHover : MS.brand
         case .secondary: return pressed ? MS.sunken : hovering ? MS.surface2 : MS.surface
+        case .rose: return pressed || hovering ? MS.roseHover : MS.rose
+        case .sheer: return pressed || hovering ? MS.popupButtonHover : MS.popupButton
         case .quiet: return pressed ? MS.sunken : hovering ? MS.surface2 : .clear
         case .danger: return pressed ? MS.dangerSoft : hovering ? MS.dangerSoft : MS.surface
         }
@@ -354,7 +384,9 @@ private struct MSButtonBody: View {
     private var border: Color {
         switch kind {
         case .primary: return .clear
+        case .rose: return MS.roseLine
         case .secondary: return MS.line
+        case .sheer: return MS.popupLine
         case .quiet: return .clear
         case .danger: return MS.line
         }

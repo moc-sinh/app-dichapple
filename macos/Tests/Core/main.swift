@@ -59,8 +59,39 @@ let usage = TokenUsage(input: 1_000, cachedInput: 200, output: 234)
 // 800 fresh at 2, 200 cached at 0.1, 234 written at 10, in millionths of a dollar.
 let solPrice: Double = 3_960.0 / 1_000_000.0
 expect(abs(MacMode.sol.dollars(usage) - solPrice) < 1e-12, "Sol's price")
-expect(MacMode.sol.costText(usage) == "Sol 6.2 Medium · 1.234 token · ước tính 103,0 đ", "the cost, in words: \(MacMode.sol.costText(usage))")
-expect(MacMode.terra.costText(nil) == "Terra 6.1 Medium", "no usage: no cost made up")
+
+// MARK: Báo cáo
+
+do {
+    let defaults = freshDefaults()
+    let noon = DateComponents(calendar: Calendar(identifier: .gregorian), year: 2026, month: 12, day: 28, hour: 12).date!
+    func ago(_ days: Double) -> Date { noon.addingTimeInterval(-86_400 * days) }
+    UsageReport.add(.sol, usage, at: noon, in: defaults)
+    UsageReport.add(.lunaMax, nil, at: noon, in: defaults)
+    UsageReport.add(.sol, usage, at: ago(6), in: defaults)
+    UsageReport.add(.sol, usage, at: ago(8), in: defaults)
+    UsageReport.add(.sol, usage, at: ago(40), in: defaults)
+    let today = UsageReport.lines(.today, at: noon, in: defaults)
+    expect(today[.sol] == UsageReport.Line(messages: 1, tokens: 1_234, dollars: MacMode.sol.dollars(usage)), "one message, its tokens and its price")
+    expect(today[.lunaMax] == UsageReport.Line(messages: 1, tokens: 0, dollars: 0), "no usage told: counted, no price made up")
+    expect(today[.terra] == nil, "a model not used is not listed")
+    expect(UsageReport.total(.week, at: noon, in: defaults).messages == 3, "seven days, today included")
+    expect(UsageReport.total(.month, at: noon, in: defaults).messages == 4, "this month, not the one before")
+    expect(UsageReport.latest(in: defaults).count == 5 && UsageReport.latest(in: defaults).first?.date == ago(40), "the latest added is first")
+    expect(UsageReport.latest(in: defaults)[3].tokens == nil, "tokens not told are not zero")
+    for day in 0..<80 { UsageReport.add(.terra, usage, at: noon.addingTimeInterval(86_400 * Double(day)), in: defaults) }
+    expect(UsageReport.latest(in: defaults).count == UsageReport.latestShown, "only the latest are listed")
+    expect(UsageReport.total(.today, at: noon, in: defaults).messages == 0, "days long past are dropped")
+    expect(UsageReport.dong(0.00396) == "103 đ" && UsageReport.dong(0.0001) == "2,6 đ" && UsageReport.dong(0) == "0 đ", "đồng: \(UsageReport.dong(0.00396)) \(UsageReport.dong(0.0001))")
+    expect(UsageReport.number(1_234_567) == "1.234.567", "thousands with dots")
+}
+
+// MARK: Line breaks told twice (Safari)
+
+expect("A\n\nB".doublesLineBreaks(of: "A\nB"), "paragraphs told with an empty line between them")
+expect("A\n\n\n\nB\n".doublesLineBreaks(of: "A\n\nB"), "an empty line the user left, told twice as well")
+expect(!"A\n\nB".doublesLineBreaks(of: "A\n\nB"), "an empty line that is there stays")
+expect(!"A\nB".doublesLineBreaks(of: "A\nB") && !"A\nB".doublesLineBreaks(of: "A\n\nB") && !"A\n\nB".doublesLineBreaks(of: "A B"), "nothing else is taken for it")
 
 // MARK: Languages
 

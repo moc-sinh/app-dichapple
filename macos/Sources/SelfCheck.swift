@@ -29,7 +29,7 @@ enum SelfCheck {
         // The iPhone's rules, as sent to OpenAI.
         let chinese = Language.named("zh") ?? Language.all[0]
         let outgoing = Prompt.outgoing(target: chinese)
-        check(outgoing.contains("How Vietnamese chat says things") && outgoing.contains(Prompt.meaningKey)
+        check(outgoing.contains("How Vietnamese chat says things")
               && outgoing.contains(SharedStore.tone.instruction) && outgoing.contains("万"), "prompt: out of Vietnamese")
         check(Prompt.incoming().contains("Translate it into natural Vietnamese"), "prompt: into Vietnamese")
         let khmer = Prompt.outgoing(target: Language.named("km") ?? chinese)
@@ -40,13 +40,14 @@ enum SelfCheck {
               && TranslationModel.allCases.count == 2, "models: Sol (low), Luna (none)")
 
         // The answer's shape and its reading while it streams.
-        let schema = Prompt.schema(meaning: true, notes: true)
+        // No back-translation on the Mac: it is neither asked for nor paid for.
+        let schema = Prompt.schema(meaning: false, notes: true)
         let properties = Set((schema["properties"] as? [String: Any] ?? [:]).keys)
-        check(properties == ["notes", "translation", Prompt.meaningKey], "answer: notes, translation, meaning")
+        check(properties == ["notes", "translation"], "answer: notes, translation, no back-translation")
         let half = Prompt.partialString("translation", in: #"{"translation":"好的"#)
         check(half?.value == "好的" && half?.complete == false, "stream: half a translation")
-        let whole = Prompt.partialTranslation(#"{"notes":"x","translation":"好","translation_back_vi":"Tố"#)
-        check(whole?.text == "好" && whole?.complete == true, "stream: whole translation before its meaning")
+        let whole = Prompt.partialTranslation(#"{"notes":"x","translation":"好""#)
+        check(whole?.text == "好" && whole?.complete == true, "stream: whole translation before the end of the answer")
 
         // Languages and "Tự động theo đối tác".
         check(Language.named("lo") != nil && Language.named("km") != nil, "languages: Lao, Khmer")
@@ -100,17 +101,17 @@ enum SelfCheck {
             ("white on emerald", (0xFFFFFF, 0xFFFFFF), (0x1F5A43, 0x2F7356)),
             ("white on terracotta (Tôi nói)", (0xFFFFFF, 0xFFFFFF), (0xB4532A, 0xB4532A)),
             ("emerald words on its chip", (0x1F5A43, 0x8FCDB0), (0xE4EFE9, 0x1A3027)),
-            ("emerald words on the quiet surface (Dịch ngược)", (0x1F5A43, 0x8FCDB0), (0xEEF2F0, 0x1D2320)),
+            ("emerald words on the quiet surface", (0x1F5A43, 0x8FCDB0), (0xEEF2F0, 0x1D2320)),
             ("red words on their note", (0x9B3426, 0xF29A8A), (0xF8E7E3, 0x3A1F1B)),
             ("yellow words on their note", (0x7A5513, 0xE5C07A), (0xF7EFDC, 0x332A19)),
             ("indigo words on their note", (0x2D4C75, 0xA3C0E8), (0xE7EDF5, 0x182638)),
             ("terracotta words on white", (0x97421F, 0xF0A07C), (0xFFFFFF, 0x171C19)),
             ("terracotta words on its chip", (0x97421F, 0xF0A07C), (0xF8ECE4, 0x3A241A)),
-            // The popup's sheer sheet (82%) at its hardest: a black chat under the light sheet, a white one under
-            // the dark sheet; its cell is white at 50% by day, black at 28% by night, over that.
-            ("ink on the popup's sheet at its hardest", (0x18201C, 0xE7ECE9), (0xC5B8AD, 0x514B48)),
-            ("second ink on the popup's sheet at its hardest", (0x3A4640, 0xC3CBC6), (0xC5B8AD, 0x514B48)),
-            ("emerald words on the popup's cell at its hardest (Dịch ngược)", (0x1F5A43, 0x8FCDB0), (0xE2DCD6, 0x3A3634)),
+            // The popup's sheer rose sheet at its hardest: a black chat under the light sheet, a white one under the dark, with
+            // the blur between them taken to cover only 60%.
+            ("ink on the popup's sheet at its hardest", (0x1D1216, 0xFBF1F4), (0xC5B7BC, 0x64545B)),
+            ("second ink on the popup's sheet at its hardest", (0x43303A, 0xEDE0E5), (0xC5B7BC, 0x64545B)),
+            ("words of the popup's rose button under the mouse, at its hardest", (0x651633, 0xFFEEF3), (0xC6A3AF, 0x836570)),
         ]
         var results: [(Bool, String)] = []
         // Each voice of Hội thoại on the card it is written on (white, or the page in the minutes).
@@ -260,100 +261,127 @@ enum Screens {
         NSApplication.shared.finishLaunching()
         try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
 
-        // Soạn tin: the translation and its back-translation side by side, under what the user typed.
+        // Soạn tin: the translation, under what the user typed.
         let outgoing = PopupModel()
         outgoing.heading = "Tin của bạn → Tiếng Trung"
-        outgoing.targetName = "Tiếng Trung"
-        outgoing.expectsMeaning = true
         outgoing.original = "Sếp ơi, chiều nay trước 4 giờ bên em gửi anh bảng báo giá đã cập nhật nhé. Giá FOB giữ nguyên 12,5 USD/kg, đơn tối thiểu 2 container."
         outgoing.text = "老板，我们今天下午4点前把更新后的报价单发给您。FOB价格保持12.5美元/公斤，最小订单2个集装箱。"
-        outgoing.meaning = "Sếp ơi, trước 4 giờ chiều nay bên em sẽ gửi anh bảng báo giá đã cập nhật. Giá FOB giữ nguyên 12,5 USD/kg, đơn hàng tối thiểu 2 container."
-        outgoing.status = "Đã thay bản dịch vào ô chat · chưa gửi."
-        outgoing.cost = MacMode.sol.costText(TokenUsage(input: 2_140, cachedInput: 1_024, output: 310))
         outgoing.canCopy = true
         outgoing.canUndo = true
-        shoot(overChat(outgoing), "popup-1-outgoing", in: folder, width: outgoing.width)
+        shoot(overChat(outgoing), "popup-1-outgoing", in: folder, width: PopupView.width)
 
         let pending = PopupModel()
         pending.heading = "Tin của bạn → Tiếng Thái"
-        pending.targetName = "Tiếng Thái"
-        pending.expectsMeaning = true
         pending.text = "พี่ครับ ผมจะส่งใบเสนอราคาให้ก่อนบ่ายสี่โมงวันนี้นะครับ"
-        pending.meaning = ""
         pending.busy = true
         pending.status = "Đang thay vào ô chat…"
         pending.canCopy = true
-        shoot(overChat(pending), "popup-2-meaning-coming", in: folder, width: pending.width)
+        shoot(overChat(pending), "popup-2-replacing", in: folder, width: PopupView.width)
 
         let incoming = PopupModel()
         incoming.heading = "Tin đối tác → Tiếng Việt"
         incoming.text = "Anh ơi, bên em đã nhận được hàng rồi ạ. Thứ 6 này anh gửi giúp em hoá đơn nhé."
-        incoming.status = "Bấm Sao chép nếu cần dán bản dịch."
         incoming.canCopy = true
-        shoot(overChat(incoming), "popup-3-incoming", in: folder, width: incoming.width)
+        shoot(overChat(incoming), "popup-3-incoming", in: folder, width: PopupView.width)
 
         // An amount that did not come across.
         let wrong = PopupModel()
         wrong.heading = "Tin đối tác → Tiếng Việt"
         wrong.text = "Giá lô này 2.600 USD một tấn, anh chốt sớm giúp em nhé."
         wrong.warning = NumberCheck.warning(source: "这批货2500美元一吨，请尽快确认。", translation: wrong.text)
-        wrong.status = "Bấm Sao chép nếu cần dán bản dịch."
-        wrong.cost = MacMode.lunaXHigh.costText(TokenUsage(input: 1_900, cachedInput: 0, output: 420))
         wrong.canCopy = true
-        shoot(overChat(wrong), "popup-9-amount-warning", in: folder, width: wrong.width)
+        shoot(overChat(wrong), "popup-9-amount-warning", in: folder, width: PopupView.width)
 
         let blocked = PopupModel()
         blocked.heading = "Soạn tin"
         blocked.status = "MSTrans cần quyền Trợ năng để đọc tin đã bôi đen và thay bản dịch vào ô chat. Mở Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng, bật MSTrans, rồi bấm lại phím."
         blocked.failed = true
         blocked.showsAccessibility = true
-        shoot(overChat(blocked), "popup-4-accessibility", in: folder, width: blocked.width)
+        shoot(overChat(blocked), "popup-4-accessibility", in: folder, width: PopupView.width)
 
-        shoot(overChat(outgoing, darkChat: true), "popup-5-outgoing-dark", in: folder, width: outgoing.width, dark: true)
+        shoot(overChat(outgoing, darkChat: true), "popup-5-outgoing-dark", in: folder, width: PopupView.width, dark: true)
         // The light sheet at its hardest: a dark-mode chat under it.
-        shoot(overChat(outgoing, darkChat: true), "popup-8-over-dark-chat", in: folder, width: outgoing.width)
+        shoot(overChat(outgoing, darkChat: true), "popup-8-over-dark-chat", in: folder, width: PopupView.width)
 
-        // Thay vào ô chat by hand, and a back-translation that did not come.
+        // Thay vào ô chat by hand, a message with a name tag, and one no shortcut could read.
         let apply = PopupModel()
         apply.heading = "Tin của bạn → Tiếng Anh"
-        apply.targetName = "Tiếng Anh"
-        apply.expectsMeaning = true
         apply.text = "Hi Mr. Wang, we will ship both containers this Friday. Please transfer the 30% deposit before Thursday."
-        apply.meaning = "Chào anh Vương, bên em sẽ giao cả hai container vào thứ Sáu này. Anh vui lòng chuyển khoản 30% tiền cọc trước thứ Năm."
         apply.status = "Đã chép bản dịch · bấm Thay vào ô chat, hoặc ⌘V để dán."
         apply.canApply = true
         apply.canCopy = true
-        shoot(overChat(apply), "popup-6-apply", in: folder, width: apply.width)
+        shoot(overChat(apply), "popup-6-apply", in: folder, width: PopupView.width)
 
-        let lost = PopupModel()
-        lost.heading = "Tin của bạn → Tiếng Trung"
-        lost.targetName = "Tiếng Trung"
-        lost.expectsMeaning = true
-        lost.text = "好的，明天上午发货。"
-        lost.status = "Đã thay bản dịch vào ô chat · chưa gửi."
-        lost.canCopy = true
-        lost.canUndo = true
-        shoot(overChat(lost), "popup-7-meaning-lost", in: folder, width: lost.width)
+        let tagged = PopupModel()
+        tagged.heading = "Tin của bạn → Tiếng Trung"
+        tagged.text = "@王经理 好的，明天上午发货。"
+        tagged.status = "Câu có nhắc tên (@) nên chưa tự thay: thay vào sẽ mất thẻ nhắc tên. Đã chép bản dịch · bấm Thay vào ô chat nếu vẫn muốn."
+        tagged.canApply = true
+        tagged.canCopy = true
+        shoot(overChat(tagged), "popup-7-name-tag", in: folder, width: PopupView.width)
+
+        let unread = PopupModel()
+        unread.heading = "Đọc tin"
+        unread.status = "Bôi đen (hoặc chép) tin của đối tác rồi bấm ⌃⌥D: MSTrans dịch tin đó sang tiếng Việt. Vẫn không được thì chép tin rồi dán vào Cửa sổ dịch."
+        unread.pasteTab = .read
+        shoot(overChat(unread), "popup-10-paste-instead", in: folder, width: PopupView.width)
+
+        // A long message: wider, and as tall as it is.
+        let long = PopupModel()
+        long.heading = "Tin đối tác → Tiếng Việt"
+        long.text = """
+        Chào anh, em xin tóm tắt lại những gì hai bên đã trao đổi hôm nay để anh xem trước khi ký.
+        1. Hàng: sầu riêng Ri6 loại A, 2 container 40 feet lạnh, mỗi container khoảng 18 tấn, đóng thùng carton 6 quả.
+        2. Giá: 42 tệ một kg giao tại cửa khẩu Bằng Tường, đã gồm phí bốc dỡ, chưa gồm thuế nhập khẩu và phí kiểm dịch.
+        3. Thời gian: container thứ nhất tới thứ Tư tuần sau, container thứ hai cách bốn ngày. Nếu trễ quá 48 giờ thì bên bán báo trước và hai bên bàn lại giá.
+        4. Thanh toán: đặt cọc 30% sau khi ký, 50% khi xe qua cửa khẩu, 20% còn lại trong vòng 5 ngày sau khi bên em nhận và kiểm hàng xong.
+        5. Chất lượng: tỷ lệ chín đều từ 85% trở lên, quả hỏng trên 3% thì trừ tiền theo số cân thực tế, có ảnh và video lúc mở container.
+        6. Giấy tờ: hoá đơn, phiếu đóng gói, giấy kiểm dịch thực vật, C/O form E. Anh gửi bản scan cho em trước khi xe chạy một ngày.
+        Phần kho lạnh bên em đã giữ chỗ rồi, anh yên tâm. Anh xem có chỗ nào cần sửa thì nhắn em trước 10 giờ sáng mai, em làm hợp đồng rồi gửi anh ký luôn trong ngày.
+        """
+        long.wide = PopupModel.isLong(long.text)
+        long.canCopy = true
+        shoot(overChat(long), "popup-11-long", in: folder, width: long.width)
+
+        photograph(outgoing, "real-1-light", in: folder)
+        photograph(outgoing, "real-2-light-over-dark-chat", in: folder, darkChat: true)
+        photograph(outgoing, "real-3-dark", in: folder, darkChat: true, dark: true)
+        photograph(incoming, "real-4-dark-over-light-chat", in: folder, dark: true)
+        photograph(long, "real-5-long", in: folder)
+        photograph(tagged, "real-6-name-tag", in: folder)
+        let materials: [(String, NSVisualEffectView.Material)] = [("under-window", .underWindowBackground), ("full-screen", .fullScreenUI), ("hud", .hudWindow)]
+        for (name, material) in materials {
+            PopupBlur.material = material
+            photograph(outgoing, "real-7-\(name)", in: folder)
+            photograph(outgoing, "real-7-\(name)-over-dark-chat", in: folder, darkChat: true)
+        }
+        PopupBlur.material = .popover
+
+        // Báo cáo with something to report; what was there is put back.
+        let kept = [UsageReport.key, UsageReport.latestKey].map { ($0, SharedStore.defaults.data(forKey: $0)) }
+        for (index, mode) in [MacMode.sol, .lunaXHigh, .sol, .lunaXHigh, .terra, .lunaXHigh, .sol].enumerated() {
+            UsageReport.add(mode, TokenUsage(input: 1_900 + index * 140, cachedInput: 1_024, output: 180 + index * 45),
+                            at: Date().addingTimeInterval(Double(index - 7) * 5_400))
+        }
 
         for page in SettingsPage.allCases {
             shoot(SettingsView(navigation: SettingsNavigation(page: page)), "settings-\(page.rawValue)", in: folder, width: 840, height: 640)
         }
         shoot(SettingsView(navigation: SettingsNavigation(page: .translating)), "settings-translating-dark", in: folder,
               width: 840, height: 640, dark: true)
+        for (key, data) in kept { SharedStore.defaults.set(data, forKey: key) }
         // The main window: Đọc tin đến, Soạn tin đi (and with Hội thoại listening: its red dot), Hội thoại.
         shoot(MainWindowView(state: MainWindowState(tab: .read)), "main-1-read", in: folder, width: 780, height: 700)
         shoot(MainWindowView(state: MainWindowState(tab: .write)), "main-2-write", in: folder, width: 780, height: 700)
         let listening = MainWindowState(tab: .write)
         listening.micShown = true
         shoot(MainWindowView(state: listening), "main-3-write-while-listening", in: folder, width: 780, height: 700)
-        // Soạn tin đi with its result: the translation and its back-translation side by side, light and dark.
+        // Soạn tin đi with its result, light and dark.
         let written = TranslatorModel()
         written.outgoing = true
         written.source = "Sếp ơi, chiều nay trước 4 giờ bên em gửi anh bảng báo giá đã cập nhật nhé. Giá FOB giữ nguyên 12,5 USD/kg, đơn tối thiểu 2 container."
         written.targetName = "Tiếng Trung"
-        written.expectsMeaning = true
         written.result = outgoing.text
-        written.meaning = outgoing.meaning
         shoot(TranslatorPane(model: written).background(MS.bg), "main-4-write-result", in: folder, width: 780, height: 560)
         shoot(TranslatorPane(model: written).background(MS.bg), "main-5-write-result-dark", in: folder, width: 780, height: 560, dark: true)
         let read = TranslatorModel()
@@ -423,9 +451,53 @@ enum Screens {
         ]
     }
 
-    /// The popup as it is used: over a chat, which shows through its sheer sheet.
+    /// The popup over a chat. Drawn away from the screen macOS blurs nothing, so the chat is blurred here instead: how it
+    /// truly looks is in `photograph`'s pictures.
     private static func overChat(_ model: PopupModel, darkChat: Bool = false) -> some View {
-        PopupView(model: model).background(MockChat(dark: darkChat))
+        PopupView(model: model).background(MockChat(dark: darkChat).blur(radius: 14).clipped())
+    }
+
+    /// The popup on the screen, over a chat's window, taken with macOS's own screenshot: its blur is macOS's.
+    private static func photograph(_ model: PopupModel, _ name: String, in folder: String, darkChat: Bool = false, dark: Bool = false) {
+        func window<Content: View>(_ view: Content, _ size: NSSize?) -> NSWindow {
+            let hosting = NSHostingView(rootView: view)
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size ?? NSSize(width: 100, height: 100)), styleMask: [.borderless],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.hasShadow = false
+            window.contentView = hosting
+            hosting.layoutSubtreeIfNeeded()
+            if size == nil { window.setContentSize(hosting.fittingSize) }
+            return window
+        }
+        guard let screen = NSScreen.main else { return }
+        let popup = window(PopupView(model: model), nil)
+        let chat = window(MockChat(dark: darkChat), NSSize(width: popup.frame.width + 100, height: max(popup.frame.height + 100, 420)))
+        let area = screen.visibleFrame
+        chat.setFrameOrigin(NSPoint(x: area.minX + 20, y: area.maxY - 20 - chat.frame.height))
+        popup.setFrameOrigin(NSPoint(x: chat.frame.minX + 50, y: chat.frame.maxY - 50 - popup.frame.height))
+        chat.level = .floating
+        popup.level = .statusBar
+        chat.orderFrontRegardless()
+        popup.orderFrontRegardless()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.7))
+        let picture = Process()
+        picture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        let frame = chat.frame
+        picture.arguments = ["-x", "-R\(Int(frame.minX)),\(Int(screen.frame.maxY - frame.maxY)),\(Int(frame.width)),\(Int(frame.height))",
+                             URL(fileURLWithPath: folder).appendingPathComponent(name + ".png").path]
+        do {
+            try picture.run()
+            picture.waitUntilExit()
+            print("photographed \(name) \(picture.terminationStatus)")
+        } catch {
+            print("not photographed \(name): \(error.localizedDescription)")
+        }
+        popup.orderOut(nil)
+        chat.orderOut(nil)
     }
 
     private static func shoot<Content: View>(_ view: Content, _ name: String, in folder: String, width: CGFloat, height: CGFloat? = nil,

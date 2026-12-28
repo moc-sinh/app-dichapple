@@ -47,7 +47,7 @@ jobs:
           one stream-tests $CORE Shared/Translator.swift Tests/Stream/main.swift & PIDS="$PIDS $!"
           one access-tests $CORE Shared/Access.swift Tests/Access/main.swift & PIDS="$PIDS $!"
           one mac-core-tests $CORE Shared/LanguageDetector.swift Shared/Translator.swift Shared/Access.swift macos/Sources/MacMode.swift \
-            macos/Sources/NumberCheck.swift macos/Sources/ChatApp.swift macos/Sources/TextLanguages.swift macos/Sources/HotKeys.swift macos/Sources/MacVault.swift \
+            macos/Sources/NumberCheck.swift macos/Sources/UsageReport.swift macos/Sources/ChatApp.swift macos/Sources/TextLanguages.swift macos/Sources/HotKeys.swift macos/Sources/MacVault.swift \
             macos/Tests/Core/main.swift & PIDS="$PIDS $!"
           one conversation-tests $CORE Shared/LanguageDetector.swift \
             Shared/Translator.swift App/Conversation/PCM.swift App/Conversation/SpeechSegmenter.swift \
@@ -194,7 +194,7 @@ jobs:
           mkdir -p build/screens
           "$APP/Contents/MacOS/MSTrans" --screens "$PWD/build/screens" &
           PID=$!
-          ( sleep 90; kill -9 $PID 2>/dev/null ) &
+          ( sleep 150; kill -9 $PID 2>/dev/null ) &
           GUARD=$!
           set +e
           wait $PID

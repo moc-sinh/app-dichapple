@@ -12,7 +12,7 @@ enum MacCompareChecks {
     static func run() async -> [(Bool, String)] {
         var results: [(Bool, String)] = []
         let sent = Sent()
-        let model = TranslatorModel(send: { request, mode, _, _ in
+        let model = TranslatorModel(send: { request, mode, _ in
             await MainActor.run { sent.modes.append(mode); sent.texts.append(request.text) }
             if await MainActor.run(body: { sent.failing.contains(mode) }) { throw TranslateError.busy }
             return Translation(text: "[\(mode.label)] 2500", meaning: nil, note: nil, language: request.target,
@@ -34,13 +34,13 @@ enum MacCompareChecks {
         model.run()
         await settle(model)
         results.append((sent.modes == [chosen] && model.shown == chosen && model.result.contains(chosen.label), "compare: the model chosen first"))
-        results.append((model.warning == nil && model.status.contains("token"), "compare: its cost, no warning when the amount is there"))
+        results.append((model.warning == nil && model.status == chosen.label, "compare: whose it is, no warning when the amount is there"))
         model.compare(other)
         await settle(model)
         results.append((sent.modes == [chosen, other] && Set(sent.texts).count == 1 && model.shown == other, "compare: the same words to another model"))
         model.compare(chosen)
         await settle(model)
-        results.append((sent.modes.count == 2 && model.result.contains(chosen.label) && model.status.contains("không gửi thêm"),
+        results.append((sent.modes.count == 2 && model.result.contains(chosen.label) && model.status == chosen.label,
                         "compare: seen again without a request"))
         sent.failing = [third]
         model.compare(third)
@@ -52,6 +52,18 @@ enum MacCompareChecks {
         model.run()
         await settle(model)
         results.append((model.versions.count == 1 && sent.modes.last == chosen, "compare: a new message starts anew"))
+        // Dán và dịch: what it pastes is translated at once, and its own change of the box does not stop it.
+        model.paste("Giá 3.000 USD một tấn")
+        model.edited()
+        let started = model.busy
+        await settle(model)
+        results.append((started && sent.texts.last == "Giá 3.000 USD một tấn" && !model.result.isEmpty, "paste: translated at once"))
+        model.source += " nhé"
+        model.edited()
+        results.append((model.result.isEmpty && !model.busy, "paste: words changed by hand clear the translation"))
+        let count = sent.modes.count
+        model.paste("  ")
+        results.append((sent.modes.count == count && !model.error.isEmpty, "paste: nothing copied, nothing sent"))
         return results
     }
 

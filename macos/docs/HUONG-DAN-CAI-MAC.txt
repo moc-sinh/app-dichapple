@@ -47,8 +47,6 @@ Dùng hằng ngày
 - Soạn tin: phím Control + Option + S (⌃⌥S).
   Gõ tiếng Việt trong ô chat (con trỏ vẫn ở trong ô) rồi bấm phím
   -> MSTrans thay câu tiếng Việt bằng bản dịch, CHƯA gửi. Đọc lại rồi tự bấm gửi.
-  - Cột "Dịch ngược · Tiếng Việt" nằm song song với bản dịch: đó là bản dịch được dịch ngược
-    lại sang tiếng Việt, để bạn đối chiếu ý trước khi gửi.
   - Muốn lấy lại câu tiếng Việt: bấm "Hoàn tác" trên khung dịch.
   - Trên trang web cũng vậy: bấm vào ô chat, gõ, rồi bấm phím. MSTrans chỉ thay chữ khi chắc chắn
     vẫn là đúng ô đó; không chắc thì để nguyên và mời bạn bấm "Sao chép". Không đọc ô mật khẩu.
@@ -63,12 +61,14 @@ Dùng hằng ngày
 - MSTrans nhớ các tin vừa dịch trong 45 phút để dịch đúng ngữ cảnh. Chuyển sang nói chuyện
   với người khác thì bấm "Cuộc mới" trên menu MSTrans.
 - "Cửa sổ dịch..." trên menu: cửa sổ MSTrans có ba thẻ "Đọc tin đến", "Soạn tin đi" và "Hội thoại".
-  Ở hai thẻ đầu, dán hoặc gõ một tin rồi bấm Command + Return, dùng cho những chỗ phím tắt
-  không đọc được. Phím Esc ẩn cửa sổ.
+  Dùng hai thẻ đầu cho những chỗ phím tắt không đọc được: chép tin trong app chat, mở cửa sổ này,
+  bấm "Dán và dịch", rồi "Sao chép" để dán bản dịch vào app chat. Phím Esc ẩn cửa sổ.
 - Cài đặt... -> Về bạn: điền giới tính, cách xưng hô, công việc, thuật ngữ riêng
   để bản dịch xưng hô và dùng từ đúng.
 - Cài đặt... -> Kết nối AI -> "Mô hình dịch tin nhắn": Sol 6.2 Medium (mặc định), Terra 6.1 Medium,
-  Luna Max hoặc Luna XHigh. Dưới bản dịch có dòng chi phí ước tính của tin đó.
+  Luna Max hoặc Luna XHigh.
+- Cài đặt... -> Báo cáo: số tin đã dịch, số token và chi phí ước tính theo ngày, theo tháng, theo mô hình.
+  Chỉ đếm số, không lưu nội dung tin.
 - "So sánh" trong Cửa sổ dịch: xem cùng một câu do mô hình khác dịch. "Dịch mới" có thể phát sinh phí,
   "Xem" thì không.
 - Khung dịch hiện "Kiểm tra lại số" khi giá, số lượng trong tin gốc và bản dịch không khớp nhau.

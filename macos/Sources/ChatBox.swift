@@ -126,7 +126,11 @@ enum ChatBox {
         }
         // Then the whole box, in the chat apps only: elsewhere ⌘A would take (and translate) the page or the document.
         guard let chat, chat.mayUseKeys(focusedRole: element.flatMap { string($0, kAXRoleAttribute) }) else { return nil }
-        let window = focusedWindow(pid: pid)
+        var window = focusedWindow(pid: pid)
+        for _ in 0..<4 where window == nil {
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            window = focusedWindow(pid: pid)
+        }
         let draft = await copyBox(pid: pid, isCurrent: isCurrent)
         if isCurrent(), permitted(), frontApp()?.processIdentifier == pid { press(kVK_RightArrow, []) }
         guard let draft, !draft.text.isBlank, !draft.text.isTooTallForDraft else { return nil }
@@ -227,15 +231,17 @@ enum ChatBox {
         await waitForKeysUp()
         guard allowed() else { return .focusChanged }
         if let refused = await refusal(capture, allowed) { return refused }
+        var written = text
         if capture.origin == .box {
             press(kVK_ANSI_A)
-            guard await allSelected(capture, allowed) else {
+            guard let selected = await allSelected(capture, allowed) else {
                 // The caret back at the end, as when the user was writing: nothing was changed.
                 if allowed(), stillThere(capture) == nil { press(kVK_RightArrow, []) }
                 return allowed() ? (stillThere(capture) ?? .changed) : .focusChanged
             }
+            if capture.text.doublesLineBreaks(of: selected) { written = text.replacingOccurrences(of: "\n\n", with: "\n") }
         }
-        copy(text)
+        copy(written)
         let translationChange = NSPasteboard.general.changeCount
         guard allowed() else { return .focusChanged }
         if let refused = await refusal(capture, allowed) { return refused }
@@ -245,24 +251,32 @@ enum ChatBox {
         for _ in 0..<30 {
             try? await Task.sleep(nanoseconds: 60_000_000)
             let now = boxText(element) ?? ""
-            if capture.origin == .box ? now.sameWords(as: text) : now.words.contains(text.words) { return .replaced }
+            if capture.origin == .box ? now.sameWords(as: written) : now.words.contains(written.words) { return .replaced }
         }
-        note("not read back: \(boxText(element)?.count ?? -1) of \(text.count)")
+        note("not read back: \(boxText(element)?.count ?? -1) of \(written.count)")
         return .unverified
     }
 
     /// The box of a chat app that hides it: ⌘A ⌘C says it still holds the message, ⌘V goes over it, ⌘A ⌘C says it holds the
     /// translation. The user still typing, another window or another conversation's words in the box: nothing is pasted.
     private static func replaceByKeys(_ capture: ChatCapture, with text: String, _ allowed: () -> Bool) async -> ReplaceResult {
-        func here() -> Bool {
-            guard allowed(), NSWorkspace.shared.frontmostApplication?.processIdentifier == capture.pid else { return false }
-            guard let window = capture.window else { return true }
-            return focusedWindow(pid: capture.pid).map { CFEqual($0, window) } ?? false
+        func front() -> Bool { allowed() && NSWorkspace.shared.frontmostApplication?.processIdentifier == capture.pid }
+        /// The same window, asked again for a moment: an app busy with its page answers late or not at all.
+        func here() async -> Bool {
+            for attempt in 0..<6 {
+                if attempt > 0 { try? await Task.sleep(nanoseconds: 80_000_000) }
+                guard front() else { return false }
+                guard let window = capture.window else { return true }
+                if let now = focusedWindow(pid: capture.pid), CFEqual(now, window) { return true }
+            }
+            note("by keys: another window, or none told")
+            return false
         }
-        await waitForQuiet()
-        guard here() else { return .focusChanged }
-        let held = await copyBox(pid: capture.pid, isCurrent: here)
-        guard here() else { return .focusChanged }
+        let quiet = await waitForQuiet()
+        guard await here() else { return .focusChanged }
+        guard quiet else { return .changed }
+        let held = await copyBox(pid: capture.pid, isCurrent: front)
+        guard await here() else { return .focusChanged }
         guard let held, !held.mixed, held.text.sameWords(as: capture.text) else {
             note("by keys: \(held?.text.count ?? -1) of \(capture.text.count)")
             press(kVK_RightArrow, [])
@@ -271,9 +285,9 @@ enum ChatBox {
         copy(text)
         press(kVK_ANSI_V)
         try? await Task.sleep(nanoseconds: 350_000_000)
-        guard here() else { return .unverified }
-        let now = await copyBox(pid: capture.pid, isCurrent: here)
-        if here() { press(kVK_RightArrow, []) }
+        guard await here() else { return .unverified }
+        let now = await copyBox(pid: capture.pid, isCurrent: front)
+        if await here() { press(kVK_RightArrow, []) }
         guard let now else { return .unverified }
         if now.text.sameWords(as: text) { return .replaced }
         note("by keys, pasted: \(now.text.count) of \(text.count)")
@@ -281,22 +295,27 @@ enum ChatBox {
         return now.text.sameWords(as: capture.text) ? .focusChanged : .unverified
     }
 
-    /// After ⌘A: the whole box is selected and nothing but it. A browser says so a moment later than an app; where the
-    /// box does not say what is selected, ⌘C does.
-    private static func allSelected(_ capture: ChatCapture, _ allowed: () -> Bool) async -> Bool {
-        guard let element = capture.element else { return false }
+    /// After ⌘A: what is selected, once it is the whole box and nothing but it; else nil. A browser says so a moment later
+    /// than an app; where the box does not say what is selected, ⌘C does.
+    private static func allSelected(_ capture: ChatCapture, _ allowed: () -> Bool) async -> String? {
+        guard let element = capture.element else { return nil }
         var seen: String?
+        var repeated = 0
         for _ in 0..<12 {
             try? await Task.sleep(nanoseconds: 60_000_000)
-            guard allowed() else { return false }
+            guard allowed() else { return nil }
             guard stillThere(capture) == nil else { continue }
-            seen = string(element, kAXSelectedTextAttribute)
-            if let seen, seen.sameWords(as: capture.text) { return true }
+            let now = string(element, kAXSelectedTextAttribute)
+            if let now, now.sameWords(as: capture.text) { return now }
+            // The same again and again, and not the whole box: Safari cuts the end off an editor's paragraphs.
+            repeated = now == seen && !(now?.isBlank ?? true) ? repeated + 1 : 0
+            seen = now
+            if repeated >= 2 { break }
         }
-        note("selected after ⌘A: \(seen.map { String($0.count) } ?? "untold") of \(capture.text.count)")
-        guard stillThere(capture) == nil, let copied = await copySelection(pid: capture.pid, isCurrent: allowed)?.text else { return false }
+        note("selected after ⌘A: \(seen.map { String($0.count) } ?? "untold") of \(capture.text.count), its start: \(seen.map { capture.text.words.hasPrefix($0.words) } ?? false)")
+        guard stillThere(capture) == nil, let copied = await copySelection(pid: capture.pid, isCurrent: allowed)?.text else { return nil }
         note("copied after ⌘A: \(copied.count)")
-        return copied.sameWords(as: capture.text)
+        return copied.sameWords(as: capture.text) ? copied : nil
     }
 
     static func copy(_ text: String) {
@@ -373,13 +392,14 @@ enum ChatBox {
         }
     }
 
-    /// No key pressed for a moment: what the user is typing must not land on a box selected with ⌘A.
-    private static func waitForQuiet() async {
+    /// No key pressed for a moment: what the user is typing must not land on a box selected with ⌘A. False: still typing.
+    private static func waitForQuiet() async -> Bool {
         let deadline = Date().addingTimeInterval(1.5)
         while !Task.isCancelled, Date() < deadline {
-            if CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) > 0.35 { return }
+            if CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) > 0.35 { return true }
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
+        return false
     }
 
     /// A key as typed, with ⌘ unless told otherwise. ⌘ itself goes down and up as under a finger: without its release

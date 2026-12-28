@@ -18,13 +18,11 @@ final class Translate {
     /// After a replacement of the whole box: what Hoàn tác puts back.
     private var undoable: (capture: ChatCapture, original: String, translation: String)?
 
-    /// One Soạn tin: whether its translation reached the chat already (before its back-translation), and whether
-    /// its answer has ended (a piece of the back-translation still on its way must not replace the whole one).
+    /// One Soạn tin: whether its translation reached the chat already (before the end of the answer).
     @MainActor
     private final class WriteJob {
         let capture: ChatCapture
         var delivered = false
-        var finished = false
         init(capture: ChatCapture) { self.capture = capture }
     }
 
@@ -39,6 +37,10 @@ final class Translate {
             ChatBox.openAccessibilitySettings()
         }
         model.openAccess = { AppDelegate.shared?.showAccess() }
+        model.openPaste = { [weak self] tab in
+            self?.popup.hide()
+            AppDelegate.shared?.showTranslator(tab)
+        }
     }
 
     func read() {
@@ -65,15 +67,17 @@ final class Translate {
     /// The web check's stand-in for OpenAI (`WebCheck`): never set in the app the user runs.
     static var standIn: ((_ source: String, _ target: Language) async -> String)?
 
-    private static func ask(_ key: String, _ mode: MacMode, _ source: String, to target: Language, context: [ChatLine], checkMeaning: Bool = false,
-                            progress: @escaping Translator.Progress, meaningProgress: Translator.MeaningProgress? = nil) async throws -> Translation {
+    private static func ask(_ key: String, _ mode: MacMode, _ source: String, to target: Language, context: [ChatLine],
+                            progress: @escaping Translator.Progress) async throws -> Translation {
         if let standIn {
             let text = await standIn(source, target)
             progress(text, true)
             return Translation(text: text, meaning: nil, note: nil, language: target)
         }
-        return try await Translator(apiKey: key, engine: mode.engine)
-            .translate(source, to: target, context: context, checkMeaning: checkMeaning, progress: progress, meaningProgress: meaningProgress)
+        let result = try await Translator(apiKey: key, engine: mode.engine)
+            .translate(source, to: target, context: context, progress: progress)
+        UsageReport.add(mode, result.usage)
+        return result
     }
 
     private func begin() -> UUID {
@@ -90,7 +94,7 @@ final class Translate {
         guard let key = ready("Đọc tin") else { return }
         guard let capture = await ChatBox.captureSelection(isCurrent: { id == self.job }) else {
             guard id == job else { return }
-            say("Đọc tin", "Bôi đen (hoặc chép) tin của đối tác rồi bấm \(HotKeys.read.label): MSTrans dịch tin đó sang tiếng Việt.")
+            say("Đọc tin", "Bôi đen (hoặc chép) tin của đối tác rồi bấm \(HotKeys.read.label): MSTrans dịch tin đó sang tiếng Việt. Vẫn không được thì chép tin rồi dán vào Cửa sổ dịch.", paste: .read)
             return
         }
         guard id == job else { return }
@@ -101,6 +105,7 @@ final class Translate {
         }
         let model = popup.model
         model.reset()
+        model.wide = PopupModel.isLong(source)
         model.heading = "Tin đối tác → Tiếng Việt"
         model.busy = true
         model.status = "Đang dịch…"
@@ -109,7 +114,7 @@ final class Translate {
             Language.lastTextCode = language.code
         }
         if let cached = SharedStore.cachedIncoming(source) {
-            finishRead(source, text: cached, note: nil, status: "Đã dịch tin này trước đó.")
+            finishRead(source, text: cached, note: nil)
             return
         }
         let context = SharedStore.context()
@@ -120,15 +125,14 @@ final class Translate {
             })
             guard id == job else { return }
             SharedStore.cacheIncoming(source, translation: result.text)
-            model.cost = mode.costText(result.usage)
-            finishRead(source, text: result.text, note: result.note, status: "Bấm Sao chép nếu cần dán bản dịch.")
+            finishRead(source, text: result.text, note: result.note)
         } catch {
             guard id == job, !(error is CancellationError) else { return }
             fail(error)
         }
     }
 
-    private func finishRead(_ source: String, text: String, note: String?, status: String) {
+    private func finishRead(_ source: String, text: String, note: String?) {
         SharedStore.remember(ChatLine(side: .partner, text: source, date: Date()))
         shown = text
         let model = popup.model
@@ -137,7 +141,7 @@ final class Translate {
         model.warning = MacStore.numberWarning(source: source, translation: text)
         model.busy = false
         model.canCopy = true
-        model.status = status
+        model.status = ""
         popup.update(keepOpen: 25 + Double(text.count) / 15)
     }
 
@@ -147,7 +151,7 @@ final class Translate {
         guard let key = ready("Soạn tin") else { return }
         guard let capture = await ChatBox.captureDraft(isCurrent: { id == self.job }) else {
             guard id == job else { return }
-            say("Soạn tin", "Bấm vào ô soạn tin có câu tiếng Việt (hoặc bôi đen câu cần dịch) rồi bấm \(HotKeys.write.label).")
+            say("Soạn tin", "Bấm vào ô soạn tin có câu tiếng Việt (hoặc bôi đen câu cần dịch) rồi bấm \(HotKeys.write.label). Vẫn không được thì chép câu đó rồi dán vào Cửa sổ dịch.", paste: .write)
             return
         }
         guard id == job else { return }
@@ -158,55 +162,39 @@ final class Translate {
         }
         let context = SharedStore.context()
         let target = Language.textTarget(code: SharedStore.targetCode, context: context)
-        let checkMeaning = SharedStore.checkMeaning
         let mode = MacMode.current()
         let model = popup.model
         model.reset()
+        model.wide = PopupModel.isLong(source)
         model.heading = "Tin của bạn → \(MacInfo.title(target.name))"
-        model.targetName = MacInfo.title(target.name)
-        // The back-translation's column is there from the start: the popup keeps its width while both are written.
-        model.expectsMeaning = checkMeaning && target.code != Language.vietnamese.code
         model.busy = true
         model.status = "Đang dịch sang \(target.name)…"
         popup.show()
         let state = WriteJob(capture: capture)
         do {
-            let result = try await Self.ask(key, mode, source, to: target, context: context, checkMeaning: checkMeaning, progress: { partial, whole in
+            let result = try await Self.ask(key, mode, source, to: target, context: context, progress: { partial, whole in
                 Task { @MainActor in
                     guard id == self.job, !state.delivered else { return }
                     if whole {
-                        await self.deliver(partial, state, id, meaningComing: checkMeaning)
+                        await self.deliver(partial, state, id)
                     } else {
                         self.showPartial(partial, id)
                     }
                 }
-            }, meaningProgress: { meaning in
-                // The back-translation as it is written, beside the translation already in the chat.
-                Task { @MainActor in
-                    guard id == self.job, state.delivered, !state.finished else { return }
-                    model.meaning = meaning
-                    self.popup.update()
-                }
             })
             guard id == job else { return }
-            state.finished = true
             if !state.delivered {
-                await deliver(result.text, state, id, meaningComing: false)
+                await deliver(result.text, state, id)
                 guard id == job else { return }
             }
-            model.meaning = checkMeaning ? result.meaning.flatMap { $0.isBlank ? nil : $0 } : nil
             model.note = result.note
-            model.cost = mode.costText(result.usage)
             model.busy = false
             popup.update()
         } catch {
             guard id == job, !(error is CancellationError) else { return }
-            state.finished = true
             if state.delivered {
-                // The translation is in; only its back-translation was lost (its column says so).
-                model.meaning = nil
+                // The translation is in; only its note was lost.
                 model.busy = false
-                if !model.expectsMeaning { model.status += " Chưa dịch ngược được." }
                 popup.update()
             } else {
                 fail(error)
@@ -214,8 +202,8 @@ final class Translate {
         }
     }
 
-    /// The translation is whole: into the chat box now; its meaning check follows when it comes.
-    private func deliver(_ translation: String, _ state: WriteJob, _ id: UUID, meaningComing: Bool) async {
+    /// The translation is whole: into the chat box now; its note follows when it comes.
+    private func deliver(_ translation: String, _ state: WriteJob, _ id: UUID) async {
         guard !state.delivered else { return }
         state.delivered = true
         shown = translation
@@ -223,7 +211,6 @@ final class Translate {
         model.text = translation
         model.warning = MacStore.numberWarning(source: state.capture.text, translation: translation)
         model.canCopy = true
-        if meaningComing { model.meaning = "" }
         SharedStore.remember(ChatLine(side: .me, text: translation, date: Date()))
         // Zalo's and WhatsApp's name tags do not survive a paste: the user decides.
         let tagged = state.capture.origin == .box && state.capture.text.mentionsSomeone
@@ -247,14 +234,13 @@ final class Translate {
     private func replaced(_ result: ReplaceResult, _ capture: ChatCapture, _ translation: String) {
         let model = popup.model
         model.canApply = false
+        model.outcome = result
         pending = nil
         switch result {
         case .replaced, .unverified:
-            model.status = result == .replaced
-                ? "Đã thay bản dịch vào ô chat · chưa gửi."
-                : "Đã dán bản dịch vào ô chat · xem lại trước khi gửi."
-            // The box now holds the translation: what the user typed stays in the popup, to read against the
-            // back-translation.
+            // In the box and read back: the chat shows it, nothing to say.
+            model.status = result == .replaced ? "" : "Đã dán bản dịch vào ô chat · xem lại trước khi gửi."
+            // The box now holds the translation: what the user typed stays in the popup.
             model.original = capture.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if capture.origin == .box {
                 undoable = (capture, capture.text, translation)
@@ -301,14 +287,12 @@ final class Translate {
         let original = last.original
         let translation = last.translation
         undoable = nil
-        // A meaning check still coming is for a translation no longer sent.
+        // An answer still coming is for a translation no longer sent.
         task?.cancel()
         job = UUID()
         let id = job
         let model = popup.model
         model.canUndo = false
-        model.meaning = nil
-        model.expectsMeaning = false
         model.original = nil
         model.busy = true
         model.status = "Đang trả lại câu gốc vào ô chat…"
@@ -324,8 +308,8 @@ final class Translate {
                 SharedStore.forgetLast(translation)
                 self.shown = original
                 model.text = original
-                model.heading = "Câu gốc"
-                model.status = result == .replaced ? "Đã trả lại câu gốc vào ô chat." : "Đã trả lại câu gốc; xem lại ô chat."
+                model.heading = "Đã trả lại câu gốc"
+                model.status = result == .replaced ? "" : "Xem lại ô chat trước khi gửi."
             case .changed:
                 model.status = "Ô chat đã khác bản dịch vừa thay (bạn đã sửa hoặc gửi) nên MSTrans không hoàn tác."
             case .focusChanged:
@@ -370,7 +354,7 @@ final class Translate {
     }
 
     private func say(_ heading: String, _ text: String, failed: Bool = false, settings: Bool = false,
-                     accessibility: Bool = false, access: Bool = false) {
+                     accessibility: Bool = false, access: Bool = false, paste: MainTab? = nil) {
         let model = popup.model
         model.reset()
         model.heading = heading
@@ -379,6 +363,7 @@ final class Translate {
         model.showsSettings = settings
         model.showsAccessibility = accessibility
         model.showsAccess = access
+        model.pasteTab = paste
         popup.show()
         popup.update(keepOpen: 12)
     }

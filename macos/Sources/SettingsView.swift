@@ -5,7 +5,7 @@ import SwiftUI
 
 /// The pages of Cài đặt, in the menu on the left.
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case ai, translating, you, conversation, keys, access
+    case ai, translating, you, conversation, keys, report, access
 
     var id: String { rawValue }
 
@@ -16,6 +16,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .you: return "Về bạn"
         case .conversation: return "Hội thoại"
         case .keys: return "Phím tắt và quyền"
+        case .report: return "Báo cáo"
         case .access: return "Quyền dùng"
         }
     }
@@ -27,6 +28,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .you: return "person"
         case .conversation: return "waveform"
         case .keys: return "command"
+        case .report: return "chart.bar"
         case .access: return "checkmark.shield"
         }
     }
@@ -47,7 +49,6 @@ struct SettingsView: View {
     @State private var mode = MacMode.current()
     @AppStorage(SharedStore.Key.targetCode, store: SharedStore.defaults) private var targetCode = Language.autoCode
     @AppStorage(SharedStore.Key.tone, store: SharedStore.defaults) private var tone = Tone.polite.rawValue
-    @AppStorage(SharedStore.Key.checkMeaning, store: SharedStore.defaults) private var checkMeaning = true
     @AppStorage(SharedStore.Key.gender, store: SharedStore.defaults) private var gender = 0
     @AppStorage(SharedStore.Key.addressing, store: SharedStore.defaults) private var addressing = ""
     @AppStorage(SharedStore.Key.profile, store: SharedStore.defaults) private var profile = ""
@@ -192,6 +193,7 @@ struct SettingsView: View {
         case .you: aboutYou
         case .conversation: conversation
         case .keys: keysAndPermission
+        case .report: UsageReportView()
         case .access: access
         }
     }
@@ -324,9 +326,10 @@ struct SettingsView: View {
         Task {
             do {
                 let result = try await Translator(apiKey: key, engine: chosen.engine)
-                    .translate("Bên em gửi báo giá trước 4 giờ chiều nay nhé.", to: Language.named("en") ?? Language.all[0], checkMeaning: true)
+                    .translate("Bên em gửi báo giá trước 4 giờ chiều nay nhé.", to: Language.named("en") ?? Language.all[0])
+                UsageReport.add(chosen, result.usage)
                 testFailed = false
-                testResult = "Dịch được (\(chosen.label)): \(result.text)" + (result.meaning.map { "\nDịch ngược: \($0)" } ?? "")
+                testResult = "Dịch được (\(chosen.label)): \(result.text)"
             } catch {
                 testFailed = true
                 testResult = MacInfo.onMac(error.localizedDescription)
@@ -356,10 +359,6 @@ struct SettingsView: View {
                     MSSegmented(selection: $tone, options: Tone.allCases.map { ($0.rawValue, $0.label) })
                         .frame(width: 300)
                         .onChange(of: tone) { _ in SharedStore.clearIncomingCache() }
-                }
-                MSDivider()
-                MSRow(title: "Dịch ngược để đối chiếu", detail: "Bản dịch ngược sang tiếng Việt, đặt song song với bản dịch tin bạn gửi.") {
-                    Toggle("Dịch ngược để đối chiếu", isOn: $checkMeaning).labelsHidden().toggleStyle(.switch)
                 }
                 MSDivider()
                 MSRow(title: "Tự thay vào ô chat", detail: "Không bao giờ tự gửi. Tắt: bản dịch được chép sẵn, bấm Thay vào ô chat hoặc ⌘V.") {
@@ -522,7 +521,7 @@ struct SettingsView: View {
                     ShortcutField(slot: .read)
                 }
                 MSDivider()
-                MSRow(title: "Soạn tin", detail: "Gõ tiếng Việt trong ô chat rồi bấm: bản dịch thay vào ô (chưa gửi), kèm bản dịch ngược và Hoàn tác.") {
+                MSRow(title: "Soạn tin", detail: "Gõ tiếng Việt trong ô chat rồi bấm: bản dịch thay vào ô (chưa gửi), có nút Hoàn tác.") {
                     ShortcutField(slot: .write)
                 }
                 if Conversations.available {
@@ -702,6 +701,76 @@ enum MicrophoneState: Equatable {
         case .allowed: return "Hội thoại nghe được mọi người trong phòng."
         case .denied: return "Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Micro › bật MSTrans."
         case .notAsked: return "macOS hỏi lần đầu bạn bấm Nghe trong cửa sổ Hội thoại."
+        }
+    }
+}
+
+/// Báo cáo: what translating messages used, in rows and columns.
+private struct UsageReportView: View {
+    private struct Row: Identifiable {
+        let id: String
+        let cells: [String]
+    }
+
+    @State private var spans: [Row] = []
+    @State private var modes: [Row] = []
+    @State private var latest: [Row] = []
+    private let refresh = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            MSSection(title: "Dịch tin nhắn") { table(["", "Số tin", "Token", "Ước tính"], spans) }
+            if !modes.isEmpty {
+                MSSection(title: "Tháng này, theo mô hình") { table(["Mô hình", "Số tin", "Token", "Ước tính"], modes) }
+            }
+            if !latest.isEmpty {
+                MSSection(title: "Các lần dịch gần nhất") { table(["Lúc", "Mô hình", "Token", "Ước tính"], latest) }
+            }
+            Text("Tính theo giá OpenAI công bố, 1 USD = \(UsageReport.number(Int(MacMode.dongPerDollar))) đ. Chưa gồm Hội thoại. Chỉ đếm số, không lưu nội dung tin.")
+                .font(.system(size: 12))
+                .foregroundColor(MS.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear(perform: load)
+        .onReceive(refresh) { _ in load() }
+    }
+
+    private func table(_ header: [String], _ rows: [Row]) -> some View {
+        VStack(spacing: 10) {
+            line(header, head: true)
+            ForEach(rows) { row in
+                MSDivider()
+                line(row.cells, head: false)
+            }
+        }
+    }
+
+    private func line(_ cells: [String], head: Bool) -> some View {
+        HStack(spacing: 12) {
+            ForEach(cells.indices, id: \.self) { index in
+                Text(cells[index])
+                    .font(.system(size: head ? 12 : 13, weight: head ? .semibold : .regular).monospacedDigit())
+                    .foregroundColor(head ? MS.muted : MS.ink)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: index == 0 ? .leading : .trailing)
+            }
+        }
+    }
+
+    private func load() {
+        func cells(_ name: String, _ line: UsageReport.Line) -> [String] {
+            [name, UsageReport.number(line.messages), UsageReport.number(line.tokens), UsageReport.dong(line.dollars)]
+        }
+        spans = UsageReport.Span.allCases.map { Row(id: $0.title, cells: cells($0.title, UsageReport.total($0))) }
+        modes = UsageReport.lines(.month).sorted { $0.value.dollars > $1.value.dollars }
+            .map { Row(id: $0.key.rawValue, cells: cells($0.key.label, $0.value)) }
+        let format = DateFormatter()
+        format.dateFormat = "HH:mm dd/MM"
+        latest = UsageReport.latest().enumerated().map { (index, entry) -> Row in
+            let model: String = MacMode(rawValue: entry.mode)?.label ?? entry.mode
+            var used: [String] = ["không rõ", "không rõ"]
+            if let tokens = entry.tokens { used = [UsageReport.number(tokens), UsageReport.dong(entry.dollars)] }
+            return Row(id: "\(index)", cells: [format.string(from: entry.date), model] + used)
         }
     }
 }

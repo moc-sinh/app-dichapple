@@ -255,8 +255,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     /// Cửa sổ dịch…: the main window on the message tab shown last (Hội thoại, if listening, listens on).
-    func showTranslator() {
-        mainWindow.choose(mainWindow.messageTab)
+    func showTranslator(_ tab: MainTab? = nil) {
+        mainWindow.choose(tab ?? mainWindow.messageTab)
         showMain()
     }
 

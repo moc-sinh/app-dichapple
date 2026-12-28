@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Đọc tin đến and Soạn tin đi: a message typed or pasted, translated either way, for apps the shortcuts cannot reach.
@@ -7,15 +8,12 @@ final class TranslatorModel: ObservableObject {
     @Published var source = ""
     @Published var targetCode = SharedStore.targetCode
     @Published var result = ""
-    @Published var meaning: String?
-    /// A back-translation is asked for with this translation: its column is shown from the start.
-    @Published var expectsMeaning = false
     /// The language of the translation shown, as "Tiếng Trung".
     @Published var targetName = ""
     @Published var note: String?
     /// An amount that is on one side only.
     @Published var warning: String?
-    /// The model and the estimated cost, or that nothing was sent.
+    /// The model whose translation is shown. (What it used is in Cài đặt → Báo cáo.)
     @Published var status = ""
     @Published var busy = false
     @Published var error = ""
@@ -31,9 +29,8 @@ final class TranslatorModel: ObservableObject {
 
     struct Version: Equatable {
         let text: String
-        let meaning: String?
         let note: String?
-        let cost: String
+        let origin: String
     }
 
     struct Request {
@@ -41,12 +38,10 @@ final class TranslatorModel: ObservableObject {
         let outgoing: Bool
         let target: Language
         let context: [ChatLine]
-        let checkMeaning: Bool
     }
 
     /// How a request is answered (OpenAI; a stand-in in the self-check).
-    typealias Send = (_ request: Request, _ mode: MacMode, _ progress: @escaping Translator.Progress,
-                      _ meaning: @escaping Translator.MeaningProgress) async throws -> Translation
+    typealias Send = (_ request: Request, _ mode: MacMode, _ progress: @escaping Translator.Progress) async throws -> Translation
     private let send: Send?
 
     init(send: Send? = nil) { self.send = send }
@@ -65,12 +60,26 @@ final class TranslatorModel: ObservableObject {
     private func clearResult() {
         error = ""
         result = ""
-        meaning = nil
-        expectsMeaning = false
         note = nil
         warning = nil
         status = ""
         copied = false
+    }
+
+    /// The words in the box changed. Not what `paste` put there: that is being translated.
+    func edited() {
+        if source.trimmingCharacters(in: .whitespacesAndNewlines) != request?.text { cancel() }
+    }
+
+    /// Dán và dịch: the message copied in the chat app, for one the shortcuts cannot read.
+    func paste(_ copied: String? = NSPasteboard.general.string(forType: .string)) {
+        guard let copied, !copied.isBlank else {
+            cancel()
+            error = "Chưa chép chữ nào. Chép tin trong app chat rồi bấm lại Dán và dịch."
+            return
+        }
+        source = copied
+        run()
     }
 
     func run() {
@@ -82,15 +91,14 @@ final class TranslatorModel: ObservableObject {
         }
         let context = SharedStore.context()
         let target = outgoing ? Language.textTarget(code: targetCode, context: context) : Language.vietnamese
-        let first = Request(text: text, outgoing: outgoing, target: target, context: context,
-                            checkMeaning: outgoing && SharedStore.checkMeaning && target.code != Language.vietnamese.code)
+        let first = Request(text: text, outgoing: outgoing, target: target, context: context)
         guard let sender = self.sender() else { return }
         cancel()
         request = first
         let mode = MacMode.current()
         if !first.outgoing, let cached = SharedStore.cachedIncoming(text) {
             targetName = MacInfo.title(target.name)
-            show(Version(text: cached, meaning: nil, note: nil, cost: "Đã dịch tin này trước đó · không gửi thêm."), of: mode)
+            show(Version(text: cached, note: nil, origin: "Đã dịch trước đó"), of: mode)
             SharedStore.remember(ChatLine(side: .partner, text: text, date: Date()))
             return
         }
@@ -111,7 +119,6 @@ final class TranslatorModel: ObservableObject {
         if let version = versions[mode] {
             clearResult()
             show(version, of: mode)
-            status = "\(mode.label) · bản đã có, không gửi thêm."
             return
         }
         guard let sender = self.sender() else { return }
@@ -123,11 +130,9 @@ final class TranslatorModel: ObservableObject {
         versions[mode] = version
         shown = mode
         result = version.text
-        meaning = version.meaning
-        expectsMeaning = request.checkMeaning
         note = version.note
         warning = MacStore.numberWarning(source: request.text, translation: version.text)
-        status = version.cost
+        status = version.origin
     }
 
     /// Who answers, or nil after saying what is missing (the owner's approval, the key).
@@ -144,10 +149,11 @@ final class TranslatorModel: ObservableObject {
                 : "Chưa có OpenAI API key. Mở Cài đặt → Kết nối AI để dán key."
             return nil
         }
-        return { request, mode, progress, meaning in
-            try await Translator(apiKey: key, engine: mode.engine)
-                .translate(request.text, to: request.target, context: request.context, checkMeaning: request.checkMeaning,
-                           progress: progress, meaningProgress: meaning)
+        return { request, mode, progress in
+            let translation = try await Translator(apiKey: key, engine: mode.engine)
+                .translate(request.text, to: request.target, context: request.context, progress: progress)
+            await MainActor.run { UsageReport.add(mode, translation.usage) }
+            return translation
         }
     }
 
@@ -158,7 +164,6 @@ final class TranslatorModel: ObservableObject {
         // What So sánh goes back to if this model does not answer.
         let previous = shown
         clearResult()
-        expectsMeaning = request.checkMeaning
         targetName = MacInfo.title(request.target.name)
         status = "Đang dịch · \(mode.label)"
         busy = true
@@ -166,14 +171,11 @@ final class TranslatorModel: ObservableObject {
             do {
                 let translation = try await send(request, mode, { partial, _ in
                     Task { @MainActor in self.partial(partial, id) }
-                }, { meaning in
-                    Task { @MainActor in self.partialMeaning(meaning, id) }
                 })
                 guard id == self.job else { return }
                 self.busy = false
                 done(translation)
-                self.show(Version(text: translation.text, meaning: translation.meaning.flatMap { $0.isBlank ? nil : $0 },
-                                  note: translation.note, cost: mode.costText(translation.usage)), of: mode)
+                self.show(Version(text: translation.text, note: translation.note, origin: mode.label), of: mode)
             } catch {
                 guard id == self.job, !(error is CancellationError) else { return }
                 self.busy = false
@@ -187,12 +189,6 @@ final class TranslatorModel: ObservableObject {
     private func partial(_ text: String, _ id: UUID) {
         guard id == job, busy else { return }
         result = text
-    }
-
-    /// The back-translation as it is written, beside the translation.
-    private func partialMeaning(_ text: String, _ id: UUID) {
-        guard id == job, busy else { return }
-        meaning = text
     }
 
     func copy() {
@@ -234,6 +230,10 @@ struct TranslatorPane: View {
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(model.busy || model.source.isBlank)
                 Text("⌘↩").font(.system(size: 12)).foregroundColor(MS.muted)
+                Button("Dán và dịch") { model.paste() }
+                    .buttonStyle(MSButtonStyle(kind: .secondary))
+                    .disabled(model.busy)
+                    .help("Lấy tin vừa chép trong app chat và dịch luôn, thay cho chữ đang có trong ô.")
                 if model.busy { ProgressView().controlSize(.small) }
                 Spacer()
             }
@@ -242,35 +242,8 @@ struct TranslatorPane: View {
             }
             if !model.result.isEmpty {
                 MSCard {
-                    if model.expectsMeaning || model.meaning != nil {
-                        // The translation and what it says back in Vietnamese, side by side, line against line.
-                        HStack(alignment: .top, spacing: 14) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                MSLabel(text: model.targetName.isEmpty ? "Bản dịch" : "Bản dịch · \(model.targetName)")
-                                ScrollView { translation }.frame(minHeight: 40, maxHeight: 220)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                            VStack(alignment: .leading, spacing: 6) {
-                                MSLabel(text: "Dịch ngược · Tiếng Việt", color: MS.brandInk)
-                                ScrollView {
-                                    Text(meaningShown)
-                                        .font(.system(size: 14))
-                                        .foregroundColor((model.meaning ?? "").isEmpty ? MS.muted : MS.ink2)
-                                        .lineSpacing(3)
-                                        .textSelection(.enabled)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .frame(minHeight: 40, maxHeight: 220)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                            .background(RoundedRectangle(cornerRadius: MS.radiusMD, style: .continuous).fill(MS.surface2))
-                        }
-                    } else {
-                        MSLabel(text: model.outgoing || model.targetName.isEmpty ? "Bản dịch" : "Bản dịch · \(model.targetName)")
-                        ScrollView { translation }.frame(minHeight: 40, maxHeight: 220)
-                    }
+                    MSLabel(text: model.targetName.isEmpty ? "Bản dịch" : "Bản dịch · \(model.targetName)")
+                    ScrollView { translation }.frame(minHeight: 40, maxHeight: 220)
                     if let warning = model.warning, !warning.isEmpty {
                         MSNote(text: warning, tone: .problem)
                     }
@@ -300,7 +273,7 @@ struct TranslatorPane: View {
         .padding(.top, 18)
         .padding(.bottom, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onChange(of: model.source) { _ in model.cancel() }
+        .onChange(of: model.source) { _ in model.edited() }
         .onChange(of: model.outgoing) { _ in model.cancel() }
         .onChange(of: model.targetCode) { _ in model.cancel() }
     }
@@ -317,11 +290,5 @@ struct TranslatorPane: View {
     private func compareTitle(_ mode: MacMode) -> String {
         if mode == model.shown { return "✓ \(mode.label)" }
         return (model.versions[mode] == nil ? "Dịch mới · " : "Xem · ") + mode.label
-    }
-
-    /// The back-translation, or what is known of it: still being written, or lost with the connection.
-    private var meaningShown: String {
-        if let meaning = model.meaning, !meaning.isEmpty { return meaning }
-        return model.busy ? "Đang dịch ngược…" : "Chưa dịch ngược được lần này."
     }
 }

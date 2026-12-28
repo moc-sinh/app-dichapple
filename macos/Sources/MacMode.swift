@@ -56,20 +56,4 @@ enum MacMode: String, CaseIterable {
         let fresh = max(0, usage.input - usage.cachedInput)
         return (Double(fresh) * price.input + Double(usage.cachedInput) * price.cached + Double(usage.output) * price.output) / 1_000_000
     }
-
-    /// "Sol 6.2 Medium · 1.234 token · ước tính 45,6 đ"; only the name when OpenAI did not say what was used.
-    func costText(_ usage: TokenUsage?) -> String {
-        guard let usage else { return label }
-        let format = NumberFormatter()
-        format.numberStyle = .decimal
-        format.groupingSeparator = "."
-        format.decimalSeparator = ","
-        format.usesGroupingSeparator = true
-        format.maximumFractionDigits = 0
-        let tokens = format.string(from: NSNumber(value: usage.input + usage.output)) ?? "\(usage.input + usage.output)"
-        format.minimumFractionDigits = 1
-        format.maximumFractionDigits = 1
-        let dong = format.string(from: NSNumber(value: dollars(usage) * Self.dongPerDollar)) ?? "?"
-        return "\(label) · \(tokens) token · ước tính \(dong) đ"
-    }
 }

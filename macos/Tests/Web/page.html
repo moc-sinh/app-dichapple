@@ -28,8 +28,10 @@ Giá 2.500 USD một tấn.</textarea>
 <script src="editor.js"></script>
 <script>
   // The window's title says what the page holds, for the check to read without the way the app reads it:
-  // ⟦part|Enter keys heard|text of the box⟧, line breaks as ⏎.
+  // ⟦part#page@box with the focus|Enter keys heard|text of the boxes⟧, line breaks as ⏎.
   let part = new URLSearchParams(location.search).get("part") || location.hash.slice(1) || "message";
+  const page = new URLSearchParams(location.search).get("n");
+  let ready = false;
   let enters = 0;
   const boxes = ["input", "textarea", "empty", "edit", "plainedit", "messenger", "password"];
   function held(node) {
@@ -37,8 +39,9 @@ Giá 2.500 USD một tấn.</textarea>
     return [...node.children].map(line => line.innerText.replace(/\n$/, "")).join("\n") || node.innerText;
   }
   function say() {
+    if (!ready) return;
     const all = boxes.map(name => name + "=" + (name === "password" ? document.getElementById(name).value.length : held(document.getElementById(name))));
-    document.title = "⟦" + part + "|" + enters + "|" + all.join("¦").replace(/\n/g, "⏎") + "⟧";
+    document.title = "⟦" + part + "#" + page + "@" + (document.activeElement ? document.activeElement.id : "") + "|" + enters + "|" + all.join("¦").replace(/\n/g, "⏎") + "⟧";
   }
   function apply() {
     const node = document.getElementById(part);
@@ -60,17 +63,16 @@ Giá 2.500 USD một tấn.</textarea>
         node.setSelectionRange(node.value.length, node.value.length);
       }
     }
+    ready = true;
     say();
   }
+  addEventListener("focusin", say);
   addEventListener("keydown", event => { if (event.key === "Enter") { enters++; say(); } });
   addEventListener("input", say);
   // An editor that takes a paste itself says nothing of it with "input".
   new MutationObserver(say).observe(document.getElementById("messenger"), { childList: true, characterData: true, subtree: true });
   addEventListener("load", () => setTimeout(apply, 300));
   addEventListener("hashchange", () => { part = location.hash.slice(1) || part; apply(); });
-  // ?then=other&after=ms: the focus goes to another box while the translation is being made.
-  const query = new URLSearchParams(location.search);
-  if (query.get("then")) setTimeout(() => { document.getElementById(query.get("then")).focus(); }, Number(query.get("after") || 1500));
 </script>
 </body>
 </html>
