@@ -22,7 +22,31 @@ permissions:
   contents: write
 
 jobs:
+  # What Chrome, Edge, Firefox and Safari show another app of a page (sample text only), measured on a real Mac:
+  # runs only for a commit that says [probe], which then skips the build.
+  probe:
+    if: contains(github.event.head_commit.message, '[probe]')
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the probe
+        run: swiftc -O macos/Tests/Web/probe.swift -o probe
+      - name: Chrome
+        if: always()
+        run: ./probe macos/Tests/Web/page.html Chrome
+      - name: Edge
+        if: always()
+        run: ./probe macos/Tests/Web/page.html Edge
+      - name: Firefox
+        if: always()
+        run: ./probe macos/Tests/Web/page.html Firefox
+      - name: Safari
+        if: always()
+        run: ./probe macos/Tests/Web/page.html Safari
+
   build:
+    if: ${{ !contains(github.event.head_commit.message, '[probe]') }}
     # An Intel Mac, as for the iPhone build (GitHub's Apple-silicon Macs were short). It builds for both kinds.
     runs-on: macos-15-intel
     timeout-minutes: 40
