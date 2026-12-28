@@ -343,19 +343,7 @@ enum Screens {
         long.canCopy = true
         shoot(overChat(long), "popup-11-long", in: folder, width: long.width)
 
-        photograph(outgoing, "real-1-light", in: folder)
-        photograph(outgoing, "real-2-light-over-dark-chat", in: folder, darkChat: true)
-        photograph(outgoing, "real-3-dark", in: folder, darkChat: true, dark: true)
-        photograph(incoming, "real-4-dark-over-light-chat", in: folder, dark: true)
-        photograph(long, "real-5-long", in: folder)
-        photograph(tagged, "real-6-name-tag", in: folder)
-        let materials: [(String, NSVisualEffectView.Material)] = [("under-window", .underWindowBackground), ("full-screen", .fullScreenUI), ("hud", .hudWindow)]
-        for (name, material) in materials {
-            PopupBlur.material = material
-            photograph(outgoing, "real-7-\(name)", in: folder)
-            photograph(outgoing, "real-7-\(name)-over-dark-chat", in: folder, darkChat: true)
-        }
-        PopupBlur.material = .popover
+        photographs(of: [outgoing, incoming, long, tagged], in: folder)
 
         // Báo cáo with something to report; what was there is put back.
         let kept = [UsageReport.key, UsageReport.latestKey].map { ($0, SharedStore.defaults.data(forKey: $0)) }
@@ -457,6 +445,41 @@ enum Screens {
         PopupView(model: model).background(MockChat(dark: darkChat).blur(radius: 14).clipped())
     }
 
+    /// `MSTrans --look <folder>`: only these.
+    static func look(in folder: String) -> Never {
+        NSApplication.shared.finishLaunching()
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let outgoing = PopupModel()
+        outgoing.heading = "Tin của bạn → Tiếng Trung"
+        outgoing.original = "Sếp ơi, chiều nay trước 4 giờ bên em gửi anh bảng báo giá đã cập nhật nhé."
+        outgoing.text = "老板，我们今天下午4点前把更新后的报价单发给您。FOB价格保持12.5美元/公斤，最小订单2个集装箱。"
+        outgoing.canCopy = true
+        outgoing.canUndo = true
+        print("transparency reduced: \(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)")
+        let materials: [(String, NSVisualEffectView.Material)] = [("popover", .popover), ("menu", .menu), ("hud", .hudWindow), ("fullscreen", .fullScreenUI), ("under", .underWindowBackground), ("sidebar", .sidebar)]
+        for (name, material) in materials {
+            PopupBlur.material = material
+            for sheet in [1.0, 0.55] {
+                PopupBlur.sheet = sheet
+                let part = "\(name)-\(Int(sheet * 100))"
+                photograph(outgoing, "\(part)-a", in: folder)
+                photograph(outgoing, "\(part)-b", in: folder, darkChat: true)
+                photograph(outgoing, "\(part)-c", in: folder, darkChat: true, dark: true)
+                photograph(outgoing, "\(part)-d", in: folder, dark: true)
+            }
+        }
+        exit(0)
+    }
+
+    private static func photographs(of models: [PopupModel], in folder: String) {
+        for (index, model) in models.enumerated() {
+            photograph(model, "real-\(index + 1)", in: folder)
+            photograph(model, "real-\(index + 1)-dark", in: folder, darkChat: true, dark: true)
+        }
+        photograph(models[0], "real-1-over-dark-chat", in: folder, darkChat: true)
+        photograph(models[0], "real-1-dark-over-light-chat", in: folder, dark: true)
+    }
+
     /// The popup on the screen, over a chat's window, taken with macOS's own screenshot: its blur is macOS's.
     private static func photograph(_ model: PopupModel, _ name: String, in folder: String, darkChat: Bool = false, dark: Bool = false) {
         func window<Content: View>(_ view: Content, _ size: NSSize?) -> NSWindow {
@@ -470,7 +493,7 @@ enum Screens {
             window.hasShadow = false
             window.contentView = hosting
             hosting.layoutSubtreeIfNeeded()
-            if size == nil { window.setContentSize(hosting.fittingSize) }
+            window.setContentSize(size ?? hosting.fittingSize)
             return window
         }
         guard let screen = NSScreen.main else { return }

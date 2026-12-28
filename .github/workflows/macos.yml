@@ -299,6 +299,39 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
 
+  # The popup's transparency: GitHub's Macs come with macOS's effects turned off.
+  look:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - name: Take the packed app from the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release download "${{ needs.build.outputs.tag }}" --dir zip
+          ditto -x -k "zip/${{ needs.build.outputs.zip }}" app
+      - name: Photograph the popup over a chat
+        run: |
+          defaults write com.apple.universalaccess reduceTransparency -bool false || true
+          defaults read com.apple.universalaccess reduceTransparency || true
+          killall cfprefsd universalaccessd Dock SystemUIServer || true
+          sleep 3
+          app/*/MSTrans.app/Contents/MacOS/MSTrans --look "$PWD/look" &
+          PID=$!
+          ( sleep 150; kill -9 $PID 2>/dev/null ) &
+          wait $PID
+      - uses: actions/upload-artifact@v4
+        with:
+          name: look-${{ matrix.os }}
+          path: look
+          retention-days: 7
+
   # The draft says so once every test passed.
   passed:
     needs: [tests, build, web]

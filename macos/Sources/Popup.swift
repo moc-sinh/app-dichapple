@@ -141,6 +141,7 @@ struct PopupView: View {
         .background(
             RoundedRectangle(cornerRadius: PopupView.corner, style: .continuous)
                 .fill(LinearGradient(colors: [MS.popupTop, MS.popupBottom], startPoint: .top, endPoint: .bottom))
+                .opacity(PopupBlur.sheet)
         )
         .background(PopupBlur())
         .overlay(
@@ -184,6 +185,8 @@ struct PopupView: View {
 /// The chat behind the popup, blurred: its words and the popup's do not mix.
 struct PopupBlur: NSViewRepresentable {
     static var material = NSVisualEffectView.Material.popover
+    /// How much of the rose sheet lies over the blur. (Changed only for `Screens`'s pictures.)
+    static var sheet = 1.0
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()

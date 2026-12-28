@@ -23,6 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if arguments.contains("--self-check") { SelfCheck.runAndExit() }
         if WebCheck.arguments != nil { WebCheck.prepare() }
         let app = NSApplication.shared
+        if let index = arguments.firstIndex(of: "--look"), index + 1 < arguments.count {
+            app.setActivationPolicy(.accessory)
+            Screens.look(in: arguments[index + 1])
+        }
         if let index = arguments.firstIndex(of: "--screens"), index + 1 < arguments.count {
             app.setActivationPolicy(.accessory)
             Screens.capture(to: arguments[index + 1])
