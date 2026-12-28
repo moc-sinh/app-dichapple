@@ -79,19 +79,10 @@ enum MacStore {
         static let autoReplace = "macAutoReplace"
         static let launchedBefore = "macLaunchedBefore"
         static let numberCheck = "macNumberCheck"
-        static let slowToTell = "macSlowToTell"
     }
 
     /// Soạn tin puts the translation in the chat box by itself (never sends it).
     static var autoReplace: Bool { SharedStore.defaults.object(forKey: Key.autoReplace) as? Bool ?? true }
-
-    /// Apps (browsers) that said which box is being written in only after being asked, met by Soạn tin: asked again as
-    /// soon as they come to the front, so the next press finds the answer ready. The others are left alone.
-    static func isSlowToTell(_ bundle: String) -> Bool { SharedStore.defaults.stringArray(forKey: Key.slowToTell)?.contains(bundle) ?? false }
-    static func rememberSlowToTell(_ bundle: String) {
-        let known = SharedStore.defaults.stringArray(forKey: Key.slowToTell) ?? []
-        if !known.contains(bundle) { SharedStore.defaults.set(Array((known + [bundle]).suffix(20)), forKey: Key.slowToTell) }
-    }
 
     /// Warns when an amount in the message is not in its translation (`NumberCheck`).
     static var numberCheck: Bool { SharedStore.defaults.object(forKey: Key.numberCheck) as? Bool ?? true }

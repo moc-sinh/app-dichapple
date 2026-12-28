@@ -58,11 +58,6 @@ enum ChatBox {
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(element, 0.5)
         AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        // Firefox knows the box being written in only if it was asked before the user went into it.
-        if let bundle = app.bundleIdentifier, MacStore.isSlowToTell(bundle) {
-            _ = string(element, kAXRoleAttribute)
-            _ = focusedElement(pid: app.processIdentifier).flatMap { string($0, kAXRoleAttribute) }
-        }
     }
 
     // MARK: Reading
@@ -111,7 +106,7 @@ enum ChatBox {
     private static func focusedBox(pid: pid_t, isCurrent: () -> Bool) async -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.8)
-        // What makes Chrome, Edge and Cốc Cốc start (Chromium's chrome_browser_application_mac.mm).
+        // What makes Chrome start (Chromium's chrome_browser_application_mac.mm).
         _ = string(app, kAXRoleAttribute)
         var element = focusedElement(pid: pid)
         let deadline = Date().addingTimeInterval(1.5)
@@ -125,7 +120,6 @@ enum ChatBox {
             if settled >= 5 { return element }
             // Not a browser: what it says at first is what it is.
             if !["none", "AXWebArea", kAXWindowRole, kAXGroupRole, kAXScrollAreaRole, kAXUnknownRole].contains(role) { return element }
-            if let bundle = frontApp()?.bundleIdentifier { MacStore.rememberSlowToTell(bundle) }
             if let window = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(window) == AXUIElementGetTypeID() {
                 var budget = 120
                 ask(window as! AXUIElement, depth: 12, budget: &budget)

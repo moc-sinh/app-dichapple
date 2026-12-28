@@ -2,8 +2,8 @@ name: macOS
 
 # Every push that touches the Mac app or the translating core it shares with the iPhone, on Macs side by side: the
 # core's tests; MSTrans.app for both Apple-silicon and Intel Macs, the app's own self-check (no OpenAI request, no
-# request to the owner's server) and pictures of its windows (sample text only); then that very app used in Chrome,
-# Edge, Firefox and Safari. The zip and its SHA-256 are in a DRAFT release: not public, only people with write access
+# request to the owner's server) and pictures of its windows (sample text only); then that very app used in Chrome
+# and Safari. The zip and its SHA-256 are in a DRAFT release: not public, only people with write access
 # to the repository see it. Nothing is published for everyone from here until the owner says so.
 on:
   push:
@@ -257,7 +257,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browser: [Google Chrome, Microsoft Edge, Firefox, Safari]
+        browser: [Google Chrome, Safari]
     runs-on: macos-15-intel
     timeout-minutes: 8
     steps:

@@ -40,8 +40,8 @@ mở ứng dụng Terminal, dán dòng dưới đây rồi bấm Return, sau đ�
 Dùng hằng ngày
 --------------
 - Đọc tin: phím Control + Option + D (trên menu ghi là ⌃⌥D).
-  Bôi đen tin của đối tác trong Zalo, WhatsApp, WeChat, hoặc trên trang web (Chrome, Edge,
-  Cốc Cốc, Safari, Firefox) rồi bấm phím
+  Bôi đen tin của đối tác trong Zalo, WhatsApp, WeChat, hoặc trên trang web (Chrome, Safari)
+  rồi bấm phím
   -> hiện bản dịch tiếng Việt ngay cạnh con trỏ chuột.
 - Soạn tin: phím Control + Option + S (⌃⌥S).
   Gõ tiếng Việt trong ô chat (con trỏ vẫn ở trong ô) rồi bấm phím

@@ -112,22 +112,12 @@ enum WebCheck {
         let url = "\(address)?part=\(part)&n=\(opened)\(query)"
         let profile = NSTemporaryDirectory() + "web-check-\(browser.filter(\.isLetter))"
         var arguments = ["-a", browser, url]
-        if launch, browser == "Firefox" {
-            try? FileManager.default.createDirectory(atPath: profile, withIntermediateDirectories: true)
-            try? """
-            user_pref("browser.aboutwelcome.enabled", false);
-            user_pref("datareporting.policy.dataSubmissionEnabled", false);
-            user_pref("browser.shell.checkDefaultBrowser", false);
-            user_pref("termsofuse.bypassNotification", true);
-            user_pref("browser.startup.homepage_override.mstone", "ignore");
-            """.write(toFile: profile + "/user.js", atomically: true, encoding: .utf8)
-            arguments = ["-profile", profile, url]
-        } else if launch, browser != "Safari" {
+        if launch, browser != "Safari" {
             // A clean profile, and no question about the Mac's Keychain.
             arguments = ["--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--user-data-dir=\(profile)", url]
         }
         let open = Process()
-        let program = "/Applications/\(browser).app/Contents/MacOS/\(browser.lowercased() == "firefox" ? "firefox" : browser)"
+        let program = "/Applications/\(browser).app/Contents/MacOS/\(browser)"
         open.executableURL = URL(fileURLWithPath: launch && browser != "Safari" ? program : "/usr/bin/open")
         open.arguments = arguments
         open.standardOutput = FileHandle.nullDevice
