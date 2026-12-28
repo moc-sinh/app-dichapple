@@ -318,7 +318,10 @@ enum ChatBox {
         for _ in 0..<40 {
             try? await Task.sleep(nanoseconds: 25_000_000)
             guard pasteboard.changeCount != before else {
-                guard current() else { return nil }
+                guard current() else {
+                    giveBackLater(saved, before)
+                    return nil
+                }
                 continue
             }
             // Some apps write in several steps: what is there once it stays the same.
@@ -334,6 +337,17 @@ enum ChatBox {
         }
         note("⌘C copied nothing")
         return nil
+    }
+
+    /// ⌘C was pressed and the user moved on before it answered: what still comes in a moment is not theirs. Not after a
+    /// ⌘C that found nothing: the user may then copy by hand, and that copy is theirs.
+    private static func giveBackLater(_ saved: PasteboardSnapshot, _ before: Int) {
+        Task { @MainActor in
+            for _ in 0..<12 {
+                try? await Task.sleep(nanoseconds: 25_000_000)
+                if NSPasteboard.general.changeCount != before { return saved.restore() }
+            }
+        }
     }
 
     private static func focusedWindow(pid: pid_t) -> AXUIElement? {

@@ -22,13 +22,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let arguments = CommandLine.arguments
         if arguments.contains("--self-check") { SelfCheck.runAndExit() }
         if WebCheck.arguments != nil { WebCheck.prepare() }
-        // From here on the keys are kept encrypted (the self-check above and the pictures use none of the user's).
-        if !arguments.contains("--screens"), WebCheck.arguments == nil { SharedStore.vault = MacVault.shared }
         let app = NSApplication.shared
         if let index = arguments.firstIndex(of: "--screens"), index + 1 < arguments.count {
             app.setActivationPolicy(.accessory)
             Screens.capture(to: arguments[index + 1])
         }
+        // From here on the keys are kept encrypted (the checks and the pictures use none of the user's).
+        if WebCheck.arguments == nil { SharedStore.vault = MacVault.shared }
         let delegate = AppDelegate()
         shared = delegate
         app.delegate = delegate

@@ -8,9 +8,10 @@ import Carbon.HIToolbox
 /// page writes itself, so the app's own reading is not what proves it.
 @MainActor
 enum WebCheck {
+    /// Only on GitHub's machines (they set CI): it changes the settings of whoever runs it.
     static var arguments: (address: String, browser: String)? {
         let all = CommandLine.arguments
-        guard let index = all.firstIndex(of: "--web-check"), index + 2 < all.count else { return nil }
+        guard ProcessInfo.processInfo.environment["CI"] == "true", let index = all.firstIndex(of: "--web-check"), index + 2 < all.count else { return nil }
         return (all[index + 1], all[index + 2])
     }
 
@@ -43,7 +44,7 @@ enum WebCheck {
         (address, browser) = arguments
         setvbuf(stdout, nil, _IONBF, 0)
         SharedStore.targetCode = "en"
-        SharedStore.checkMeaning = false
+        SharedStore.defaults.set(false, forKey: SharedStore.Key.checkMeaning)
         SharedStore.clearIncomingCache()
         print("== \(browser), MSTrans \(MacInfo.version), trusted=\(AXIsProcessTrusted())")
         let popup = Translate.shared.popup.model

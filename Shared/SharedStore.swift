@@ -22,6 +22,7 @@ struct ChatLine: Codable, Equatable {
 /// Keeps secrets encrypted in the preferences.
 protocol SecretVault: AnyObject {
     var locked: Bool { get }
+    func holds(_ name: String, in store: UserDefaults) -> Bool
     func read(_ name: String, from store: UserDefaults) -> String?
     func write(_ value: String?, for name: String, in store: UserDefaults) -> Bool
 }
@@ -77,12 +78,22 @@ enum SharedStore {
     static var vault: SecretVault?
     #endif
 
-    /// The keys are there but cannot be read now (macOS was not allowed to open them): never replace them.
+    /// Some key is there but cannot be read now (macOS was not allowed to open it).
     static var secretsLocked: Bool {
         #if os(iOS)
         return false
         #else
         return vault?.locked ?? false
+        #endif
+    }
+
+    /// This one is there but cannot be read now: never replace it.
+    static func isUnreadable(_ name: String, in store: UserDefaults = defaults) -> Bool {
+        #if os(iOS)
+        return false
+        #else
+        guard let vault, vault.holds(name, in: store) else { return false }
+        return vault.read(name, from: store) == nil
         #endif
     }
 

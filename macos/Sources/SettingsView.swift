@@ -57,6 +57,7 @@ struct SettingsView: View {
     @AppStorage(MacStore.Key.autoReplace, store: SharedStore.defaults) private var autoReplace = true
     @AppStorage(MacStore.Key.numberCheck, store: SharedStore.defaults) private var numberCheck = true
 
+    @State private var givingUp = false
     @State private var keyText = ""
     @State private var keyNote = ""
     @State private var keyState = KeyState.current
@@ -207,6 +208,43 @@ struct SettingsView: View {
         }
     }
 
+    /// What was saved cannot be opened: asked again, or given up when its master key is gone.
+    private func locked(_ trouble: MacVault.Trouble) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            MSNote(text: trouble == .refused
+                ? "macOS chưa cho MSTrans mở key đã lưu. Bấm Mở lại key, nhập mật khẩu máy Mac rồi chọn Luôn cho phép."
+                : "Key đã lưu không mở được nữa, thường do Keychain của máy Mac này đã bị đặt lại. Thử mở lại; nếu vẫn không được thì bỏ key cũ, dán lại key và xin lại quyền dùng.",
+                tone: .problem)
+            HStack(spacing: 8) {
+                Button("Mở lại key") {
+                    AppDelegate.shared?.unlockKeys()
+                    readKeys()
+                }
+                .buttonStyle(MSButtonStyle(kind: .primary, height: 28))
+                if trouble == .lost {
+                    Button("Bỏ key cũ…") { givingUp = true }
+                        .buttonStyle(MSButtonStyle(kind: .danger, height: 28))
+                        .alert("Bỏ các key không mở được?", isPresented: $givingUp) {
+                            Button("Bỏ key cũ", role: .destructive) {
+                                MacVault.shared.forget(in: SharedStore.defaults)
+                                readKeys()
+                                AppDelegate.shared?.refreshAccess()
+                            }
+                            Button("Thôi", role: .cancel) {}
+                        } message: {
+                            Text("Bạn sẽ phải dán lại key riêng và có thể phải xin lại quyền dùng MSTrans. Không lấy lại được.")
+                        }
+                }
+            }
+        }
+    }
+
+    private func readKeys() {
+        keyState = KeyState.current
+        sonioxKey = SharedStore.readSecret(SharedStore.Key.sonioxKey) ?? ""
+        googleKey = SharedStore.readSecret(SharedStore.Key.googleKey) ?? ""
+    }
+
     private var connection: some View {
         VStack(alignment: .leading, spacing: 22) {
             MSSection(title: "Mô hình dịch tin nhắn") {
@@ -226,15 +264,6 @@ struct SettingsView: View {
                     case .locked: MSChip(text: "Chưa mở được key đã lưu", tone: .problem)
                     }
                     Spacer()
-                    if keyState == .locked {
-                        Button("Mở lại key") {
-                            AppDelegate.shared?.unlockKeys()
-                            keyState = KeyState.current
-                            sonioxKey = SharedStore.readSecret(SharedStore.Key.sonioxKey) ?? ""
-                            googleKey = SharedStore.readSecret(SharedStore.Key.googleKey) ?? ""
-                        }
-                        .buttonStyle(MSButtonStyle(kind: .primary, height: 28))
-                    }
                     if keyState == .own {
                         Button("Xoá key của bạn") {
                             SharedStore.apiKey = nil
@@ -255,6 +284,7 @@ struct SettingsView: View {
                         .buttonStyle(MSButtonStyle(kind: .secondary))
                         .disabled(testing || keyState == .missing || keyState == .locked)
                 }
+                if let trouble = MacVault.shared.trouble { locked(trouble) }
                 hint(keyNote.isEmpty ? keyHint : keyNote)
                 if !testResult.isEmpty {
                     MSNote(text: testResult, tone: testFailed ? .problem : .fine)
@@ -268,7 +298,7 @@ struct SettingsView: View {
         case .own: return "Mã hoá trên máy Mac này, chỉ gửi tới OpenAI."
         case .owner: return "Chủ app cấp kèm quyền dùng, không hiển thị. Không cần dán key."
         case .missing: return "Lấy key ở platform.openai.com › API keys."
-        case .locked: return "Bấm Mở lại key. Khi macOS hỏi, nhập mật khẩu máy Mac rồi chọn Luôn cho phép."
+        case .locked: return "Key vẫn còn trên máy, chỉ là chưa mở được."
         }
     }
 
@@ -403,7 +433,7 @@ struct SettingsView: View {
                 }
             }
             MSSection(title: "Soniox") {
-                keyField("Key Soniox", text: $sonioxKey, owner: SharedStore.Key.ownerSonioxKey)
+                keyField("Key Soniox", text: $sonioxKey, name: SharedStore.Key.sonioxKey, owner: SharedStore.Key.ownerSonioxKey)
                     .onChange(of: sonioxKey) { value in
                         SharedStore.writeSecret(value, for: SharedStore.Key.sonioxKey)
                         sonioxCheck = nil
@@ -413,7 +443,7 @@ struct SettingsView: View {
                 link("Lấy key ở console.soniox.com", "https://console.soniox.com")
             }
             MSSection(title: "Giọng Google") {
-                keyField("Key Google Cloud", text: $googleKey, owner: SharedStore.Key.ownerGoogleKey)
+                keyField("Key Google Cloud", text: $googleKey, name: SharedStore.Key.googleKey, owner: SharedStore.Key.ownerGoogleKey)
                     .onChange(of: googleKey) { value in
                         SharedStore.writeSecret(value, for: SharedStore.Key.googleKey)
                         googleCheck = nil
@@ -429,9 +459,11 @@ struct SettingsView: View {
         }
     }
 
-    private func keyField(_ placeholder: String, text: Binding<String>, owner: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SecureField(placeholder, text: text).modifier(MSField())
+    private func keyField(_ placeholder: String, text: Binding<String>, name: String, owner: String) -> some View {
+        let unreadable = SharedStore.isUnreadable(name)
+        return VStack(alignment: .leading, spacing: 6) {
+            SecureField(placeholder, text: text).modifier(MSField()).disabled(unreadable)
+            if unreadable { MSChip(text: "Chưa mở được key đã lưu. Vào Kết nối AI, bấm Mở lại key.", tone: .problem) }
             if text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && SharedStore.ownerGave(owner) {
                 MSChip(text: "Đang dùng key do chủ app cấp", tone: .fine)
             }
@@ -575,6 +607,8 @@ struct ShortcutField: View {
     @State private var shortcut: Shortcut
     @State private var monitor: Any?
     @State private var note = ""
+    /// Ends the recording going on in another row: one press is for one shortcut.
+    @MainActor private static var stopOther: (() -> Void)?
 
     init(slot: HotKeys.Slot) {
         self.slot = slot
@@ -603,8 +637,10 @@ struct ShortcutField: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in stop() }
     }
 
-    private func listen() {
+    @MainActor private func listen() {
         note = ""
+        Self.stopOther?()
+        Self.stopOther = { stop() }
         HotKeys.shared.pause()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 53 { stop(); return nil } // Esc
@@ -619,10 +655,11 @@ struct ShortcutField: View {
         }
     }
 
-    private func stop() {
+    @MainActor private func stop() {
         guard let monitor else { return }
         NSEvent.removeMonitor(monitor)
         self.monitor = nil
+        Self.stopOther = nil
         HotKeys.shared.resume()
     }
 

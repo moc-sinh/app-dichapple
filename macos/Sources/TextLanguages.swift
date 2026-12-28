@@ -39,6 +39,16 @@ extension Language {
         Language(code: "ur", label: "اردو", name: "tiếng Urdu", englishName: "Urdu"),
     ]
 
+    /// The partner's language last seen in a written message. Hội thoại's own memory (`lastPartnerCode`) follows only for
+    /// the languages it knows: given another, it would speak Chinese.
+    static var lastTextCode: String {
+        get { SharedStore.defaults.string(forKey: "macLastTextCode") ?? SharedStore.lastPartnerCode }
+        set {
+            SharedStore.defaults.set(newValue, forKey: "macLastTextCode")
+            if named(newValue) != nil { SharedStore.lastPartnerCode = newValue }
+        }
+    }
+
     static func textNamed(_ code: String) -> Language? { forText.first { $0.code == code } }
 
     /// The one in this list for a language macOS recognized, which names two of them otherwise.
@@ -49,9 +59,9 @@ extension Language {
         guard code == autoCode else { return textNamed(code) ?? all[0] }
         if let detected = LanguageDetector.partnerLanguage(in: context) {
             guard let known = textKnown(detected) else { return detected }
-            SharedStore.lastPartnerCode = known.code
+            lastTextCode = known.code
             return known
         }
-        return textNamed(SharedStore.lastPartnerCode) ?? all[0]
+        return textNamed(lastTextCode) ?? all[0]
     }
 }

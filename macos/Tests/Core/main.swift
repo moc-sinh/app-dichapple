@@ -72,10 +72,15 @@ expect(Language.textTarget(code: "it", context: []).englishName == "Italian", "a
 expect(Language.textTarget(code: "xx", context: []).code == Language.all[0].code, "a code unknown: Chinese, as before")
 do {
     let last = SharedStore.lastPartnerCode
-    defer { SharedStore.lastPartnerCode = last }
+    defer {
+        SharedStore.lastPartnerCode = last
+        SharedStore.defaults.removeObject(forKey: "macLastTextCode")
+    }
+    Language.lastTextCode = "en"
     let italian = [ChatLine(side: .partner, text: "Buongiorno, quanto costa il trasporto fino al porto di Genova?", date: Date())]
     expect(Language.textTarget(code: Language.autoCode, context: italian).code == "it", "auto: an Italian partner")
     expect(Language.textTarget(code: Language.autoCode, context: []).code == "it", "auto: remembered")
+    expect(SharedStore.lastPartnerCode == "en", "Hội thoại, which has no Italian, keeps English")
     let norwegian = [ChatLine(side: .partner, text: "Hei, når kan dere levere varene til havnen i Bergen? Vi trenger dem før fredag.", date: Date())]
     expect(Language.textTarget(code: Language.autoCode, context: norwegian).code == "no", "auto: Norwegian by the name it has here")
 }
@@ -132,9 +137,21 @@ do {
     _ = next.read(name, from: store)
     expect(asked == 1, "macOS asks once, not at every read")
     expect(!next.write("other", for: name, in: store), "nothing is written over a key that cannot be read")
+    expect(!next.write("", for: name, in: store) && next.holds(name, in: store), "a box emptied while locked does not delete the key")
     allowed = true
     next.retry()
     expect(next.read(name, from: store) == "sk-fixture-new" && !next.locked, "allowed after all: the key is still there")
+
+    // 1.5.0 used again for a while wrote a plain key beside the encrypted one: the plain one is newer.
+    store.set("sk-fixture-newest", forKey: name)
+    expect(next.read(name, from: store) == "sk-fixture-newest" && store.object(forKey: name) == nil
+           && next.read(name, from: store) == "sk-fixture-newest", "a key written by an older version wins")
+
+    // The Keychain was reset: said so, nothing thrown away until the user says so.
+    let reset = MacVault { create in create ? .key(SymmetricKey(size: .bits256)) : .missing }
+    expect(reset.read(name, from: store) == nil && reset.trouble == .lost && reset.holds(name, in: store), "a master key gone: told, kept")
+    reset.forget(in: store)
+    expect(!reset.holds(name, in: store) && reset.trouble == nil, "given up when the user says so")
 
     // Refused before anything was ever encrypted: the plain key goes on working.
     let old = freshDefaults()
@@ -160,6 +177,15 @@ do {
     expect(calls == 0 && access.state == .approved, "locked: the server is not asked and the approval stays")
     expect(store.data(forKey: MacVault.sealedName(Access.Key.secret)) == before && store.string(forKey: Access.Key.device) == "fixture-device",
            "locked: this Mac's secret is not replaced")
+
+    // Refused, but this Mac's secret is still plain (from 1.5.0): the approval goes on being checked.
+    let old = freshDefaults()
+    old.set("fixture-secret", forKey: Access.Key.secret)
+    old.set("fixture-device", forKey: Access.Key.device)
+    old.set(Access.State.approved.rawValue, forKey: Access.Key.state)
+    let plain = Access(defaults: old, url: "https://example.invalid/exec", transport: { _ in calls += 1; return (Data(), 500) })
+    _ = await plain.refresh()
+    expect(calls == 1 && old.string(forKey: Access.Key.secret) == "fixture-secret", "refused with a plain secret: still asked")
     SharedStore.vault = nil
 }
 

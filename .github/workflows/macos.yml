@@ -15,50 +15,14 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # A measurement has a queue of its own: it neither waits for a build nor stops one.
-  group: macos-${{ github.ref }}${{ contains(github.event.head_commit.message, '[probe]') && github.sha || '' }}
+  group: macos-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: write
 
 jobs:
-  # What Chrome, Edge, Firefox and Safari show another app of a page (sample text only), measured on a real Mac:
-  # runs only for a commit that says [probe], which then skips the build.
-  probe:
-    if: contains(github.event.head_commit.message, '[probe]')
-    # One Mac for each browser, all at once.
-    strategy:
-      fail-fast: false
-      matrix:
-        browser: [Chrome, Edge, Firefox, Safari]
-    runs-on: macos-15-intel
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - name: Build the probe
-        run: swiftc macos/Tests/Web/probe.swift -o probe
-      - name: Measure ${{ matrix.browser }}
-        run: |
-          python3 macos/Tests/Web/serve.py 8765 > server.log 2>&1 &
-          xattr -l "/Applications/Google Chrome.app" /Applications/Firefox.app || true
-          ./probe http://127.0.0.1:8765/page.html ${{ matrix.browser }} &
-          PID=$!
-          ( sleep 25; screencapture -x early.png; sleep 95; screencapture -x late.png; kill -9 $PID 2>/dev/null ) &
-          GUARD=$!
-          wait $PID || true
-          kill $GUARD 2>/dev/null || true
-          grep -c GET server.log || true
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: probe-${{ matrix.browser }}
-          path: "*.png"
-          retention-days: 1
-          if-no-files-found: ignore
-
   tests:
-    if: ${{ !contains(github.event.head_commit.message, '[probe]') }}
     runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
@@ -110,7 +74,6 @@ jobs:
         run: ./mac-streaming-tests && ./desktop-performance
 
   build:
-    if: ${{ !contains(github.event.head_commit.message, '[probe]') }}
     # An Intel Mac, as for the iPhone build (GitHub's Apple-silicon Macs were short). It builds for both kinds.
     runs-on: macos-15-intel
     timeout-minutes: 40
@@ -133,8 +96,13 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install xcodegen
-          xcodegen generate
+          # XcodeGen's own release, checked by its digest: Homebrew builds it from source on Intel (ten minutes).
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          XCODEGEN="$RUNNER_TEMP/xcodegen/bin/xcodegen"
+          "$XCODEGEN" --version || { brew install xcodegen; XCODEGEN=xcodegen; }
+          "$XCODEGEN" generate
 
       # The build number is the run number, shown in the menu as "MSTrans 1.0.0 (12)".
       - name: Build MSTrans.app (Apple silicon and Intel)

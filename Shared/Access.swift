@@ -276,8 +276,8 @@ final class Access: @unchecked Sendable {
             return made
         }()
         let stored = SharedStore.readSecret(Key.secret, from: defaults)
-        // There but unreadable now: a new one would make this a stranger to the owner's server (`call` stops here).
-        if stored == nil, SharedStore.secretsLocked { return (device, "") }
+        // There but unreadable now: a new one would make this a stranger to the owner's server (`call` stops at "").
+        if stored == nil, SharedStore.isUnreadable(Key.secret, in: defaults) { return (device, "") }
         let secret = stored ?? {
             var random = SystemRandomNumberGenerator()
             let bytes = (0..<32).map { _ in UInt8.random(in: .min ... .max, using: &random) }
@@ -291,7 +291,7 @@ final class Access: @unchecked Sendable {
 
     private func call(_ body: [String: String]) async -> Answer {
         guard configured, let endpoint = URL(string: url) else { return .failed("Bản MSTrans này chưa có máy chủ cấp quyền.") }
-        if SharedStore.secretsLocked { return .failed("macOS chưa cho MSTrans mở key đã lưu. Mở Cài đặt › Kết nối AI › Mở lại key.") }
+        if body["secret"]?.isEmpty == true { return .failed("macOS chưa cho MSTrans mở key đã lưu. Mở Cài đặt › Kết nối AI › Mở lại key.") }
         var request = URLRequest(url: endpoint, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

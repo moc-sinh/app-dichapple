@@ -7,8 +7,15 @@ import Security
 /// MSTrans has no Developer ID, so macOS may ask for the Mac's password once after each new version, and only once.
 ///
 /// Never loses a key: a plain one is taken out only after its encrypted copy was read back, and while the master key
-/// cannot be read (`locked`) nothing is written over what is stored.
+/// cannot be read (`trouble`) nothing is written over what is stored.
 final class MacVault: SecretVault {
+    enum Trouble {
+        /// macOS or the user did not let MSTrans read the master key: asked again, it may.
+        case refused
+        /// The master key is gone (a Keychain reset, preferences copied from another Mac): what it closed stays closed.
+        case lost
+    }
+
     enum MasterKey {
         case key(SymmetricKey)
         /// None was ever made (or the Keychain was reset).
@@ -23,28 +30,41 @@ final class MacVault: SecretVault {
     private let master: (_ create: Bool) -> MasterKey
     private let lock = NSRecursiveLock()
     private var known: SymmetricKey?
-    private var refused = false
+    private var problem: Trouble?
 
     init(master: @escaping (_ create: Bool) -> MasterKey) { self.master = master }
 
     static func sealedName(_ name: String) -> String { name + ".sealed" }
 
     /// Something stored cannot be read now: not the same as having no key.
-    var locked: Bool { lock.withLock { refused } }
+    var trouble: Trouble? { lock.withLock { problem } }
+    var locked: Bool { trouble != nil }
 
     /// Asks macOS again (after "Từ chối").
-    func retry() { lock.withLock { refused = false; known = nil } }
+    func retry() { lock.withLock { problem = nil; known = nil } }
+
+    /// Gives up what cannot be opened any more, when the user says so.
+    func forget(in store: UserDefaults) {
+        lock.withLock {
+            for name in store.dictionaryRepresentation().keys where name.hasSuffix(Self.sealedName("")) { store.removeObject(forKey: name) }
+            retry()
+        }
+    }
+
+    func holds(_ name: String, in store: UserDefaults) -> Bool { store.data(forKey: Self.sealedName(name)) != nil }
 
     func read(_ name: String, from store: UserDefaults) -> String? {
         lock.withLock {
-            if let sealed = store.data(forKey: Self.sealedName(name)) {
-                guard let key = masterKey(create: false) else { return nil }
-                return Self.open(sealed, with: key)
+            // Encrypting takes the plain one out, so a plain one is newer than an encrypted one beside it: from before
+            // 1.6.0, or written by an older version used again meanwhile. Encrypted the first time it is read.
+            if let plain = store.string(forKey: name), !plain.isEmpty {
+                _ = write(plain, for: name, in: store)
+                return plain
             }
-            // From before 1.6.0: encrypted the first time it is read.
-            guard let plain = store.string(forKey: name) else { return nil }
-            if !plain.isEmpty { _ = write(plain, for: name, in: store) }
-            return plain
+            guard let sealed = store.data(forKey: Self.sealedName(name)), let key = masterKey(create: false) else { return nil }
+            let value = Self.open(sealed, with: key)
+            if value == nil { problem = .lost }
+            return value
         }
     }
 
@@ -52,6 +72,8 @@ final class MacVault: SecretVault {
     func write(_ value: String?, for name: String, in store: UserDefaults) -> Bool {
         lock.withLock {
             guard let value, !value.isEmpty else {
+                // A box shown empty because its key could not be read is not the user deleting it.
+                if value != nil, problem != nil, holds(name, in: store) { return false }
                 store.removeObject(forKey: Self.sealedName(name))
                 store.removeObject(forKey: name)
                 return true
@@ -70,15 +92,17 @@ final class MacVault: SecretVault {
     private func masterKey(create: Bool) -> SymmetricKey? {
         if let known { return known }
         // Asked once: macOS would otherwise show its question again at every key read.
-        guard !refused else { return nil }
+        guard problem != .refused else { return nil }
         switch master(create) {
         case .key(let key):
             known = key
             return key
         case .missing:
+            // Asked for only to open something: its key is gone.
+            problem = .lost
             return nil
         case .denied:
-            refused = true
+            problem = .refused
             return nil
         }
     }

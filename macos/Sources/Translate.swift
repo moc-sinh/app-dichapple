@@ -106,7 +106,7 @@ final class Translate {
         model.status = "Đang dịch…"
         popup.show()
         if let language = LanguageDetector.language(of: source).flatMap(Language.textKnown) {
-            SharedStore.lastPartnerCode = language.code
+            Language.lastTextCode = language.code
         }
         if let cached = SharedStore.cachedIncoming(source) {
             finishRead(source, text: cached, note: nil, status: "Đã dịch tin này trước đó.")
